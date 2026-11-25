@@ -1,0 +1,43 @@
+cmake_minimum_required(VERSION 3.16)
+project(rs_localization)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(tf2_eigen REQUIRED)
+find_package(pcl_conversions REQUIRED)
+find_package(PCL REQUIRED COMPONENTS common io octree filters kdtree search)
+find_package(OpenMP REQUIRED)
+find_package(TBB REQUIRED)
+find_package(nav2_map_server REQUIRED)
+find_package(yaml-cpp REQUIRED)
+
+# KISS-Matcher / ROBIN / PMC / small_gicp 以源码静态库形式内置，不依赖系统安装
+add_subdirectory(third_party)
+
+set(ros_deps rclcpp geometry_msgs nav_msgs sensor_msgs std_msgs std_srvs tf2 tf2_ros tf2_eigen pcl_conversions)
+
+add_executable(lio_bridge src/lio_bridge.cpp)
+add_executable(relocalization src/relocalization.cpp)
+foreach(target lio_bridge relocalization)
+  target_compile_features(${target} PRIVATE cxx_std_17)
+  target_include_directories(${target} PRIVATE src ${PCL_INCLUDE_DIRS})
+  target_link_libraries(${target} ${PCL_LIBRARIES})
+  ament_target_dependencies(${target} ${ros_deps})
+endforeach()
+ament_target_dependencies(lio_bridge nav2_map_server)
+target_link_libraries(lio_bridge yaml-cpp)
+target_link_libraries(relocalization slam_kiss_matcher slam_small_gicp)
+
+install(TARGETS lio_bridge relocalization DESTINATION lib/${PROJECT_NAME})
+ament_package()

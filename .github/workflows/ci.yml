@@ -1,0 +1,10 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    container: ros:humble
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y sudo git cmake && ./scripts/setup_deps.sh
+      - run: . /opt/ros/humble/setup.sh && colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release && colcon test --packages-select rs_mission rs_cloud_bridge rs_safety && colcon test-result --verbose

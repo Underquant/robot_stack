@@ -1,0 +1,9 @@
+safety_guard:
+  ros__parameters:
+    rate: 50.0
+    cmd_timeout: 0.25
+    lidar_timeout: 0.5
+    max_v: 0.6        # 硬限速（高于 Nav2 的 0.5，留给遥控余量）
+    max_w: 1.2
+    max_acc_v: 0.8
+    max_acc_w: 2.0

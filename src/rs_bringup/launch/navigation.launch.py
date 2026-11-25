@@ -1,0 +1,95 @@
+from pathlib import Path
+import sys
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription
+from launch.actions import OpaqueFunction, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bringup_common import common_arguments, lio_nodes
+
+
+def navigation_nodes(context):
+    start_nav2 = LaunchConfiguration('start_nav2').perform(context) == 'true'
+    map_yaml = LaunchConfiguration('map_yaml').perform(context)
+    inferred = Path(LaunchConfiguration('pcd_path').perform(context)).with_suffix('.yaml')
+    if not map_yaml and (start_nav2 or inferred.is_file()):
+        map_yaml = str(inferred)
+    if map_yaml and not Path(map_yaml).is_file():
+        raise RuntimeError('Set map_yaml to the Nav2 occupancy map YAML')
+    use_sim_time = LaunchConfiguration('use_sim_time')
+    ros_time = ParameterValue(use_sim_time, value_type=bool)
+    navigator = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(str(Path(get_package_share_directory('rs_navigation')) / 'launch' / 'nav2.launch.py')),
+        launch_arguments={
+            'use_sim_time': use_sim_time,
+            'params_file': LaunchConfiguration('nav2_config'),
+            'controller': LaunchConfiguration('controller'),
+        }.items())
+    # 用 python3 直接执行（不依赖文件可执行权限 / symlink-install）
+    wait = ExecuteProcess(
+        cmd=['python3', str(Path(get_package_share_directory('rs_bringup')) / 'scripts' / 'wait_for_localization.py'),
+             '--ros-args', '-p', ['use_sim_time:=', use_sim_time]],
+        name='wait_for_localization', output='screen')
+    gated_navigation = navigator   # 定位 ready 后再拉起 Nav2
+
+    actions = [
+        Node(package='nav2_map_server', executable='map_server', name='map_server', output='screen',
+             parameters=[{'use_sim_time': ros_time, 'yaml_filename': map_yaml}]),
+        Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
+             name='lifecycle_manager_map', output='screen',
+             parameters=[{'use_sim_time': ros_time, 'autostart': True, 'node_names': ['map_server']}]),
+    ] if map_yaml else []
+    if not start_nav2:
+        return actions
+    actions.extend([
+        RegisterEventHandler(OnProcessExit(
+            target_action=wait,
+            on_exit=lambda event, ctx: [gated_navigation]
+            if event.returncode == 0 and not ctx.is_shutdown else [])),
+        wait,
+    ])
+    if LaunchConfiguration('project_scan').perform(context).lower() == 'true':
+        actions.append(Node(
+            package='pointcloud_to_laserscan', executable='pointcloud_to_laserscan_node', output='screen',
+            parameters=[{'use_sim_time': ros_time, 'target_frame': LaunchConfiguration('base_frame'),
+                         'transform_tolerance': 0.15, 'min_height': 0.15, 'max_height': 1.5,
+                         'range_min': 0.35, 'range_max': 20.0}],
+            remappings=[('cloud_in', '/registered_scan'), ('scan', '/scan')]))
+    return actions
+
+
+def generate_launch_description():
+    config = Path(get_package_share_directory('rs_bringup')) / 'config'
+    use_sim_time = ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)
+    localizer = Node(
+        package='rs_localization', executable='relocalization', output='screen',
+        parameters=[LaunchConfiguration('localization_config'), {
+            'use_sim_time': use_sim_time, 'base_frame': LaunchConfiguration('base_frame'),
+            'pcd_path': ParameterValue(LaunchConfiguration('pcd_path'), value_type=str),
+            'gate_navigation_commands': ParameterValue(
+                LaunchConfiguration('start_nav2'), value_type=bool),
+        }],
+        remappings=[('cmd_vel', LaunchConfiguration('gated_cmd_topic'))])
+    return LaunchDescription([
+        *common_arguments(),
+        DeclareLaunchArgument('map_yaml', default_value=''),
+        DeclareLaunchArgument('gated_cmd_topic', default_value='cmd_vel',
+                              description='定位门控后的导航速度输出话题；system.launch.py 设为 cmd_vel_gated 接入 twist_mux'),
+        DeclareLaunchArgument('start_nav2', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('project_scan', default_value='false', choices=['true', 'false'],
+                              description='额外输出 /scan（2D 激光，调试/兼容用；代价地图直接用 /registered_scan）'),
+        DeclareLaunchArgument('nav2_config', default_value=str(
+            Path(get_package_share_directory('rs_navigation')) / 'config' / 'nav2_lowspeed.yaml')),
+        DeclareLaunchArgument('controller', default_value='rpp', choices=['rpp', 'mppi']),
+        DeclareLaunchArgument('localization_config', default_value=str(config / 'localization.yaml')),
+        OpaqueFunction(function=navigation_nodes),
+        *lio_nodes(mapping=False),
+        localizer,
+    ])

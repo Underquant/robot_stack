@@ -1,0 +1,8 @@
+mission_id: patrol_a
+loops: 0          # 0 = 无限循环
+max_retries: 2
+waypoints:
+  - {x: 2.0, y: 0.0, yaw: 0.0}
+  - {x: 2.0, y: 3.0, yaw: 1.57, action: 'wait:5'}
+  - {x: 0.0, y: 3.0, yaw: 3.14}
+  - {x: 0.0, y: 0.0, yaw: -1.57}

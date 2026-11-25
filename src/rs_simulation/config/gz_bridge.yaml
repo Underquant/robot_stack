@@ -1,0 +1,40 @@
+# ros_gz_bridge（Humble + Fortress）。ROS 侧话题与 robot_stack 实车完全一致。
+- ros_topic_name: /clock
+  gz_topic_name: /clock
+  ros_type_name: rosgraph_msgs/msg/Clock
+  gz_type_name: ignition.msgs.Clock
+  direction: GZ_TO_ROS
+# 底盘：safety_guard 输出 → Gazebo 差速插件（与实车 rs_drivers 订阅同一话题）
+- ros_topic_name: /cmd_vel_out
+  gz_topic_name: /model/robot/cmd_vel
+  ros_type_name: geometry_msgs/msg/Twist
+  gz_type_name: ignition.msgs.Twist
+  direction: ROS_TO_GZ
+# 轮式里程计（与实车 rs_drivers 发布同名，预留融合）
+- ros_topic_name: /wheel/odom
+  gz_topic_name: /model/robot/wheel_odom
+  ros_type_name: nav_msgs/msg/Odometry
+  gz_type_name: ignition.msgs.Odometry
+  direction: GZ_TO_ROS
+# 真值位姿 → sim_lio
+- ros_topic_name: /sim/odom
+  gz_topic_name: /model/robot/odometry_gt
+  ros_type_name: nav_msgs/msg/Odometry
+  gz_type_name: ignition.msgs.Odometry
+  direction: GZ_TO_ROS
+- ros_topic_name: /joint_states
+  gz_topic_name: /model/robot/joint_states
+  ros_type_name: sensor_msgs/msg/JointState
+  gz_type_name: ignition.msgs.Model
+  direction: GZ_TO_ROS
+# Mid-360：点云（livox_frame）、IMU（imu_link）
+- ros_topic_name: /livox/points
+  gz_topic_name: /livox/points/points
+  ros_type_name: sensor_msgs/msg/PointCloud2
+  gz_type_name: ignition.msgs.PointCloudPacked
+  direction: GZ_TO_ROS
+- ros_topic_name: /livox/imu
+  gz_topic_name: /livox/imu
+  ros_type_name: sensor_msgs/msg/Imu
+  gz_type_name: ignition.msgs.IMU
+  direction: GZ_TO_ROS

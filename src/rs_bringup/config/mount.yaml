@@ -1,0 +1,6 @@
+enabled: true
+lidar_frame: livox_frame
+# Base origin expressed in LiDAR coordinates, in meters.
+base_in_lidar: [-0.3769, 0.0315, 0.0]
+# Base axes expressed in LiDAR coordinates, in radians.
+base_rpy_in_lidar: [0.0, 0.0, 0.0]

@@ -1,0 +1,5 @@
+string command   # start / pause / resume / cancel / goto
+string payload   # JSON：start -> {"mission_id": "...", "waypoints":[...]} 或 {"file": "..."}；goto -> {"x":..,"y":..,"yaw":..}
+---
+bool success
+string message

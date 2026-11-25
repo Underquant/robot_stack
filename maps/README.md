@@ -1,0 +1,2 @@
+- `factory/`：仿真厂房真值地图（generate_factory.py 生成）
+- `map_YYYYmmdd_*/`：`save_map` 导出（pcd + pgm + yaml，同名自动加载）

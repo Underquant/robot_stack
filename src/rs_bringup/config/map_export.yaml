@@ -1,0 +1,18 @@
+lio_bridge:
+  ros__parameters:
+    export:
+      directory: maps
+    preview_period: 5.0
+    projection:
+      resolution: 0.05
+      # 高度均相对“局部地面”（自动估计），地面不平 / 轻微倾斜 / z 漂移都不会把地面投成障碍
+      min_z: 0.15                  # 低于此高度不算障碍（门槛、线缆可适当调高）
+      max_z: 1.5                   # 高于此高度不算障碍（≥ 机器人+雷达高度）
+      ground_cell: 0.5             # 地面估计粗栅格 m
+      ground_window: 2             # 地面邻域窗口（粗格半径）；大型设备下方看不到地面时增大
+      ground_tolerance: 0.08       # 离地此高度内视为地面（free）
+      min_points: 3                # 每格最少点数；噪点/行人拖影多时调到 5~8
+      min_cluster_cells: 4         # 删除小于此格数的孤立障碍块
+      free_dilation: 1             # free 区域补洞
+      outlier_neighbors: 0         # >0 启用 PCL 半径滤波（慢）
+      outlier_radius: 0.25

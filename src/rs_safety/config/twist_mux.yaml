@@ -1,0 +1,8 @@
+twist_mux:
+  ros__parameters:
+    topics:
+      joystick:     {topic: cmd_vel_joy,   timeout: 0.5, priority: 100}
+      cloud_teleop: {topic: cmd_vel_cloud, timeout: 0.5, priority: 80}
+      navigation:   {topic: cmd_vel_gated,   timeout: 0.5, priority: 10}
+    locks:
+      pause:        {topic: safety/pause,  timeout: 0.0, priority: 255}

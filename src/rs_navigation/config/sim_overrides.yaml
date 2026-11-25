@@ -1,0 +1,4 @@
+# 仿真叠加：Gazebo 点云无运动畸变、无噪声地面，可略放宽
+collision_monitor:
+  ros__parameters:
+    source_timeout: 2.0

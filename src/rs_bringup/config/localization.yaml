@@ -1,0 +1,21 @@
+relocalization:
+  ros__parameters:
+    kiss_voxel_size: 0.5
+    kiss_min_inliers: 12
+    global_scan_count: 8
+    global_retry_period: 2.0
+    gicp_voxel_size: 0.25
+    gicp_neighbors: 15
+    gicp_threads: 4
+    gicp_max_distance: 1.0
+    tracking_scan_count: 3
+    min_overlap: 0.45
+    validation_distance: 0.45
+    max_tracking_translation: 0.75
+    max_tracking_rotation: 0.26
+    max_tracking_failures: 3
+    tracking_timeout: 2.0
+    # ---- TF 发布策略（新增）----
+    hold_tf_when_lost: true        # 失定位时保持最后一次 map->odom（LIO 递推），TF 树不断开；/global_pose 仍停止发布
+    planar_map_to_odom: false      # 地面机器人可设 true：map->odom 只保留 x/y/yaw
+    tf_future_offset: 0.0          # >0 时 map->odom 时间戳前推（秒），缓解 Nav2 外推报错

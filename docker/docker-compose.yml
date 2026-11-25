@@ -1,0 +1,7 @@
+services:
+  robot:
+    build: {context: .., dockerfile: docker/Dockerfile}
+    network_mode: host
+    privileged: true
+    volumes: ["../maps:/ws/maps", "/dev:/dev"]
+    environment: [ROBOT_ID=robot001, MQTT_HOST=broker.example.com]
