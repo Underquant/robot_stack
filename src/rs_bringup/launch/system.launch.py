@@ -1,7 +1,7 @@
-"""整机启动：定位+导航（navigation.launch.py，沿用已验证逻辑）+ 底盘/安全/任务/云端/仿真。
+"""整机启动：FAST-LIO + 重定位 + Nav2 + 底盘/安全/任务（仿真与实车同一套，仅 LIO 输入格式与底盘不同）。
 
 速度链：Nav2 controller → velocity_smoother → collision_monitor → cmd_vel_localized → relocalization 门控(ready) → cmd_vel_gated
-        cmd_vel_joy / cmd_vel_cloud / cmd_vel_gated → twist_mux → cmd_vel_mux → safety_guard → cmd_vel_out → 底盘 | Gazebo
+        cmd_vel_joy / cmd_vel_gated → twist_mux → cmd_vel_mux → safety_guard → cmd_vel_out → 底盘 | Gazebo
 """
 from pathlib import Path
 
@@ -40,9 +40,12 @@ def setup(context):
     nav_args = {
         'pcd_path': get('pcd_path'), 'map_yaml': get('map_yaml'), 'use_sim_time': sim_time,
         'start_nav2': get('start_nav2'), 'rviz': get('rviz'), 'controller': get('controller'), 'gated_cmd_topic': 'cmd_vel_gated',
-        'lio_backend': 'sim' if sim else 'fast_lio',
+        'fastlio_config': str(share('fast_lio') / 'config' / ('mid360_sim.yaml' if sim else 'mid360_real.yaml')),
         'start_lidar': 'false' if sim else 'true',
         'mount_config': str(bringup / 'config' / ('mount_sim.yaml' if sim else 'mount.yaml')),
+        # 仿真：出生点已知，且真值地图坐标 = Gazebo 世界坐标 → 直接作为定位初值
+        'use_initial_pose': 'true' if (sim and get('global_init') == 'false') else 'false',
+        'initial_x': get('x'), 'initial_y': get('y'), 'initial_yaw': get('yaw'),
     }
     actions.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(
         str(bringup / 'launch' / 'navigation.launch.py')), launch_arguments=nav_args.items()))
@@ -51,13 +54,11 @@ def setup(context):
         Node(package='twist_mux', executable='twist_mux', output='screen',
              parameters=[str(share('rs_safety') / 'config' / 'twist_mux.yaml'), st],
              remappings=[('cmd_vel_out', 'cmd_vel_mux')]),
+        Node(package='rs_safety', executable='goal_hold', output='screen', parameters=[st]),
         Node(package='rs_safety', executable='safety_guard', output='screen',
              parameters=[str(share('rs_safety') / 'config' / 'safety.yaml'), st]),
         Node(package='rs_mission', executable='mission_manager', output='screen', parameters=[st]),
     ]
-    if get('cloud') == 'true':
-        actions.append(Node(package='rs_cloud_bridge', executable='cloud_bridge', output='screen',
-                            parameters=[str(share('rs_cloud_bridge') / 'config' / 'cloud.yaml'), st]))
     return actions
 
 
@@ -70,8 +71,9 @@ def generate_launch_description():
         DeclareLaunchArgument('start_nav2', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('controller', default_value='rpp', choices=['rpp', 'mppi']),
         DeclareLaunchArgument('chassis_backend', default_value='serial_v1', description='serial_v1 | mock | none'),
-        DeclareLaunchArgument('cloud', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('global_init', default_value='false', choices=['true', 'false'],
+                              description='仿真中 true = 不给初值，测试 KISS-Matcher 全局重定位'),
         DeclareLaunchArgument('x', default_value='0.0'), DeclareLaunchArgument('y', default_value='0.0'),
         DeclareLaunchArgument('yaw', default_value='0.0'),
         OpaqueFunction(function=setup),

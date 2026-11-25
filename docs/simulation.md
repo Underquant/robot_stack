@@ -27,16 +27,22 @@ colcon build --packages-select rs_simulation
 |---|---|---|---|
 | 差速底盘 | DiffDrive | /model/robot/cmd_vel | **/cmd_vel_out**（ROS→GZ，来自 safety_guard） |
 | 轮速里程计 | DiffDrive | /model/robot/wheel_odom | **/wheel/odom** |
-| Mid-360 点云 | gpu_lidar 360°×(-7°~52°)，32 线，10 Hz | /livox/points/points | **/livox/points**（frame: livox_frame） |
+| Mid-360 点云 | gpu_lidar 360°×(-7.22°~55.22°)，900×24 点/帧，10 Hz，0.1–40 m，σ=0.01 m | /livox/points/points | **/livox/lidar**（PointCloud2，frame: livox_frame） |
 | Mid-360 IMU | imu 200 Hz | /livox/imu | **/livox/imu**（frame: imu_link） |
-| 真值位姿 | OdometryPublisher | /model/robot/odometry_gt | /sim/odom（只给 sim_lio 用） |
+| 真值位姿 | OdometryPublisher | /model/robot/odometry_gt | /ground_truth/odom（仅评估，算法不用） |
 | 时钟 | — | /clock | /clock |
 
-Livox CustomMsg 和非重复扫描没有仿真，所以 LIO 用 `sim_lio`：真值加随里程累积的漂移，输出接口和 FAST-LIO 相同（`/Odometry`、`/cloud_registered`）。下游的 lio_bridge、relocalization、Nav2、safety、mission、cloud 跟实车完全一样。
+仿真和实车都跑**真实的 FAST-LIO**，只是输入格式不同：
+| | 话题 | 消息 | FAST-LIO 配置 | 解析 |
+|---|---|---|---|---|
+| 实车 | /livox/lidar | livox_ros_driver2/CustomMsg | mid360_real.yaml，`lidar_type: 1` | 逐点 offset_time（ns→ms），逐点去畸变 |
+| 仿真 | /livox/lidar | sensor_msgs/PointCloud2 | mid360_sim.yaml，`lidar_type: 5` | `default_handler()`，PointXYZI，帧内偏移=0 |
+
+**局限**：仿真帧内时间偏移全为 0，FAST-LIO 把整帧视为同一时刻采样。可以验证建图、定位、导航全链路，但**不能验证 Mid-360 非重复扫描下的逐点运动去畸变**。
 
 ## 运行
 ```bash
-# 1) 直接用真值地图跑整机（全局重定位 + 导航 + 安全 + 任务 + MQTT）
+# 1) 直接用真值地图跑整机（FAST-LIO + 重定位 + 导航 + 安全 + 任务）
 ros2 launch rs_bringup system.launch.py mode:=sim pcd_path:=$PWD/maps/factory/factory.pcd x:=-2 y:=-7 yaw:=1.57 rviz:=true
 
 # 2) 或者自己建图
@@ -47,13 +53,13 @@ ros2 service call /save_map std_srvs/srv/Trigger
 # 无界面
 ros2 launch rs_simulation sim.launch.py headless:=true
 ```
-在 RViz 里用 “Nav2 Goal” 下发目标点，也可以用 `python3 tools/mqtt_client_demo.py goto 6 8.5 0` 从云端下发（终点在办公室里）。
+在 RViz 里用 “Nav2 Goal” 下发目标点，或 `ros2 action send_goal /navigate_to_pose ...`。
 
 ## 建议的测试
 | 测试 | 做法 | 预期 |
 |---|---|---|
 | 全局重定位 | 换不同的 `x/y/yaw` 起点 | `/localization/ready` 变为 true，`map→odom` 正确 |
-| 漂移纠正 | 调大 sim_lio 的 `yaw_drift_per_m` | 跟踪持续修正，`/global_pose` 不发散 |
+| 定位精度 | 对比 `/global_pose` 与 `/ground_truth/odom` | 误差 < 0.1 m |
 | 绑架 | 在 Gazebo 里拖动机器人 | 跟踪失败，全局配准后恢复 |
 | 3D 避障 | 目标点设在工作台另一侧 | 绕开台面，不从台下钻过 |
 | 动态障碍 | 在 Gazebo GUI 里放一个箱子到路径上 | 减速或停车，然后重新规划 |

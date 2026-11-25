@@ -75,11 +75,20 @@ def generate_launch_description():
             'pcd_path': ParameterValue(LaunchConfiguration('pcd_path'), value_type=str),
             'gate_navigation_commands': ParameterValue(
                 LaunchConfiguration('start_nav2'), value_type=bool),
+            'initial_pose.enabled': ParameterValue(LaunchConfiguration('use_initial_pose'), value_type=bool),
+            'initial_pose.x': ParameterValue(LaunchConfiguration('initial_x'), value_type=float),
+            'initial_pose.y': ParameterValue(LaunchConfiguration('initial_y'), value_type=float),
+            'initial_pose.yaw': ParameterValue(LaunchConfiguration('initial_yaw'), value_type=float),
         }],
         remappings=[('cmd_vel', LaunchConfiguration('gated_cmd_topic'))])
     return LaunchDescription([
         *common_arguments(),
         DeclareLaunchArgument('map_yaml', default_value=''),
+        DeclareLaunchArgument('use_initial_pose', default_value='false', choices=['true', 'false'],
+                              description='true: 以 initial_x/y/yaw 为初值配准（跳过 KISS-Matcher）'),
+        DeclareLaunchArgument('initial_x', default_value='0.0'),
+        DeclareLaunchArgument('initial_y', default_value='0.0'),
+        DeclareLaunchArgument('initial_yaw', default_value='0.0'),
         DeclareLaunchArgument('gated_cmd_topic', default_value='cmd_vel',
                               description='定位门控后的导航速度输出话题；system.launch.py 设为 cmd_vel_gated 接入 twist_mux'),
         DeclareLaunchArgument('start_nav2', default_value='true', choices=['true', 'false']),

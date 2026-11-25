@@ -39,8 +39,10 @@ def setup(context):
     }) for p in params]
     actions = []
     for name, pkg, remaps in NODES:
+        # use_sim_time 必须显式传入：RewrittenYaml 只改写 YAML 里已有的键，nav2_lowspeed.yaml 没写这个键，
+        # 不显式传入时 Nav2 节点会用墙钟，与仿真时钟（/clock）对不上
         actions.append(Node(package=pkg, executable=name, name=name, output='screen',
-                            parameters=rewritten, remappings=[('/tf', 'tf'), ('/tf_static', 'tf_static'), *remaps]))
+                            parameters=[*rewritten, {'use_sim_time': sim}], remappings=[('/tf', 'tf'), ('/tf_static', 'tf_static'), *remaps]))
     actions.append(Node(
         package='nav2_lifecycle_manager', executable='lifecycle_manager', name='lifecycle_manager_navigation',
         output='screen', parameters=[{'use_sim_time': sim, 'autostart': True, 'bond_timeout': 4.0,

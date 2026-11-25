@@ -12,5 +12,4 @@ setup(name=pkg, version='0.1.0', packages=find_packages(exclude=['test']),
     ],
     install_requires=['setuptools'], zip_safe=True, tests_require=['pytest'],
     entry_points={'console_scripts': [
-            'sim_lio = rs_simulation.sim_lio:main',
     ]})

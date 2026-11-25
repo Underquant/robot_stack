@@ -19,3 +19,11 @@ relocalization:
     hold_tf_when_lost: true        # 失定位时保持最后一次 map->odom（LIO 递推），TF 树不断开；/global_pose 仍停止发布
     planar_map_to_odom: false      # 地面机器人可设 true：map->odom 只保留 x/y/yaw
     tf_future_offset: 0.0          # >0 时 map->odom 时间戳前推（秒），缓解 Nav2 外推报错
+    # ---- 初始位姿提示（可选）----
+    # 也可在 RViz 用 "2D Pose Estimate" 发布 /initialpose，随时触发以该位姿为初值的重定位
+    initial_pose:
+      enabled: false
+      x: 0.0
+      y: 0.0
+      yaw: 0.0
+      yaw_search: [0.0, 0.35, -0.35, 0.7, -0.7]   # 在提示 yaw 附近尝试的偏差（rad）

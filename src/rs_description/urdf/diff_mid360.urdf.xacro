@@ -59,7 +59,7 @@
        仿真：Gazebo 传感器需要挂在 URDF link 上，因此只在 sim 时定义，并关闭 mount 发布。 -->
   <xacro:if value="$(arg sim)">
   <link name="livox_frame"><inertial><mass value="0.265"/><inertia ixx="1e-4" iyy="1e-4" izz="1e-4" ixy="0" ixz="0" iyz="0"/></inertial>
-    <visual><origin xyz="0 0 -0.03"/><geometry><cylinder radius="0.032" length="0.065"/></geometry></visual></link>
+    <visual><origin xyz="0 0 -0.03"/><geometry><box size="0.065 0.065 0.060"/></geometry><material name="livox_gray"><color rgba="0.15 0.15 0.15 1"/></material></visual></link>
   <joint name="lidar_joint" type="fixed"><parent link="base_link"/><child link="livox_frame"/>
     <origin xyz="${lidar_x} ${lidar_y} ${lidar_z}" rpy="${lidar_roll} ${lidar_pitch} ${lidar_yaw}"/></joint>
   <!-- FAST-LIO 的 body 系 = IMU 系 -->
@@ -89,7 +89,7 @@
         <child_frame_id>base_footprint</child_frame_id>
         <odom_publish_frequency>50</odom_publish_frequency>
       </plugin>
-      <!-- 真值位姿（供 sim_lio，内部再叠加漂移） -->
+      <!-- 真值位姿（/ground_truth/odom，仅评估用） -->
       <plugin filename="ignition-gazebo-odometry-publisher-system" name="ignition::gazebo::systems::OdometryPublisher">
         <odom_frame>odom</odom_frame>
         <robot_base_frame>base_footprint</robot_base_frame>
@@ -101,7 +101,10 @@
         <topic>/model/robot/joint_states</topic>
       </plugin>
     </gazebo>
-    <!-- Mid-360 近似：水平 360°，垂直 -7°~52°，10 Hz，0.1–40 m -->
+    <!-- Livox Mid-360（参照官方 livox_laser_simulation mid360 参数）：
+         水平 0~360°，垂直 -7.22°~+55.22°，10 Hz，量程 0.1–40 m，噪声 σ=0.01 m，距离分辨率 0.002 m。
+         官方插件 liblivox_laser_simulation.so 仅支持 Gazebo Classic；Fortress 用 gpu_lidar 规则扫描近似：
+         官方每帧约 20k 点（200k pts/s），这里 900×24 = 21.6k 点/帧。非重复扫描图案未仿真。 -->
     <gazebo reference="livox_frame">
       <sensor name="mid360" type="gpu_lidar">
         <topic>/livox/points</topic>
@@ -111,11 +114,11 @@
         <visualize>false</visualize>
         <lidar>
           <scan>
-            <horizontal><samples>720</samples><resolution>1</resolution><min_angle>-3.14159</min_angle><max_angle>3.14159</max_angle></horizontal>
-            <vertical><samples>32</samples><resolution>1</resolution><min_angle>-0.1222</min_angle><max_angle>0.9076</max_angle></vertical>
+            <horizontal><samples>900</samples><resolution>1</resolution><min_angle>0</min_angle><max_angle>${2*pi}</max_angle></horizontal>
+            <vertical><samples>24</samples><resolution>1</resolution><min_angle>${-7.22/180*pi}</min_angle><max_angle>${55.22/180*pi}</max_angle></vertical>
           </scan>
-          <range><min>0.1</min><max>40.0</max><resolution>0.01</resolution></range>
-          <noise><type>gaussian</type><mean>0.0</mean><stddev>0.02</stddev></noise>
+          <range><min>0.1</min><max>40.0</max><resolution>0.002</resolution></range>
+          <noise><type>gaussian</type><mean>0.0</mean><stddev>0.01</stddev></noise>
         </lidar>
       </sensor>
     </gazebo>

@@ -23,7 +23,7 @@ ros2 launch rs_bringup navigation.launch.py pcd_path:=$PWD/maps/map_xxx/map_xxx.
 ```
 5. 整机（底盘 + 安全 + 任务 + 云端）：
 ```bash
-MQTT_HOST=<broker> ROBOT_ID=robot001 ros2 launch rs_bringup system.launch.py pcd_path:=$PWD/maps/map_xxx/map_xxx.pcd
+ros2 launch rs_bringup system.launch.py pcd_path:=$PWD/maps/map_xxx/map_xxx.pcd
 ```
 
 ## 控制器切换
@@ -39,10 +39,4 @@ ros2 launch rs_bringup system.launch.py mode:=sim pcd_path:=$PWD/maps/factory/fa
 ```bash
 ros2 launch rs_bringup navigation.launch.py pcd_path:=... start_lidar:=false use_sim_time:=true start_nav2:=false
 ros2 bag play <bag> --clock
-```
-
-## 云端
-```bash
-docker run -d -p 1883:1883 eclipse-mosquitto:2 mosquitto -c /mosquitto-no-auth.conf
-python3 tools/mqtt_client_demo.py goto 2 1 0
 ```

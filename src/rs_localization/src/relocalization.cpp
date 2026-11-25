@@ -7,6 +7,7 @@
 #include <optional>
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include <kiss_matcher/KISSMatcher.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -56,6 +57,19 @@ public:
     // 地面机器人：map->odom 只保留 x, y, yaw（z/roll/pitch 归零），避免 Nav2 看到 z 漂移
     planar_ = declare_parameter("planar_map_to_odom", false);
     tf_future_offset_ = declare_parameter("tf_future_offset", 0.0);
+    // 初始位姿提示（map 系下 base 位姿）：跳过 KISS-Matcher，直接以提示为初值做 small_gicp
+    //   来源：参数 initial_pose.enabled/x/y/yaw（仿真已知出生点）或 RViz "2D Pose Estimate"(/initialpose)
+    hint_yaw_offsets_ = declare_parameter("initial_pose.yaw_search", std::vector<double>{0.0, 0.35, -0.35, 0.7, -0.7});
+    if (declare_parameter("initial_pose.enabled", false)) {
+      const double x = declare_parameter("initial_pose.x", 0.0);
+      const double y = declare_parameter("initial_pose.y", 0.0);
+      const double yaw = declare_parameter("initial_pose.yaw", 0.0);
+      Eigen::Isometry3d hint = Eigen::Isometry3d::Identity();
+      hint.translation() << x, y, 0.0;
+      hint.linear() = Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+      map_from_base_hint_ = hint;
+      RCLCPP_INFO(get_logger(), "Initial pose hint: x=%.2f y=%.2f yaw=%.2f", x, y, yaw);
+    }
 
     if (!(kiss_voxel > 0 && voxel_ > 0 && neighbors_ >= 5 && settings_.num_threads > 0 &&
       settings_.max_correspondence_distance > 0 && min_inliers_ >= 3 &&
@@ -107,6 +121,17 @@ public:
     set_ready(false);
     scan_sub_ = create_subscription<Scan>("registered_scan", rclcpp::SensorDataQoS(),
       [this](const Scan & message) { receive_scan(message); });
+    initialpose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>("initialpose", 1,
+      [this](const geometry_msgs::msg::PoseWithCovarianceStamped & message) {
+        Eigen::Isometry3d hint;
+        tf2::fromMsg(message.pose.pose, hint);
+        std::lock_guard<std::mutex> lock(mutex_);
+        map_from_base_hint_ = hint;
+        map_from_odom_.reset();          // 人工给定位姿：放弃当前跟踪，立即重新配准
+        last_global_attempt_ = Clock::time_point{};
+        set_ready(false);
+        RCLCPP_INFO(get_logger(), "Received /initialpose x=%.2f y=%.2f", hint.translation().x(), hint.translation().y());
+      });
     odom_sub_ = create_subscription<Odometry>("odom", 20,
       [this](const Odometry & message) { publish_pose(message); });
     worker_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
@@ -212,6 +237,7 @@ private:
       return;
     }
     std::lock_guard<std::mutex> lock(mutex_);
+    last_odom_from_base_ = odom_from_base;
     const auto now = Clock::now();
     const bool tracking = is_tracking(now) &&
       std::abs((stamp - accepted_scan_->stamp).seconds()) <= timeout_.count();
@@ -264,6 +290,12 @@ private:
         scans_.pop_front();
       }
       previous = map_from_odom_;
+      if (!previous && map_from_base_hint_ && last_odom_from_base_) {
+        hint_seed_ = *map_from_base_hint_ * last_odom_from_base_->inverse();   // ^mapT_odom 初值
+        hint_pivot_ = map_from_base_hint_->translation();
+      } else if (previous) {
+        hint_seed_.reset();
+      }
       const auto required = static_cast<size_t>(previous ? tracking_scans_ : global_scans_);
       if (scans_.size() < required || scans_.back().sequence == processed_sequence_ ||
         (!previous && now - last_global_attempt_ < cooldown_))
@@ -297,6 +329,10 @@ private:
     {
       return;
     }
+    if (candidate && !previous) {
+      map_from_base_hint_.reset();       // 提示只用于本次初始化
+      hint_seed_.reset();
+    }
     if (candidate) {
       if (planar_) {
         *candidate = planarize(*candidate);
@@ -317,6 +353,42 @@ private:
     }
   }
 
+  // 以提示位姿为中心，尝试若干 yaw 偏差，取重叠率最高且达标的结果
+  std::optional<Eigen::Isometry3d> align_from_hint(const PointCloud & source, const Eigen::Isometry3d & seed)
+  {
+    std::optional<Eigen::Isometry3d> best;
+    double best_ratio = 0.0;
+    for (const double dyaw : hint_yaw_offsets_) {
+      Eigen::Isometry3d init = seed;
+      // 绕机器人当前位置旋转：seed * odom_from_base 的位置不变
+      const Eigen::Vector3d pivot = hint_pivot_;
+      init.pretranslate(-pivot);
+      init.prerotate(Eigen::AngleAxisd(dyaw, Eigen::Vector3d::UnitZ()));
+      init.pretranslate(pivot);
+      const auto result = small_gicp::align(*target_, source, *target_tree_, init, settings_);
+      if (!result.converged || !result.T_target_source.matrix().allFinite()) {
+        continue;
+      }
+      size_t close = 0;
+      for (const auto & point : source.points) {
+        size_t index = 0;
+        double distance = 0.0;
+        if (target_tree_->nearest_neighbor_search(result.T_target_source.matrix() * point, &index, &distance) &&
+          distance <= validation_distance_ * validation_distance_) {++close;}
+      }
+      const double ratio = static_cast<double>(close) / source.size();
+      if (ratio > best_ratio) {best_ratio = ratio; best = result.T_target_source;}
+    }
+    last_overlap_ = best_ratio;
+    if (!best || best_ratio < overlap_) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
+        "Hint alignment rejected: best overlap=%.2f (need %.2f). Check the hint position/yaw", best_ratio, overlap_);
+      return std::nullopt;
+    }
+    RCLCPP_INFO(get_logger(), "Initialized from pose hint, overlap=%.2f", best_ratio);
+    return best;
+  }
+
   std::optional<Eigen::Isometry3d> align(
     const PointCloud & cloud, const std::optional<Eigen::Isometry3d> & previous)
   {
@@ -326,12 +398,20 @@ private:
       return std::nullopt;
     }
     Eigen::Isometry3d seed = Eigen::Isometry3d::Identity();
+    if (!previous && hint_seed_) {
+      return align_from_hint(*source, *hint_seed_);
+    }
     if (previous) {
       seed = *previous;
     } else {
       matcher_->reset();
       const auto coarse = matcher_->estimate(kiss_points(*source), kiss_target_);
-      if (!coarse.valid || matcher_->getNumFinalInliers() < static_cast<size_t>(min_inliers_)) {
+      const auto inliers = matcher_->getNumFinalInliers();
+      if (!coarse.valid || inliers < static_cast<size_t>(min_inliers_)) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
+          "KISS-Matcher rejected: valid=%d inliers=%zu (need %d), source=%zu pts. "
+          "Try smaller kiss_voxel_size / kiss_min_inliers, or give /initialpose",
+          coarse.valid, inliers, min_inliers_, source->size());
         return std::nullopt;
       }
       seed.linear() = coarse.rotation;
@@ -357,7 +437,14 @@ private:
       }
       center += point.head<3>();
     }
-    if (close < min_points() || static_cast<double>(close) / source->size() < overlap_) {
+    const double ratio = static_cast<double>(close) / source->size();
+    last_overlap_ = ratio;
+    if (close < min_points() || ratio < overlap_) {
+      if (!previous) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
+          "GICP verification rejected: overlap=%.2f (need %.2f) at x=%.2f y=%.2f",
+          ratio, overlap_, pose.translation().x(), pose.translation().y());
+      }
       return std::nullopt;
     }
     center /= source->size();
@@ -385,6 +472,11 @@ private:
   int failures_ = 0;
   std::optional<Eigen::Isometry3d> map_from_odom_;      // 跟踪状态（失定位时清空）
   std::optional<Eigen::Isometry3d> tf_map_from_odom_;   // TF 发布用（失定位时保持）
+  std::optional<Eigen::Isometry3d> map_from_base_hint_, hint_seed_, last_odom_from_base_;
+  std::vector<double> hint_yaw_offsets_;
+  double last_overlap_ = 0.0;
+  Eigen::Vector3d hint_pivot_ = Eigen::Vector3d::Zero();
+  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initialpose_sub_;
   bool hold_tf_when_lost_ = true, planar_ = false;
   double tf_future_offset_ = 0.0;
   std::optional<BufferedScan> accepted_scan_;

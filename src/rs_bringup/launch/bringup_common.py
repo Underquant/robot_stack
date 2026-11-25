@@ -2,9 +2,9 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
-from launch.conditions import IfCondition, LaunchConfigurationEquals
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -17,7 +17,8 @@ def common_arguments(pcd_path=None):
     return [
         pcd,
         DeclareLaunchArgument('use_sim_time', default_value='false'),
-        DeclareLaunchArgument('fastlio_config', default_value=str(fast_lio / 'config' / 'mid360_real.yaml')),
+        DeclareLaunchArgument('fastlio_config', default_value=str(fast_lio / 'config' / 'mid360_real.yaml'),
+                              description='实车 mid360_real.yaml（CustomMsg）；仿真 mid360_sim.yaml（PointCloud2）'),
         DeclareLaunchArgument('imu_frame', default_value='imu_link'),
         DeclareLaunchArgument('base_frame', default_value='base_footprint'),
         DeclareLaunchArgument('mount_config', default_value=str(share / 'config' / 'mount.yaml')),
@@ -27,8 +28,6 @@ def common_arguments(pcd_path=None):
         DeclareLaunchArgument('odom_at_imu', default_value='false', choices=['true', 'false'],
                               description='true: 旧版行为，odom 原点在首帧 IMU；false: 原点在首帧 base_frame'),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
-        DeclareLaunchArgument('lio_backend', default_value='fast_lio', choices=['fast_lio', 'sim'],
-                              description='sim: Gazebo 真值+漂移，接口与 FAST-LIO 相同'),
     ]
 
 
@@ -50,9 +49,7 @@ def lio_nodes(mapping):
         Node(
             package='livox_ros_driver2', executable='livox_ros_driver2_node',
             name='livox_lidar_publisher', output='screen',
-            condition=IfCondition(PythonExpression([
-                "'", LaunchConfiguration('start_lidar'), "' == 'true' and '",
-                LaunchConfiguration('lio_backend'), "' == 'fast_lio'"])),
+            condition=IfCondition(LaunchConfiguration('start_lidar')),
             parameters=[{
                 'xfer_format': 1,        # 1 = Livox CustomMsg（FAST-LIO lidar_type: 1）
                 'multi_topic': 0, 'data_src': 0, 'publish_freq': 10.0, 'output_data_type': 0,
@@ -64,12 +61,7 @@ def lio_nodes(mapping):
             launch_arguments={key: LaunchConfiguration(key)
                               for key in ('fastlio_config', 'mount_config', 'base_frame', 'imu_frame')}.items()),
         Node(
-            package='rs_simulation', executable='sim_lio', output='screen',
-            condition=LaunchConfigurationEquals('lio_backend', 'sim'),
-            parameters=[{'use_sim_time': use_sim_time}]),
-        Node(
             package='fast_lio', executable='fastlio_mapping', name='laser_mapping', output='screen',
-            condition=LaunchConfigurationEquals('lio_backend', 'fast_lio'),
             parameters=[LaunchConfiguration('fastlio_config'), {
                 'use_sim_time': use_sim_time, 'publish.tf_en': False,
                 'publish.scan_publish_en': True, 'publish.map_en': False,

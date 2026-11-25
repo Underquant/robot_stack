@@ -1,5 +1,5 @@
 """Gazebo Fortress：20x20 m 厂房 + 差速机器人（Mid-360 近似 + IMU）+ ros_gz_bridge。
-ROS 侧话题与实车一致：/livox/points /livox/imu /wheel/odom /cmd_vel_out /clock（另有真值 /sim/odom 供 sim_lio）。
+ROS 侧话题与实车一致：/livox/lidar(PointCloud2) /livox/imu /wheel/odom /cmd_vel_out /clock，真值 /ground_truth/odom 仅供评估。
 需先由 rs_description 发布 /robot_description（sim:=true）。"""
 from pathlib import Path
 
@@ -34,5 +34,5 @@ def generate_launch_description():
                         '-Y', LaunchConfiguration('yaw')]),
         Node(package='ros_gz_bridge', executable='parameter_bridge', name='gz_bridge', output='screen',
              parameters=[{'config_file': str(share / 'config' / 'gz_bridge.yaml'), 'use_sim_time': True,
-                          'qos_overrides./livox/points.publisher.reliability': 'best_effort'}]),
+                          'qos_overrides./livox/lidar.publisher.reliability': 'best_effort'}]),
     ])

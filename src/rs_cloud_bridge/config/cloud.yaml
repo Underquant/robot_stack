@@ -1,9 +1,0 @@
-cloud_bridge:
-  ros__parameters:
-    topic_prefix: robots
-    port: 1883
-    tls: false
-    status_rate: 1.0
-    pose_rate: 5.0
-    teleop_max_v: 0.5
-    teleop_max_w: 1.0

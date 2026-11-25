@@ -3,7 +3,7 @@
 ## 数据流
 ```
 Mid-360s ─/livox/lidar,/livox/imu─> FAST-LIO ─/Odometry,/cloud_registered (camera_init)─> lio_bridge
-(仿真: Gazebo ─/sim/odom,/livox/points─> sim_lio ─同上接口─┘)
+(仿真: Gazebo ─/livox/lidar(PointCloud2),/livox/imu─> FAST-LIO(lidar_type 5) ─同上─┘)
 
 lio_bridge ─ TF odom→base_footprint、/odom、/registered_scan (odom 系)
           └ 建图: TF map→odom=I、/global_pose、/map、/global_map_cloud、/save_map 服务
@@ -12,10 +12,9 @@ relocalization ─ TF map→odom、/global_pose (PoseStamped)、/localization/re
 Nav2 代价地图 / collision_monitor ─ 直接订阅 /registered_scan（3D 体素层，sensor_frame=livox_frame）
 
 速度链: controller/behavior → cmd_vel_nav → velocity_smoother → collision_monitor → cmd_vel_localized → [relocalization 门控] → cmd_vel_gated
-        cmd_vel_joy(100) / cmd_vel_cloud(80) / cmd_vel_gated(10) → twist_mux → cmd_vel_mux
+        cmd_vel_joy(100) / cmd_vel_gated(10) → twist_mux → cmd_vel_mux
         → safety_guard(看门狗/限速/ready/急停) → cmd_vel_out → chassis | Gazebo
 mission_manager ─NavigateToPose─> Nav2；订阅 /localization/ready，失定位暂停、恢复后继续
-cloud_bridge <─MQTT─> 云端（/global_pose、ready、mission、chassis、safety 上报；指令下发）
 ```
 
 ## TF
@@ -40,15 +39,13 @@ cloud_bridge <─MQTT─> 云端（/global_pose、ready、mission、chassis、sa
 | rs_drivers | 底盘抽象（serial_v1 / mock），/wheel/odom（预留融合） |
 | rs_safety | twist_mux 配置 + safety_guard |
 | rs_mission | 任务状态机 + Nav2 执行器 |
-| rs_cloud_bridge | MQTT 云端桥（传输层可替换） |
-| rs_simulation | Gazebo 世界、sim_lio |
+| rs_simulation | Gazebo Fortress 厂房、ros_gz 桥接 |
 | rs_interfaces | MissionState / ChassisState / MissionCommand |
 
 ## 可替换点
-- LIO：任何发布 `/Odometry`(camera_init→body) + `/cloud_registered`(camera_init) 的实现（sim_lio 即例子）
+- LIO：任何发布 `/Odometry`(camera_init→body) + `/cloud_registered`(camera_init) 的实现
 - 底盘：`rs_drivers.ChassisBackend` + `@register`
 - 导航执行：`rs_mission.NavigatorPort`
-- 云端传输：`rs_cloud_bridge.Transport`
 - 轮速/GNSS 融合：预留，`/wheel/odom` 已发布；后续可在 lio_bridge 与 relocalization 之间插入 EKF 发布 odom→base_footprint
 
 
@@ -66,7 +63,7 @@ cloud_bridge <─MQTT─> 云端（/global_pose、ready、mission、chassis、sa
 | 定位门控 | relocalization | ready=false 时速度清零，Nav2 在首次定位成功后才启动 |
 | 硬件安全 | safety_guard | 0.25 s 看门狗、0.6 m/s 硬限速、急停/故障/雷达掉线停车 |
 
-仿真与实车的差异只有：`use_sim_time`、LIO 来源（sim_lio / FAST-LIO）、外参来源（URDF / mount.yaml）、底盘（Gazebo diff_drive / rs_drivers）。导航参数完全相同（仿真额外叠加 `sim_overrides.yaml`）。
+仿真与实车的差异只有：`use_sim_time`、FAST-LIO 输入格式（PointCloud2 / CustomMsg）、外参来源（URDF / mount.yaml）、底盘（Gazebo diff_drive / rs_drivers）。导航参数完全相同（仿真额外叠加 `sim_overrides.yaml`）。
 
 ### 需按实车修改
 - `nav2_lowspeed.yaml`：`footprint`（当前 0.42×0.39 m，沿用原 nav2_params）、collision_monitor 多边形、速度上限

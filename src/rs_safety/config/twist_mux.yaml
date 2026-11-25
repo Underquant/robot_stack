@@ -1,8 +1,8 @@
 twist_mux:
   ros__parameters:
     topics:
-      joystick:     {topic: cmd_vel_joy,   timeout: 0.5, priority: 100}
-      cloud_teleop: {topic: cmd_vel_cloud, timeout: 0.5, priority: 80}
-      navigation:   {topic: cmd_vel_gated,   timeout: 0.5, priority: 10}
+      joystick:   {topic: cmd_vel_joy,   timeout: 0.5, priority: 100}
+      navigation: {topic: cmd_vel_gated, timeout: 0.5, priority: 10}
     locks:
-      pause:        {topic: safety/pause,  timeout: 0.0, priority: 255}
+      pause:      {topic: safety/pause,  timeout: 0.0, priority: 255}   # 全部停止
+      nav_hold:   {topic: nav_hold,      timeout: 1.0, priority: 50}    # 到点后只锁导航（<50），遥控仍可用
