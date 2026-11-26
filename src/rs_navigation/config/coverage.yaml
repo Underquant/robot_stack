@@ -1,0 +1,78 @@
+coverage:
+  ros__parameters:
+    rate: 50.0                     # 控制频率 Hz
+    cmd_topic: cmd_vel_smoothed    # 跳过 velocity_smoother（会扭曲 S 型曲线），仍经过 collision_monitor 与定位门控
+    wheel_odom_topic: /wheel/odom  # 速度环反馈 + 控制位姿高频增量
+    pose_timeout: 0.3              # 全局位姿超过此时间未更新 → 原地等待
+    wheel_timeout: 0.2             # 轮速超时 → 速度环退化为纯前馈
+    require_region: true
+    box_size: 6.0                  # RViz 初始框边长 m
+    costmap_topic: global_costmap/costmap
+    lethal_cost: 90                # 路径拉直/回归点检查：代价 ≥ 此值视为障碍
+    rejoin_clear: 0.8              # 清扫行被挡：障碍后方连续空闲此距离的点作为回归点
+    path_min_segment: 0.3          # 转移路径拉直后最短线段 m
+    max_retries: 2
+    max_skips: 3
+    planner_id: GridBased
+
+    # ======== 覆盖规划（弓字形）========
+    plan:
+      clean_width: 0.50            # 有效清扫宽度 m
+      overlap: 0.10                # 最大行距 = clean_width·(1-overlap)
+      adaptive_spacing: true
+      sweep_angle: .nan            # 清扫方向（度）；.nan = 自动（转弯最少）
+      angle_step: 5.0
+      min_row_length: 0.30
+      footprint: [0.10, 0.195, 0.10, -0.195, -0.32, -0.195, -0.32, 0.195]
+      drive_margin: 0.15           # 行中心线离障碍 = 半宽 + drive_margin
+      turn_margin: 0.12            # 原地旋转点离障碍 = 外接圆半径 + turn_margin
+      start_clearance: 0.9         # 清扫起点离障碍 ≥
+      drive_clearance: -1.0        # >0 覆盖自动值
+      turn_clearance: -1.0
+      plan_resolution: 0.10
+      occupied_threshold: 50
+      unknown_is_free: false
+
+    # ======== 运动控制 ========
+    motion:
+      # ---- 上层：轨迹（S 型；j_max<=0 → 梯形）----
+      v_max: 0.35                  # 被 /speed/current（调速模块）覆盖
+      w_max: 0.6
+      a_max: 0.5                   # m/s²
+      j_max: 1.5                   # m/s³
+      alpha_max: 1.2               # rad/s²
+      jerk_ang: 4.0                # rad/s³
+      # ---- 下层：位置环 ----
+      kp_s: 1.2                    # 纵向位置 P（1/s）
+      v_corr_max: 0.15             # 位置环最大速度修正 m/s
+      k_heading: 2.0               # 横向：航向误差增益 k1
+      zeta: 1.3                    # 横向：阻尼比（>1 过阻尼，不摆）
+      v_sched_min: 0.12
+      kp_yaw: 2.5                  # 旋转角度 P（1/s）
+      w_corr_max: 0.6
+      reverse_max: 0.05            # 越过终点时允许回拉的倒车速度
+      # ---- 下层：速度环 PI（积分限幅 + 条件积分防饱和）----
+      kp_v: 0.3
+      ki_v: 0.8
+      i_v: 0.08                    # 线速度积分限幅 m/s
+      kp_w: 0.3
+      ki_w: 0.8
+      i_w: 0.15                    # 角速度积分限幅 rad/s
+      # ---- 摩擦前馈（库仑·tanh + 粘滞）；仿真 0，实车按起步死区标定 ----
+      fc_v: 0.0
+      fv_v: 0.0
+      fc_w: 0.0
+      fv_w: 0.0
+      # ---- 时延 / 执行器补偿 ----
+      pose_latency: 0.10           # 位姿延迟 s：按实测速度外推
+      actuator_tau: 0.12           # 底盘速度响应时间常数 s：加速度前馈
+      # ---- 完成 / 堵转 ----
+      goal_tol: 0.03
+      yaw_tol: 0.02
+      stop_v: 0.02
+      stop_w: 0.05
+      settle_time: 0.25
+      finish_timeout: 3.0
+      track_err_max: 0.15          # 落后参考超过此值 → 冻结曲线时间（被挡/减速时参考不跑远）
+      yaw_err_max: 0.3
+      stall_time: 4.0              # 冻结累计超过此时间 → 判定被挡 → 绕障

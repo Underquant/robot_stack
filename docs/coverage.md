@@ -1,55 +1,74 @@
-# 洗地全覆盖清扫（rs_coverage）
+# 洗地全覆盖（rs_navigation）
 
-## 流程
-1. 启动后 coverage 节点读取 `/map` 与 `/global_pose`，自动规划，RViz 立即显示：
-   | 颜色 | 含义 |
-   |---|---|
-   | 蓝色实线 | 清扫行 |
-   | 红色实线 | 行末横移（直角转弯：停 → 转 90° → 直行一个行距 → 转 90°） |
-   | 黄色圆点 | 原地旋转点 |
-   | 橙色虚线 | 平滑转移（区域之间、起点到首行；不要求直角） |
-   | 紫色实线 | 执行中遇到障碍时的实际绕障路线（`/coverage/avoidance_path`） |
-   | 绿色粗线 | 已完成部分 |
-   | 绿球 START / 红块 END | 离机器人最近的角落 / 最远的角落 |
-2. RViz 里会出现一个白色矩形框（以机器人为中心，默认 6×6 m），工具栏选 **Interact** 后：
-   - 拖 4 个角点调整大小，拖中心圆平移
-   - 绿色角点 = 清扫起点（默认离机器人最近的角），点 **⇄ 切换起点** 换角
-   - 点 **✔ 规划区域** → 框变青色并显示路线；再点 **▶ 开始清扫**
-   ```bash
-   ros2 service call /coverage/confirm_region std_srvs/srv/Trigger
-   ros2 topic pub --once /coverage/start std_msgs/msg/Empty
-   暂停 / 停止 / 重新规划：按钮，或 `/coverage/pause` `/coverage/stop` `/coverage/replan`。
-3. 未点击开始前机器人不会动（goal_hold 锁住导航速度）。
+`rs_coverage` 已并入 `rs_navigation`。导航配置、覆盖规划、运动控制在同一个包里，按职责分模块：
 
-## 算法
-- 可行域：地图腐蚀两次——行驶区（`drive_clearance`）、原地旋转区（`turn_clearance`），只保留与机器人连通的区域。
-- 方向：`sweep_angle` 指定，或自动在 0~180° 搜索使行段数（转弯数）最少的方向。
-- Boustrophedon 单元分解：扫描线遇到障碍导致区间分裂/合并处切分单元。
-- 行距自适应：每个单元行数 = ⌈宽度 / 最大行距⌉ + 1，均分，首末行贴边，行距 ≤ `clean_width·(1-overlap)`。
-- 行末直角转弯：转弯点必须在旋转区内，否则该处改为平滑转移。
-- 顺序：从 START 角开始，贪心选择入口最近的下一单元，离 END 最近的单元放最后。
-- 执行：直线段用 Nav2 `FollowPath`（RPP 严格跟踪，`precise_goal_checker` 精确停在行端），旋转用 `Spin`。
-- 避障：清扫行被挡 → `ComputePathToPose` 规划到障碍后方行上空闲点（平滑绕行，显示为紫线）→ 原地对正 → 继续本行剩余部分。动态障碍由 collision_monitor 先停车，持续阻塞再触发绕行。
-
-## 参数（`src/rs_coverage/config/coverage.yaml`，可在线修改）
-```bash
-ros2 param set /coverage clean_width 0.6
-ros2 param set /coverage overlap 0.15
-ros2 param set /coverage sweep_angle 0.0       # 固定沿 x 方向；nan = 自动
 ```
-空闲时修改后自动重新规划并刷新 RViz。也可在启动时传 `sweep_angle:=90 clean_width:=0.5`。
-
-## 离线预览
-```bash
-ros2 run rs_coverage plan_preview maps/factory/factory.yaml --robot -2 -7 --width 0.5 -o /tmp/cov.png
+src/rs_navigation/
+├── config/
+│   ├── nav2_lowspeed.yaml        Nav2（全局规划、代价地图、collision_monitor …）
+│   ├── controller_mppi.yaml
+│   └── coverage.yaml             覆盖规划 + 运动控制参数（plan.* / motion.*）
+├── behavior_trees/  launch/
+├── rs_navigation/
+│   ├── control/                  ── 纯 Python，无 ROS 依赖，可离线单测
+│   │   ├── profile.py            S 型 / 梯形速度插值（静止 → 静止）
+│   │   ├── pid.py                PI，积分限幅 + 条件积分防饱和
+│   │   ├── friction.py           摩擦前馈（库仑·tanh + 粘滞）
+│   │   └── segment_controller.py 双闭环段控制器
+│   ├── coverage/
+│   │   ├── boustrophedon.py      弓字形规划
+│   │   ├── runner.py             任务状态机（步骤 → 动作、绕障、重试、跳过）
+│   │   └── preview.py            离线预览
+│   ├── geometry.py               代价地图视线检查、路径拉直、回归点
+│   ├── fusion.py                 控制位姿 = 全局位姿 ⊕ 轮速增量
+│   └── ros/                      ── 只做 ROS 接线
+│       ├── coverage_node.py      订阅/发布/服务 + 50 Hz 控制循环
+│       ├── region_box.py         RViz 可拖拽矩形框
+│       └── viz.py                RViz 显示
+└── test/                         test_control.py、test_boustrophedon.py
 ```
 
-## 调速
-```bash
-ros2 launch rs_bringup system.launch.py ... speed:=slow          # slow 0.20 / normal 0.35 / fast 0.50 m/s，或 speed:=0.3
-ros2 topic pub --once /speed_level std_msgs/msg/String "{data: fast}"
-ros2 topic pub --once /speed_limit std_msgs/msg/Float32 "{data: 0.25}"
-ros2 param set /speed_manager max_angular 0.5
-ros2 topic echo /speed/current --qos-durability transient_local
+## 运动控制
+每段（直线或原地转）都是“静止 → 静止”：
+
+**上层：轨迹**
+- `MotionProfile`：S 型（限加加速度 `j_max`）或梯形（`j_max <= 0`）速度插值，给出参考位置 s_ref(t)、速度 v_ff(t)、加速度 a_ff(t)
+- 前馈：`v_ff + actuator_tau·a_ff + 摩擦前馈(v_ff)`
+
+**下层：双闭环**
+- 位置环
+  - 纵向 P：`kp_s·(s_ref − s)`，限幅 `v_corr_max`
+  - 横向过阻尼：`w = −k1·ψ − (k1/2ζ)²·e / v`，`zeta > 1` 不振荡
+  - 旋转 P：`kp_yaw·(θ_ref − θ)`
+- 速度环 PI（`/wheel/odom` 实测速度反馈），积分限幅 `i_v / i_w` + 输出饱和时停止积分
+
+**辅助**
+- 时延补偿：位姿按实测速度外推 `pose_latency`
+- 时间缩放：落后参考 > `track_err_max`（被挡、collision_monitor 减速）→ 冻结曲线时间；累计 > `stall_time` → BLOCKED → 绕障
+- 完成：曲线走完 + 到位 + 实测静止持续 `settle_time`
+
+转移（去起点、区域之间）：Nav2 全局规划器只出路径，拉直成若干直线，由同一个段控制器“原地对正 + 直线”执行。不再交给 Nav2 控制器或行为树，起步方向就是规划路径的方向，不会先绕一圈。
+
+## 离线测试结果（机器人模型：执行滞后 τ=0.12 s，位姿延迟 0.1 s，0.8 m/s）
+| 项 | 结果 |
+|---|---|
+| 5 m 直线 | 过冲 < 1 mm，横向误差 < 1 mm |
+| 原地 90° / 179° | 过冲 0.02° |
+| 厂房 7.5×6 m 区域整轮清扫 | 79 步全部完成，6.4 min，最大横向误差 1 mm，转弯最大过冲 0.02° |
+| 延迟/滞后估错（实际 0.2 s / 0.2 s，参数仍 0.1 / 0.12）| 行末过冲 4 cm，转弯过冲 4.7° → 按实测调 `pose_latency` / `actuator_tau` |
+
+## 使用
+```zsh
+cov plan        # 按 RViz 框规划
+cov start | pause | stop | corner | clear | state
+cov speed 0.8   # 或 slow / normal / fast
+ros2 param set /coverage motion.zeta 1.5          # 在线调参，从下一段起生效
+ros2 run rs_navigation plan_preview maps/factory/factory.yaml --robot -2 -7 -o /tmp/cov.png
 ```
-一次修改同时下发到 RPP、velocity_smoother、Nav2 speed_limit、原地旋转速度、safety_guard 硬限速，运行中立即生效。
+
+## 实车标定顺序
+1. `actuator_tau`：给阶跃速度指令，看 `/wheel/odom` 到 63 % 的时间
+2. `pose_latency`：`/global_pose` 时间戳与当前时间之差的典型值
+3. `fc_v / fc_w`：慢慢增大指令直到车刚好起步，取该值
+4. 速度环 `kp_v / ki_v`：从小往大，`/wheel/odom` 跟随无振荡为止
+5. 横向 `k_heading / zeta`：直线摆动 → 加大 zeta；纠偏慢 → 加大 k_heading

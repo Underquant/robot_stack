@@ -1,6 +1,6 @@
 import math
 import numpy as np
-from rs_coverage.boustrophedon import CoveragePlanner, Params
+from rs_navigation.coverage.boustrophedon import CoveragePlanner, Params
 
 
 def room(w=60, h=40, obstacle=True):

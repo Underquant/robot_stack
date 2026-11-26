@@ -85,11 +85,11 @@ def setup(context):
         Node(package='rs_safety', executable='safety_guard', output='screen',
              parameters=[str(share('rs_safety') / 'config' / 'safety.yaml'), st]),
         Node(package='rs_mission', executable='mission_manager', output='screen', parameters=[st]),
-        # 洗地全覆盖：规划 + RViz 显示 + 开始按钮
-        Node(package='rs_coverage', executable='coverage_node', name='coverage', output='screen',
-             parameters=[str(share('rs_coverage') / 'config' / 'coverage.yaml'), st,
-                         *([{'sweep_angle': float(get('sweep_angle'))}] if get('sweep_angle') != 'auto' else []),
-                         *([{'clean_width': float(get('clean_width'))}] if get('clean_width') != '' else [])]),
+        # 洗地全覆盖：规划 + 段控制（rs_navigation）
+        Node(package='rs_navigation', executable='coverage_node', name='coverage', output='screen',
+             parameters=[str(share('rs_navigation') / 'config' / 'coverage.yaml'), st,
+                         *([{'plan.sweep_angle': float(get('sweep_angle'))}] if get('sweep_angle') != 'auto' else []),
+                         *([{'plan.clean_width': float(get('clean_width'))}] if get('clean_width') != '' else [])]),
     ]
     return actions
 

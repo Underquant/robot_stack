@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """离线预览：在 PGM 地图上生成并绘制清扫路径（不需要 ROS）。
-  ros2 run rs_coverage plan_preview maps/factory/factory.yaml --robot -2 -7 --width 0.5 -o /tmp/cov.png
+  ros2 run rs_navigation plan_preview maps/factory/factory.yaml --robot -2 -7 --width 0.5 -o /tmp/cov.png
 """
 import argparse
 import os

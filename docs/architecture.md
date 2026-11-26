@@ -34,7 +34,7 @@ mission_manager ─NavigateToPose─> Nav2；订阅 /localization/ready，失定
 | third_party/livox_ros_driver2 | 官方驱动（ROS2 布局） |
 | rs_localization | lio_bridge、relocalization，内置 KISS-Matcher/ROBIN/PMC/small_gicp |
 | rs_bringup | mapping / navigation / system / sim_mapping launch，配置 |
-| rs_navigation | 低速差速 Nav2 参数（SmacPlanner2D + RPP / MPPI）、行为树、collision_monitor |
+| rs_navigation | Nav2 参数与行为树；洗地覆盖规划、S 型轨迹 + 双闭环段控制（见 coverage.md） |
 | rs_description | URDF（车体；sim 时含雷达/IMU 与 Gazebo 插件） |
 | rs_drivers | 底盘抽象（serial_v1 / mock），/wheel/odom（预留融合） |
 | rs_safety | twist_mux 配置 + safety_guard |

@@ -11,7 +11,6 @@
   <exec_depend>rs_drivers</exec_depend>
   <exec_depend>rs_safety</exec_depend>
   <exec_depend>rs_mission</exec_depend>
-  <exec_depend>rs_coverage</exec_depend>
   <exec_depend>rs_simulation</exec_depend>
   <exec_depend>twist_mux</exec_depend>
   <exec_depend>fast_lio</exec_depend>
