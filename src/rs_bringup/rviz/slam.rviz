@@ -81,6 +81,73 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /plan
       Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Coverage Plan
+      Enabled: true
+      Namespaces: {}
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        Value: /coverage/markers
+      Value: true
+    - Class: rviz_default_plugins/Path
+      Name: Coverage Avoidance
+      Enabled: true
+      Color: 255; 0; 255
+      Buffer Length: 1
+      Line Style: Billboards
+      Line Width: 0.06
+      Pose Style: None
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        Value: /coverage/avoidance_path
+      Value: true
+    - Class: rviz_default_plugins/InteractiveMarkers
+      Name: Coverage Buttons
+      Enabled: true
+      Interactive Markers Namespace: /coverage_ui
+      Show Axes: false
+      Show Descriptions: false
+      Show Visual Aids: false
+      Value: true
+    - Class: rviz_default_plugins/Path
+      Name: Local Plan
+      Enabled: true
+      Color: 0; 255; 255
+      Buffer Length: 1
+      Line Style: Lines
+      Line Width: 0.03
+      Pose Style: None
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+        Value: /local_plan
+      Value: true
+    - Class: rviz_default_plugins/RobotModel
+      Name: Robot Model (Gazebo body)
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        Value: /robot_description
+      Alpha: 0.5
+      Value: true
+    - Class: rviz_default_plugins/Map
+      Name: Local Costmap
+      Enabled: false
+      Color Scheme: costmap
+      Topic:
+        Depth: 1
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+        Value: /local_costmap/costmap
+      Value: false
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
@@ -90,6 +157,8 @@ Visualization Manager:
   Tools:
     - Class: rviz_default_plugins/MoveCamera
     - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/Interact
+      Hide Inactive Objects: true
     - Class: rviz_default_plugins/FocusCamera
     - Class: nav2_rviz_plugins/GoalTool
   Transformation:
@@ -100,7 +169,7 @@ Visualization Manager:
     Current:
       Class: rviz_default_plugins/TopDownOrtho
       Name: Current View
-      Scale: 32
+      Scale: 28
       Target Frame: <Fixed Frame>
       X: 0
       Y: 0

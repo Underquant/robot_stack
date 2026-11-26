@@ -64,3 +64,12 @@ ros2 launch rs_simulation sim.launch.py headless:=true
 | 3D 避障 | 目标点设在工作台另一侧 | 绕开台面，不从台下钻过 |
 | 动态障碍 | 在 Gazebo GUI 里放一个箱子到路径上 | 减速或停车，然后重新规划 |
 | 窄通道 | 在货架通道和输送线旁导航 | RPP 能通过，碰撞监控不误停 |
+
+## 启动顺序（自动）
+仿真下 `system.launch.py` / `sim_mapping.launch.py` 先启动 Gazebo，`wait_for_sim_ready.py` 等到下面三项都满足并持续 `sim_settle_time`（默认 3 s）后，才启动 FAST-LIO、定位、Nav2 和 RViz：
+1. `/clock` 在走
+2. `/livox/lidar` 有点云
+3. IMU 静止：|a|≈9.81，波动 < 0.08，角速度 < 0.05 rad/s
+
+原因：FAST-LIO 用最开始的 IMU 数据估计重力方向和零偏。车还在下落或弹跳时就启动，重力方向会估错，之后 z 会持续漂（`Sensor origin ... -3.28 out of map bounds`）。
+机器人生成高度改为 3 mm（原 2 cm），基本不再下落。

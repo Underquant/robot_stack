@@ -5,5 +5,5 @@ safety_guard:
     lidar_timeout: 0.5
     max_v: 0.6        # 硬限速（高于 Nav2 的 0.5，留给遥控余量）
     max_w: 1.2
-    max_acc_v: 0.8
-    max_acc_w: 2.0
+    max_acc_v: 2.0    # 加/减速硬限（对称）：不能小于上游刹车需求，否则会拖长停车距离造成过冲
+    max_acc_w: 4.0

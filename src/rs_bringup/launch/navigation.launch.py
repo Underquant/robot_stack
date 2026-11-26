@@ -42,8 +42,10 @@ def navigation_nodes(context):
     actions = [
         Node(package='nav2_map_server', executable='map_server', name='map_server', output='screen',
              parameters=[{'use_sim_time': ros_time, 'yaml_filename': map_yaml}]),
+        # 命名为 lifecycle_manager_localization：RViz Nav2 面板按此名称查询 "Localization" 状态。
+        # 本系统定位由 relocalization 完成（无 AMCL），这里只管理 map_server。
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
-             name='lifecycle_manager_map', output='screen',
+             name='lifecycle_manager_localization', output='screen',
              parameters=[{'use_sim_time': ros_time, 'autostart': True, 'node_names': ['map_server']}]),
     ] if map_yaml else []
     if not start_nav2:

@@ -27,3 +27,9 @@ relocalization:
       y: 0.0
       yaw: 0.0
       yaw_search: [0.0, 0.35, -0.35, 0.7, -0.7]   # 在提示 yaw 附近尝试的偏差（rad）
+    tf_smoothing: 0.3          # 跟踪修正低通系数（0~1，1=不平滑）
+    # ---- 失定位后 LIO 递推 ----
+    dead_reckoning:
+      timeout: 60.0            # 最长递推时间 s（期间 /global_pose 继续发布、ready 保持 true）
+      max_distance: 15.0       # 最长递推距离 m
+      retry_period: 0.5        # 递推中以递推位姿为初值局部 GICP 重匹配的周期 s

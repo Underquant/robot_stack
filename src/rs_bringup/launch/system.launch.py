@@ -7,7 +7,9 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, LogInfo,
+                            OpaqueFunction, RegisterEventHandler)
+from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -15,6 +17,18 @@ from launch_ros.actions import Node
 
 def share(pkg):
     return Path(get_package_share_directory(pkg))
+
+
+def speed_params(speed, sim):
+    # auto：仿真 0.8 m/s 快速验证，实车 normal(0.35 m/s)
+    if speed == 'auto':
+        speed = '0.8' if sim else 'normal'
+    p = {'hard_limit_linear': 1.0 if sim else 0.6, 'hard_limit_angular': 1.5 if sim else 1.0}
+    if speed in ('slow', 'normal', 'fast'):
+        p['level'] = speed
+    else:
+        p['max_linear'] = float(speed)
+    return p
 
 
 def setup(context):
@@ -31,7 +45,7 @@ def setup(context):
     if sim:
         actions.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(
             str(share('rs_simulation') / 'launch' / 'sim.launch.py')),
-            launch_arguments={'x': get('x'), 'y': get('y'), 'yaw': get('yaw')}.items()))
+            launch_arguments={'x': get('x'), 'y': get('y'), 'yaw': get('yaw'), 'headless': get('gui') != 'true' and 'true' or 'false'}.items()))
     elif get('chassis_backend') != 'none':
         actions.append(Node(
             package='rs_drivers', executable='chassis_node', name='chassis', output='screen',
@@ -47,17 +61,35 @@ def setup(context):
         'use_initial_pose': 'true' if (sim and get('global_init') == 'false') else 'false',
         'initial_x': get('x'), 'initial_y': get('y'), 'initial_yaw': get('yaw'),
     }
-    actions.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(
-        str(bringup / 'launch' / 'navigation.launch.py')), launch_arguments=nav_args.items()))
-
+    navigation = IncludeLaunchDescription(PythonLaunchDescriptionSource(
+        str(bringup / 'launch' / 'navigation.launch.py')), launch_arguments=nav_args.items())
+    if sim:
+        # 仿真：等 Gazebo 时钟在走、雷达出数、车落地静止后，再启动 FAST-LIO / 定位 / Nav2 / RViz
+        wait = ExecuteProcess(
+            cmd=['python3', str(share('rs_simulation') / 'scripts' / 'wait_for_sim_ready.py'),
+                 '--stable-time', get('sim_settle_time'), '--ros-args', '-p', 'use_sim_time:=true'],
+            name='wait_for_sim_ready', output='screen')
+        actions += [wait, RegisterEventHandler(OnProcessExit(
+            target_action=wait,
+            on_exit=lambda event, ctx: [navigation] if event.returncode == 0 and not ctx.is_shutdown
+            else [LogInfo(msg='Gazebo not ready (timeout), navigation NOT started')]))]
+    else:
+        actions.append(navigation)
     actions += [
         Node(package='twist_mux', executable='twist_mux', output='screen',
              parameters=[str(share('rs_safety') / 'config' / 'twist_mux.yaml'), st],
              remappings=[('cmd_vel_out', 'cmd_vel_mux')]),
         Node(package='rs_safety', executable='goal_hold', output='screen', parameters=[st]),
+        Node(package='rs_safety', executable='speed_manager', output='screen',
+             parameters=[st, speed_params(get('speed'), sim)]),
         Node(package='rs_safety', executable='safety_guard', output='screen',
              parameters=[str(share('rs_safety') / 'config' / 'safety.yaml'), st]),
         Node(package='rs_mission', executable='mission_manager', output='screen', parameters=[st]),
+        # 洗地全覆盖：规划 + RViz 显示 + 开始按钮
+        Node(package='rs_coverage', executable='coverage_node', name='coverage', output='screen',
+             parameters=[str(share('rs_coverage') / 'config' / 'coverage.yaml'), st,
+                         *([{'sweep_angle': float(get('sweep_angle'))}] if get('sweep_angle') != 'auto' else []),
+                         *([{'clean_width': float(get('clean_width'))}] if get('clean_width') != '' else [])]),
     ]
     return actions
 
@@ -74,6 +106,14 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('global_init', default_value='false', choices=['true', 'false'],
                               description='仿真中 true = 不给初值，测试 KISS-Matcher 全局重定位'),
+        DeclareLaunchArgument('speed', default_value='auto',
+                              description='auto（仿真 0.8 / 实车 normal）| slow | normal | fast | 线速度 m/s'),
+        DeclareLaunchArgument('sweep_angle', default_value='auto', description='清扫方向（度）或 auto'),
+        DeclareLaunchArgument('clean_width', default_value='', description='清扫宽度 m，空=用 coverage.yaml'),
+        DeclareLaunchArgument('gui', default_value='false', choices=['true', 'false'],
+                              description='仿真是否显示 Gazebo 窗口（false 只跑服务端，省资源）'),
+        DeclareLaunchArgument('sim_settle_time', default_value='3.0',
+                              description='仿真：IMU 静止持续多少秒后才启动定位导航'),
         DeclareLaunchArgument('x', default_value='0.0'), DeclareLaunchArgument('y', default_value='0.0'),
         DeclareLaunchArgument('yaw', default_value='0.0'),
         OpaqueFunction(function=setup),

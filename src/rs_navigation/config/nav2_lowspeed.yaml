@@ -29,13 +29,19 @@ controller_server:
     min_theta_velocity_threshold: 0.001
     failure_tolerance: 0.5
     odom_topic: /odom
+    speed_limit_topic: /speed_limit_nav2
     progress_checker_plugin: progress_checker
-    goal_checker_plugins: [general_goal_checker]
+    goal_checker_plugins: [general_goal_checker, precise_goal_checker]
     controller_plugins: [FollowPath]
     progress_checker:
       plugin: nav2_controller::SimpleProgressChecker
       required_movement_radius: 0.3
-      movement_time_allowance: 15.0
+      movement_time_allowance: 8.0
+    precise_goal_checker:                 # 洗地覆盖：行端点精确停车，再原地转 90°
+      plugin: nav2_controller::SimpleGoalChecker
+      stateful: true
+      xy_goal_tolerance: 0.05
+      yaw_goal_tolerance: 6.28            # 朝向由随后的 Spin 负责
     general_goal_checker:
       plugin: nav2_controller::SimpleGoalChecker
       stateful: true
@@ -43,7 +49,7 @@ controller_server:
       yaw_goal_tolerance: 0.20
     FollowPath:
       plugin: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
-      desired_linear_vel: 0.5              # 巡航速度 m/s
+      desired_linear_vel: 0.35             # 巡航速度 m/s（speed_manager 在线覆盖）
       lookahead_dist: 0.6
       min_lookahead_dist: 0.3
       max_lookahead_dist: 0.9
@@ -52,8 +58,8 @@ controller_server:
       transform_tolerance: 0.3
       min_approach_linear_velocity: 0.03
       approach_velocity_scaling_dist: 0.6  # 接近目标时线性减速
-      use_collision_detection: true
-      max_allowed_time_to_collision_up_to_carrot: 1.5
+      use_collision_detection: false       # 前方碰撞由 collision_monitor 处理；RPP 自检在贴墙原地转向时误报导致卡死
+      max_allowed_time_to_collision_up_to_carrot: 1.0
       use_regulated_linear_velocity_scaling: true   # 弯道减速
       regulated_linear_scaling_min_radius: 0.9
       regulated_linear_scaling_min_speed: 0.15
@@ -84,7 +90,7 @@ planner_server:
       max_iterations: 1000000
       max_on_approach_iterations: 1000
       max_planning_time: 2.0
-      cost_travel_multiplier: 2.0          # 越大越倾向走通道中间
+      cost_travel_multiplier: 3.0          # 越大越倾向走通道中间（远离墙）
       use_final_approach_orientation: false
       smoother:
         max_iterations: 1000
@@ -107,7 +113,7 @@ behavior_server:
     robot_base_frame: base_footprint
     transform_tolerance: 0.3
     simulate_ahead_time: 2.0
-    max_rotational_vel: 0.8
+    max_rotational_vel: 0.6
     min_rotational_vel: 0.3
     rotational_acc_lim: 2.0
 
@@ -128,10 +134,10 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: true
     feedback: OPEN_LOOP
-    max_velocity: [0.5, 0.0, 1.0]
-    min_velocity: [-0.15, 0.0, -1.0]
+    max_velocity: [0.35, 0.0, 0.6]
+    min_velocity: [-0.1, 0.0, -0.6]
     max_accel: [0.5, 0.0, 1.5]
-    max_decel: [-0.8, 0.0, -2.0]
+    max_decel: [-2.0, 0.0, -4.0]           # 刹车不被平滑器拖慢（减速由上游控制器规划）
     odom_topic: /odom
     odom_duration: 0.1
     deadband_velocity: [0.02, 0.0, 0.05]
@@ -150,14 +156,14 @@ collision_monitor:
     polygons: [PolygonStop, PolygonSlow]
     PolygonStop:                           # 车体外扩 ~8 cm：有点立即停
       type: polygon
-      points: [0.18, 0.27, 0.18, -0.27, -0.40, -0.27, -0.40, 0.27]
+      points: [0.16, 0.24, 0.16, -0.24, -0.36, -0.24, -0.36, 0.24]   # 车体外扩约 5 cm
       action_type: stop
       max_points: 4
       visualize: true
       polygon_pub_topic: polygon_stop
     PolygonSlow:                           # 前方 0.6 m：减速到 40 %
       type: polygon
-      points: [0.70, 0.35, 0.70, -0.35, -0.40, -0.35, -0.40, 0.35]
+      points: [0.60, 0.30, 0.60, -0.30, -0.36, -0.30, -0.36, 0.30]   # 前方 0.5 m 减速
       action_type: slowdown
       max_points: 4
       slowdown_ratio: 0.4
@@ -184,7 +190,7 @@ local_costmap:
       resolution: 0.05
       transform_tolerance: 0.3
       footprint: "[[0.10, 0.195], [0.10, -0.195], [-0.32, -0.195], [-0.32, 0.195]]"
-      footprint_padding: 0.02
+      footprint_padding: 0.0
       plugins: [voxel_layer, inflation_layer]
       voxel_layer:
         plugin: nav2_costmap_2d::VoxelLayer
@@ -211,8 +217,8 @@ local_costmap:
           inf_is_valid: false
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        cost_scaling_factor: 3.0
-        inflation_radius: 0.50
+        cost_scaling_factor: 2.5
+        inflation_radius: 0.60
       always_send_full_costmap: true
 
 global_costmap:
@@ -226,8 +232,9 @@ global_costmap:
       resolution: 0.05
       transform_tolerance: 0.3
       track_unknown_space: true
-      footprint: "[[0.10, 0.195], [0.10, -0.195], [-0.32, -0.195], [-0.32, 0.195]]"
-      footprint_padding: 0.02
+      # 全局规划把机器人当圆（SmacPlanner2D 不做轮廓碰撞检查）。旋转中心在驱动轮轴（靠车头），
+      # 实际轮廓的内切半径只有 0.10 m → 规划器会贴墙 0.1 m 走。用覆盖整车的外接圆：
+      robot_radius: 0.40                    # ≥ 外接圆半径 0.375
       plugins: [static_layer, obstacle_layer, inflation_layer]
       static_layer:
         plugin: nav2_costmap_2d::StaticLayer
@@ -249,6 +256,6 @@ global_costmap:
           raytrace_max_range: 8.0
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        cost_scaling_factor: 3.0
-        inflation_radius: 0.55
+        cost_scaling_factor: 2.5
+        inflation_radius: 0.90              # > robot_radius，墙边 0.4~0.9 m 有代价，路径倾向走中间
       always_send_full_costmap: true

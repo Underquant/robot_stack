@@ -17,6 +17,7 @@
 #include <small_gicp/registration/registration_helper.hpp>
 #include <small_gicp/util/downsampling.hpp>
 #include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <tf2_ros/transform_broadcaster.h>
 
 namespace rs_localization
@@ -59,6 +60,13 @@ public:
     tf_future_offset_ = declare_parameter("tf_future_offset", 0.0);
     // 初始位姿提示（map 系下 base 位姿）：跳过 KISS-Matcher，直接以提示为初值做 small_gicp
     //   来源：参数 initial_pose.enabled/x/y/yaw（仿真已知出生点）或 RViz "2D Pose Estimate"(/initialpose)
+    // 失定位后 LIO 递推：保持最后有效 map->odom，继续发布 /global_pose 与 ready=true，
+    // 同时以递推位姿为初值做局部 GICP 重新匹配；超过时长/距离才判定 LOST 并转全局 KISS-Matcher
+    // 跟踪中 map->odom 每次修正只走一部分（低通），避免 GICP 小跳变让控制器看到路径来回横移
+    tf_smoothing_ = declare_parameter("tf_smoothing", 0.3);
+    dr_timeout_ = declare_parameter("dead_reckoning.timeout", 60.0);
+    dr_distance_ = declare_parameter("dead_reckoning.max_distance", 15.0);
+    dr_retry_ = std::chrono::duration<double>(declare_parameter("dead_reckoning.retry_period", 0.5));
     hint_yaw_offsets_ = declare_parameter("initial_pose.yaw_search", std::vector<double>{0.0, 0.35, -0.35, 0.7, -0.7});
     if (declare_parameter("initial_pose.enabled", false)) {
       const double x = declare_parameter("initial_pose.x", 0.0);
@@ -118,7 +126,10 @@ public:
         }
       });
     }
+    state_pub_ = create_publisher<std_msgs::msg::String>("localization/state",
+      rclcpp::QoS(1).reliable().transient_local());
     set_ready(false);
+    publish_state("INITIALIZING");
     scan_sub_ = create_subscription<Scan>("registered_scan", rclcpp::SensorDataQoS(),
       [this](const Scan & message) { receive_scan(message); });
     initialpose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>("initialpose", 1,
@@ -128,6 +139,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         map_from_base_hint_ = hint;
         map_from_odom_.reset();          // 人工给定位姿：放弃当前跟踪，立即重新配准
+        dr_map_from_odom_.reset();
         last_global_attempt_ = Clock::time_point{};
         set_ready(false);
         RCLCPP_INFO(get_logger(), "Received /initialpose x=%.2f y=%.2f", hint.translation().x(), hint.translation().y());
@@ -140,7 +152,7 @@ public:
     status_timer_ = create_wall_timer(std::chrono::milliseconds(100), [this] {
       std::lock_guard<std::mutex> lock(mutex_);
       const auto now = Clock::now();
-      if (!is_tracking(now) || now - last_pose_ > timeout_) {
+      if ((!is_tracking(now) && !dead_reckoning_valid()) || now - last_pose_ > timeout_) {
         set_ready(false);
       }
     });
@@ -215,6 +227,7 @@ private:
     if (!scans_.empty() && stamp < scans_.back().stamp) {
       scans_.clear();
       map_from_odom_.reset();
+      dr_map_from_odom_.reset();
       tf_map_from_odom_.reset();   // 时间回跳（bag 循环 / LIO 重启）：旧 map->odom 不再有效
       ++scan_epoch_;
       set_ready(false);
@@ -223,6 +236,41 @@ private:
     if (scans_.size() > static_cast<size_t>(global_scans_)) {
       scans_.pop_front();
     }
+  }
+
+  void publish_state(const std::string & state)
+  {
+    if (state == loc_state_) {
+      return;
+    }
+    RCLCPP_INFO(get_logger(), "localization state: %s -> %s", loc_state_.c_str(), state.c_str());
+    loc_state_ = state;
+    std_msgs::msg::String m;
+    m.data = state;
+    state_pub_->publish(m);
+  }
+
+  // 进入 LIO 递推（调用方持锁）
+  void enter_dead_reckoning(const Eigen::Isometry3d & map_from_odom)
+  {
+    dr_map_from_odom_ = map_from_odom;
+    dr_start_ = Clock::now();
+    dr_start_odom_ = last_odom_from_base_ ? last_odom_from_base_->translation() : Eigen::Vector3d::Zero();
+    map_from_odom_.reset();
+    last_dr_attempt_ = Clock::time_point{};
+    publish_state("DEAD_RECKONING");
+    RCLCPP_WARN(get_logger(), "GICP tracking lost: LIO dead reckoning, re-matching around the last pose");
+  }
+
+  bool dead_reckoning_valid() const
+  {
+    if (!dr_map_from_odom_) {
+      return false;
+    }
+    const double dt = std::chrono::duration<double>(Clock::now() - dr_start_).count();
+    const double dist = last_odom_from_base_ ?
+      (last_odom_from_base_->translation() - dr_start_odom_).head<2>().norm() : 0.0;
+    return dt <= dr_timeout_ && dist <= dr_distance_;
   }
 
   void publish_pose(const Odometry & message)
@@ -244,20 +292,34 @@ private:
 
     // 1) TF：跟踪中用当前估计；失定位时保持最后一次有效值（LIO 递推），树不断开
     const auto & tf_source = tracking ? map_from_odom_ : tf_map_from_odom_;
-    if (tf_source && (tracking || hold_tf_when_lost_)) {
+    if (tf_source && (tracking || (hold_tf_when_lost_ && !dead_reckoning_valid()))) {
       broadcaster_.sendTransform(stamped_transform(
           *tf_source, stamp + rclcpp::Duration::from_seconds(tf_future_offset_), "map", "odom"));
     }
 
-    // 2) /global_pose：只在跟踪有效时发布
-    if (!tracking) {
+    // 2) /global_pose：跟踪中用配准结果；递推中用保持的 map->odom × LIO 位姿；超限才停止
+    const bool dr = !tracking && dead_reckoning_valid();
+    if (!tracking && !dr) {
+      if (dr_map_from_odom_) {
+        dr_map_from_odom_.reset();
+        publish_state("LOST");
+        RCLCPP_ERROR(get_logger(), "Dead reckoning limit reached: localization LOST, global relocalization");
+      }
       set_ready(false);
       return;
+    }
+    if (tracking) {
+      publish_state("TRACKING");
+    }
+    const Eigen::Isometry3d & map_from_odom = tracking ? *map_from_odom_ : *dr_map_from_odom_;
+    if (dr) {
+      broadcaster_.sendTransform(stamped_transform(
+          map_from_odom, stamp + rclcpp::Duration::from_seconds(tf_future_offset_), "map", "odom"));
     }
     geometry_msgs::msg::PoseStamped pose;
     pose.header.stamp = stamp;
     pose.header.frame_id = "map";
-    const Eigen::Isometry3d map_from_base = *map_from_odom_ * odom_from_base;
+    const Eigen::Isometry3d map_from_base = map_from_odom * odom_from_base;
     pose.pose = tf2::toMsg(map_from_base);
     pose_pub_->publish(pose);
     robot_path_.append(pose);
@@ -283,29 +345,36 @@ private:
       std::lock_guard<std::mutex> lock(mutex_);
       const auto now = Clock::now();
       if (map_from_odom_ && !is_tracking(now)) {
-        map_from_odom_.reset();
-        set_ready(false);
+        enter_dead_reckoning(*map_from_odom_);
       }
       while (!scans_.empty() && now - scans_.front().received > timeout_) {
         scans_.pop_front();
       }
       previous = map_from_odom_;
-      if (!previous && map_from_base_hint_ && last_odom_from_base_) {
+      const bool dr_seed = !previous && dead_reckoning_valid();
+      if (dr_seed) {
+        hint_seed_ = *dr_map_from_odom_;                                       // 以递推位姿为初值局部匹配
+        hint_pivot_ = (*dr_map_from_odom_ * *last_odom_from_base_).translation();
+      } else if (!previous && map_from_base_hint_ && last_odom_from_base_) {
         hint_seed_ = *map_from_base_hint_ * last_odom_from_base_->inverse();   // ^mapT_odom 初值
         hint_pivot_ = map_from_base_hint_->translation();
-      } else if (previous) {
+      } else {
         hint_seed_.reset();
       }
       const auto required = static_cast<size_t>(previous ? tracking_scans_ : global_scans_);
       if (scans_.size() < required || scans_.back().sequence == processed_sequence_ ||
-        (!previous && now - last_global_attempt_ < cooldown_))
+        (!previous && !dr_seed && now - last_global_attempt_ < cooldown_) ||
+        (dr_seed && now - last_dr_attempt_ < dr_retry_))
       {
         return;
+      }
+      if (dr_seed) {
+        last_dr_attempt_ = now;
       }
       window.assign(scans_.end() - required, scans_.end());
       epoch = scan_epoch_;
       processed_sequence_ = window.back().sequence;
-      if (!previous) {
+      if (!previous && !dr_seed) {
         last_global_attempt_ = now;
       }
     }
@@ -332,10 +401,21 @@ private:
     if (candidate && !previous) {
       map_from_base_hint_.reset();       // 提示只用于本次初始化
       hint_seed_.reset();
+      if (dr_map_from_odom_) {
+        RCLCPP_INFO(get_logger(), "Re-matched during dead reckoning, back to tracking");
+      }
+      dr_map_from_odom_.reset();
     }
     if (candidate) {
       if (planar_) {
         *candidate = planarize(*candidate);
+      }
+      if (previous && tf_smoothing_ > 0.0 && tf_smoothing_ < 1.0) {
+        const double a = tf_smoothing_;
+        const Eigen::Vector3d t = (1 - a) * previous->translation() + a * candidate->translation();
+        const Eigen::Quaterniond q = Eigen::Quaterniond(previous->linear()).slerp(a, Eigen::Quaterniond(candidate->linear()));
+        candidate->linear() = q.toRotationMatrix();
+        candidate->translation() = t;
       }
       map_from_odom_ = candidate;
       tf_map_from_odom_ = candidate;
@@ -345,10 +425,8 @@ private:
         RCLCPP_INFO(get_logger(), "KISS-Matcher initialization verified by small_gicp");
       }
     } else if (previous && ++failures_ >= max_failures_) {
-      map_from_odom_.reset();
-      set_ready(false);
-      RCLCPP_WARN(get_logger(), "GICP tracking lost. Retrying global alignment");
-    } else if (!previous) {
+      enter_dead_reckoning(*previous);
+    } else if (!previous && !dr_map_from_odom_) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000, "Waiting for valid global alignment");
     }
   }
@@ -385,7 +463,7 @@ private:
         "Hint alignment rejected: best overlap=%.2f (need %.2f). Check the hint position/yaw", best_ratio, overlap_);
       return std::nullopt;
     }
-    RCLCPP_INFO(get_logger(), "Initialized from pose hint, overlap=%.2f", best_ratio);
+    RCLCPP_INFO(get_logger(), "Aligned from pose hint, overlap=%.2f", best_ratio);
     return best;
   }
 
@@ -476,6 +554,13 @@ private:
   std::vector<double> hint_yaw_offsets_;
   double last_overlap_ = 0.0;
   Eigen::Vector3d hint_pivot_ = Eigen::Vector3d::Zero();
+  std::optional<Eigen::Isometry3d> dr_map_from_odom_;
+  Clock::time_point dr_start_{}, last_dr_attempt_{};
+  Eigen::Vector3d dr_start_odom_ = Eigen::Vector3d::Zero();
+  double dr_timeout_ = 60.0, dr_distance_ = 15.0, tf_smoothing_ = 0.3;
+  std::chrono::duration<double> dr_retry_{0.5};
+  std::string loc_state_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr state_pub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initialpose_sub_;
   bool hold_tf_when_lost_ = true, planar_ = false;
   double tf_future_offset_ = 0.0;

@@ -21,6 +21,7 @@ class SafetyGuard(Node):
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         self.lim = Limits(g('max_v'), g('max_w'), g('max_acc_v'), g('max_acc_w'))
         self.cmd_timeout, self.lidar_timeout = g('cmd_timeout'), g('lidar_timeout')
+        self.add_on_set_parameters_callback(self.on_params)   # 调速模块在线修改 max_v / max_w
         self.cmd = Twist()
         self.t_cmd = self.t_lidar = None
         self.loc_ok = False
@@ -39,6 +40,15 @@ class SafetyGuard(Node):
         self.dt = 1.0 / g('rate')
         self.create_timer(self.dt, self.loop)
         self._last_state = ''
+
+    def on_params(self, params):
+        from rcl_interfaces.msg import SetParametersResult
+        for p in params:
+            if p.name in ('max_v', 'max_w', 'max_acc_v', 'max_acc_w'):
+                if p.value <= 0:
+                    return SetParametersResult(successful=False, reason=f'{p.name} must be > 0')
+                setattr(self.lim, p.name, float(p.value))
+        return SetParametersResult(successful=True)
 
     def now(self):
         return self.get_clock().now().nanoseconds * 1e-9

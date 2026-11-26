@@ -1,0 +1,15 @@
+#!/usr/bin/env zsh
+# 洗地覆盖控制：cov plan | start | pause | resume | stop | corner | clear | state | speed <slow|normal|fast|m/s>
+case "$1" in
+  plan)   ros2 service call /coverage/confirm_region std_srvs/srv/Trigger ;;
+  start|resume) ros2 service call /coverage/start std_srvs/srv/Trigger ;;
+  pause)  ros2 service call /coverage/pause std_srvs/srv/Trigger ;;
+  stop)   ros2 service call /coverage/stop std_srvs/srv/Trigger ;;
+  corner) ros2 service call /coverage/next_start_corner std_srvs/srv/Trigger ;;
+  clear)  ros2 service call /coverage/clear_region std_srvs/srv/Trigger ;;
+  state)  ros2 topic echo --once /coverage/state --qos-durability transient_local ;;
+  speed)
+    if [[ "$2" == (slow|normal|fast) ]]; then ros2 topic pub --once /speed_level std_msgs/msg/String "{data: $2}"
+    else ros2 topic pub --once /speed_limit std_msgs/msg/Float32 "{data: $2}"; fi ;;
+  *) echo "usage: cov plan|start|pause|resume|stop|corner|clear|state|speed <slow|normal|fast|m/s>" ;;
+esac

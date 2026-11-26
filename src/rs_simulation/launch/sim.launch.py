@@ -30,7 +30,7 @@ def generate_launch_description():
                               'on_exit_shutdown': 'true'}.items()),
         Node(package='ros_gz_sim', executable='create', output='screen',
              arguments=['-topic', 'robot_description', '-name', 'robot', '-allow_renaming', 'false',
-                        '-x', LaunchConfiguration('x'), '-y', LaunchConfiguration('y'), '-z', '0.02',
+                        '-x', LaunchConfiguration('x'), '-y', LaunchConfiguration('y'), '-z', '0.003',
                         '-Y', LaunchConfiguration('yaw')]),
         Node(package='ros_gz_bridge', executable='parameter_bridge', name='gz_bridge', output='screen',
              parameters=[{'config_file': str(share / 'config' / 'gz_bridge.yaml'), 'use_sim_time': True,
