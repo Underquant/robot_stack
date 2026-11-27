@@ -1,7 +1,11 @@
 #include "frames.hpp"
 #include "robot_path.hpp"
+#include "local_registration.hpp"
 
+#include <atomic>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -18,6 +22,7 @@
 #include <small_gicp/util/downsampling.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_srvs/srv/trigger.hpp>
 #include <tf2_ros/transform_broadcaster.h>
 
 namespace rs_localization
@@ -64,6 +69,29 @@ public:
     // 同时以递推位姿为初值做局部 GICP 重新匹配；超过时长/距离才判定 LOST 并转全局 KISS-Matcher
     // 跟踪中 map->odom 每次修正只走一部分（低通），避免 GICP 小跳变让控制器看到路径来回横移
     tf_smoothing_ = declare_parameter("tf_smoothing", 0.3);
+    // ---- 低占用率（RK3588）----
+    //   mode: continuous = 每 250 ms 配准（原行为）
+    //         scheduled  = 方案 3：按距离/角度/时间触发，LIO 递推做初值，局部子图
+    //         init_only  = 方案 1：只在初始化（或手动 /relocalization/correct、/initialpose）时配准
+    mode_ = declare_parameter("mode", std::string("scheduled"));
+    if (mode_ != "continuous" && mode_ != "scheduled" && mode_ != "init_only") {
+      throw std::invalid_argument("mode must be continuous | scheduled | init_only");
+    }
+    planar_reg_ = declare_parameter("planar_registration", true);      // 方案 2：跟踪只优化 x/y/yaw
+    settings_.max_iterations = declare_parameter("gicp_max_iterations", 20);
+    scan_voxel_ = declare_parameter("scan_voxel_size", 0.2);            // 每帧先降采样再拼接
+    SchedulerParams sp;
+    sp.min_interval = declare_parameter("schedule.min_interval", 0.5);
+    sp.max_interval = declare_parameter("schedule.max_interval", 3.0);
+    sp.distance = declare_parameter("schedule.distance", 0.8);
+    sp.angle = declare_parameter("schedule.angle", 0.35);
+    sp.retry = declare_parameter("schedule.retry", 0.5);
+    scheduler_ = RegistrationScheduler(sp);
+    unverified_time_ = declare_parameter("schedule.max_unverified_time", 30.0);
+    sched_smoothing_ = declare_parameter("schedule.tf_smoothing", 0.7);
+    submap_en_ = declare_parameter("submap.enabled", true);
+    submap_radius_ = declare_parameter("submap.radius", 15.0);
+    submap_refresh_ = declare_parameter("submap.refresh", 3.0);
     dr_timeout_ = declare_parameter("dead_reckoning.timeout", 60.0);
     dr_distance_ = declare_parameter("dead_reckoning.max_distance", 15.0);
     dr_retry_ = std::chrono::duration<double>(declare_parameter("dead_reckoning.retry_period", 0.5));
@@ -108,6 +136,12 @@ public:
     }
     matcher_ = std::make_unique<kiss_matcher::KISSMatcher>(static_cast<float>(kiss_voxel));
     RCLCPP_INFO(get_logger(), "Loaded prior map with %zu GICP points", target_->size());
+    if (submap_en_) {
+      submap_ = std::make_unique<LocalSubmap>(target_, submap_radius_, submap_refresh_, settings_.num_threads,
+        min_points());
+    }
+    RCLCPP_INFO(get_logger(), "relocalization mode=%s planar=%d submap=%d threads=%d",
+      mode_.c_str(), planar_reg_, submap_en_, settings_.num_threads);
     map_pub_ = create_publisher<Scan>("global_map_cloud", rclcpp::QoS(1).reliable().transient_local());
     Scan map_message;
     pcl::toROSMsg(map, map_message);
@@ -131,7 +165,13 @@ public:
     set_ready(false);
     publish_state("INITIALIZING");
     scan_sub_ = create_subscription<Scan>("registered_scan", rclcpp::SensorDataQoS(),
-      [this](const Scan & message) { receive_scan(message); });
+      [this](Scan::ConstSharedPtr message) { receive_scan(message); });
+    correct_srv_ = create_service<std_srvs::srv::Trigger>("relocalization/correct",
+      [this](const std_srvs::srv::Trigger::Request::SharedPtr, std_srvs::srv::Trigger::Response::SharedPtr res) {
+        force_check_ = true;                      // 下一个周期做一次局部配准（init_only 模式手动校正）
+        res->success = true;
+        res->message = "one local registration scheduled";
+      });
     initialpose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>("initialpose", 1,
       [this](const geometry_msgs::msg::PoseWithCovarianceStamped & message) {
         Eigen::Isometry3d hint;
@@ -140,6 +180,7 @@ public:
         map_from_base_hint_ = hint;
         map_from_odom_.reset();          // 人工给定位姿：放弃当前跟踪，立即重新配准
         dr_map_from_odom_.reset();
+        scheduler_.reset();
         last_global_attempt_ = Clock::time_point{};
         set_ready(false);
         RCLCPP_INFO(get_logger(), "Received /initialpose x=%.2f y=%.2f", hint.translation().x(), hint.translation().y());
@@ -161,7 +202,7 @@ public:
 private:
   struct BufferedScan
   {
-    PointCloud::ConstPtr points;
+    Scan::ConstSharedPtr msg;                 // 原始消息：只有被选中配准时才转换（省 CPU）
     rclcpp::Time stamp;
     Clock::time_point received;
     size_t sequence;
@@ -188,9 +229,27 @@ private:
     return points;
   }
 
+  // 跟踪有效期：continuous = tracking_timeout；scheduled = 两次配准之间允许纯 LIO 递推的最长时间；
+  // init_only = 无限（全靠 LIO）
+  double track_timeout() const
+  {
+    if (mode_ == "continuous") {
+      return timeout_.count();
+    }
+    if (mode_ == "scheduled") {
+      return unverified_time_;
+    }
+    return std::numeric_limits<double>::infinity();
+  }
+
   bool is_tracking(Clock::time_point now) const
   {
-    return map_from_odom_ && now - accepted_scan_->received <= timeout_;
+    return map_from_odom_ && std::chrono::duration<double>(now - accepted_scan_->received).count() <= track_timeout();
+  }
+
+  static double seconds(Clock::time_point t)
+  {
+    return std::chrono::duration<double>(t.time_since_epoch()).count();
   }
 
   void set_ready(bool ready)
@@ -210,17 +269,13 @@ private:
     ready_pub_->publish(message);
   }
 
-  void receive_scan(const Scan & message)
+  void receive_scan(const Scan::ConstSharedPtr & message)
   {
-    if (message.header.frame_id != "odom" || message.data.empty()) {
+    if (message->header.frame_id != "odom" || message->data.empty()) {
       return;
     }
-    const rclcpp::Time stamp(message.header.stamp);
-    XYZ cloud;
-    pcl::fromROSMsg(message, cloud);
-    auto points = std::make_shared<PointCloud>();
-    append_points(cloud, *points);
-    if (points->empty() || stamp.nanoseconds() == 0) {
+    const rclcpp::Time stamp(message->header.stamp);
+    if (stamp.nanoseconds() == 0) {
       return;
     }
     std::lock_guard<std::mutex> lock(mutex_);
@@ -229,13 +284,29 @@ private:
       map_from_odom_.reset();
       dr_map_from_odom_.reset();
       tf_map_from_odom_.reset();   // 时间回跳（bag 循环 / LIO 重启）：旧 map->odom 不再有效
+      scheduler_.reset();
+      if (submap_) {
+        submap_->invalidate();
+      }
       ++scan_epoch_;
       set_ready(false);
     }
-    scans_.push_back({std::move(points), stamp, Clock::now(), ++sequence_});
+    scans_.push_back({message, stamp, Clock::now(), ++sequence_});
     if (scans_.size() > static_cast<size_t>(global_scans_)) {
       scans_.pop_front();
     }
+  }
+
+  PointCloud convert(const Scan & message) const
+  {
+    XYZ cloud;
+    pcl::fromROSMsg(message, cloud);
+    PointCloud points;
+    append_points(cloud, points);
+    if (scan_voxel_ > 0.0 && !points.empty()) {
+      return *small_gicp::voxelgrid_sampling(points, scan_voxel_);
+    }
+    return points;
   }
 
   void publish_state(const std::string & state)
@@ -288,7 +359,7 @@ private:
     last_odom_from_base_ = odom_from_base;
     const auto now = Clock::now();
     const bool tracking = is_tracking(now) &&
-      std::abs((stamp - accepted_scan_->stamp).seconds()) <= timeout_.count();
+      std::abs((stamp - accepted_scan_->stamp).seconds()) <= track_timeout();
 
     // 1) TF：跟踪中用当前估计；失定位时保持最后一次有效值（LIO 递推），树不断开
     const auto & tf_source = tracking ? map_from_odom_ : tf_map_from_odom_;
@@ -351,6 +422,18 @@ private:
         scans_.pop_front();
       }
       previous = map_from_odom_;
+      odom_snapshot_ = last_odom_from_base_;     // worker 线程使用的副本（避免与 publish_pose 竞争）
+      // 低占用率：已跟踪时只有调度器到期 / 手动校正才配准；init_only 跟踪后不再配准
+      if (previous && mode_ != "continuous" && last_odom_from_base_) {
+        const double t = seconds(now);
+        const bool manual = force_check_.exchange(false);
+        if (!manual && (mode_ == "init_only" || !scheduler_.due(t, *last_odom_from_base_))) {
+          return;
+        }
+        if (manual) {
+          scheduler_.reset();
+        }
+      }
       const bool dr_seed = !previous && dead_reckoning_valid();
       if (dr_seed) {
         hint_seed_ = *dr_map_from_odom_;                                       // 以递推位姿为初值局部匹配
@@ -381,7 +464,8 @@ private:
 
     PointCloud combined;
     for (const auto & scan : window) {
-      combined.points.insert(combined.points.end(), scan.points->points.begin(), scan.points->points.end());
+      const auto pts = convert(*scan.msg);
+      combined.points.insert(combined.points.end(), pts.points.begin(), pts.points.end());
     }
     std::optional<Eigen::Isometry3d> candidate;
     if (combined.size() >= min_points()) {
@@ -410,8 +494,9 @@ private:
       if (planar_) {
         *candidate = planarize(*candidate);
       }
-      if (previous && tf_smoothing_ > 0.0 && tf_smoothing_ < 1.0) {
-        const double a = tf_smoothing_;
+      const double smooth = mode_ == "continuous" ? tf_smoothing_ : sched_smoothing_;
+      if (previous && smooth > 0.0 && smooth < 1.0) {
+        const double a = smooth;
         const Eigen::Vector3d t = (1 - a) * previous->translation() + a * candidate->translation();
         const Eigen::Quaterniond q = Eigen::Quaterniond(previous->linear()).slerp(a, Eigen::Quaterniond(candidate->linear()));
         candidate->linear() = q.toRotationMatrix();
@@ -421,14 +506,44 @@ private:
       tf_map_from_odom_ = candidate;
       accepted_scan_ = latest;
       failures_ = 0;
+      if (last_odom_from_base_) {
+        scheduler_.success(seconds(Clock::now()), *last_odom_from_base_);
+      }
       if (!previous) {
         RCLCPP_INFO(get_logger(), "KISS-Matcher initialization verified by small_gicp");
       }
     } else if (previous && ++failures_ >= max_failures_) {
+      scheduler_.reset();
       enter_dead_reckoning(*previous);
+    } else if (previous) {
+      scheduler_.failure(seconds(Clock::now()));
     } else if (!previous && !dr_map_from_odom_) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000, "Waiting for valid global alignment");
     }
+  }
+
+  // 局部配准的目标：已知大致位置时用局部子图（KD 树缓存），否则整张地图
+  std::pair<const PointCloud *, const KdTree *> local_target(const Eigen::Vector3d & center_map)
+  {
+    if (submap_) {
+      submap_->update(center_map);
+      return {&submap_->cloud(), &submap_->tree()};
+    }
+    return {target_.get(), target_tree_.get()};
+  }
+
+  size_t count_inliers(const PointCloud & source, const Eigen::Isometry3d & T, const KdTree & tree) const
+  {
+    size_t close = 0;
+    const double d2 = validation_distance_ * validation_distance_;
+    for (const auto & point : source.points) {
+      size_t index = 0;
+      double distance = 0.0;
+      if (tree.nearest_neighbor_search(T.matrix() * point, &index, &distance) && distance <= d2) {
+        ++close;
+      }
+    }
+    return close;
   }
 
   // 以提示位姿为中心，尝试若干 yaw 偏差，取重叠率最高且达标的结果
@@ -443,17 +558,12 @@ private:
       init.pretranslate(-pivot);
       init.prerotate(Eigen::AngleAxisd(dyaw, Eigen::Vector3d::UnitZ()));
       init.pretranslate(pivot);
-      const auto result = small_gicp::align(*target_, source, *target_tree_, init, settings_);
+      const auto [tgt, tree] = local_target(hint_pivot_);
+      const auto result = align_gicp(*tgt, *tree, source, init, settings_, planar_reg_);
       if (!result.converged || !result.T_target_source.matrix().allFinite()) {
         continue;
       }
-      size_t close = 0;
-      for (const auto & point : source.points) {
-        size_t index = 0;
-        double distance = 0.0;
-        if (target_tree_->nearest_neighbor_search(result.T_target_source.matrix() * point, &index, &distance) &&
-          distance <= validation_distance_ * validation_distance_) {++close;}
-      }
+      const size_t close = count_inliers(source, result.T_target_source, *tree);
       const double ratio = static_cast<double>(close) / source.size();
       if (ratio > best_ratio) {best_ratio = ratio; best = result.T_target_source;}
     }
@@ -498,21 +608,20 @@ private:
         return std::nullopt;
       }
     }
-    const auto result = small_gicp::align(*target_, *source, *target_tree_, seed, settings_);
+    // 全局（KISS-Matcher 初值）用整张地图 6 自由度；跟踪用局部子图 + 平地 4 自由度
+    const PointCloud * tgt = target_.get();
+    const KdTree * tree = target_tree_.get();
+    if (previous && odom_snapshot_) {
+      std::tie(tgt, tree) = local_target((*previous * *odom_snapshot_).translation());
+    }
+    const auto result = align_gicp(*tgt, *tree, *source, seed, settings_, previous ? planar_reg_ : false);
     const auto & pose = result.T_target_source;
     if (!result.converged || !pose.matrix().allFinite() || !std::isfinite(result.error)) {
       return std::nullopt;
     }
-    size_t close = 0;
+    const size_t close = count_inliers(*source, pose, *tree);
     Eigen::Vector3d center = Eigen::Vector3d::Zero();
     for (const auto & point : source->points) {
-      size_t index = 0;
-      double distance = 0.0;
-      if (target_tree_->nearest_neighbor_search(pose.matrix() * point, &index, &distance) &&
-        distance <= validation_distance_ * validation_distance_)
-      {
-        ++close;
-      }
       center += point.head<3>();
     }
     const double ratio = static_cast<double>(close) / source->size();
@@ -558,6 +667,14 @@ private:
   Clock::time_point dr_start_{}, last_dr_attempt_{};
   Eigen::Vector3d dr_start_odom_ = Eigen::Vector3d::Zero();
   double dr_timeout_ = 60.0, dr_distance_ = 15.0, tf_smoothing_ = 0.3;
+  std::string mode_ = "scheduled";
+  bool planar_reg_ = true, submap_en_ = true;
+  double scan_voxel_ = 0.2, unverified_time_ = 30.0, sched_smoothing_ = 0.7, submap_radius_ = 15.0, submap_refresh_ = 3.0;
+  RegistrationScheduler scheduler_;
+  std::unique_ptr<LocalSubmap> submap_;
+  std::atomic<bool> force_check_{false};
+  std::optional<Eigen::Isometry3d> odom_snapshot_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr correct_srv_;
   std::chrono::duration<double> dr_retry_{0.5};
   std::string loc_state_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr state_pub_;

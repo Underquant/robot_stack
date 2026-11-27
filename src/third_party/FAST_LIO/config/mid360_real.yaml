@@ -45,6 +45,15 @@
             dense_publish_en: false      # false: low down the points number in a global-frame point clouds scan.
             scan_bodyframe_pub_en: false # true: output the point cloud scans in IMU-body-frame
 
+        ground:                          # robot_stack：平地先验（软约束），抑制长时间 z / roll / pitch 漂移
+            enable: true
+            height_sigma: 0.02           # IMU 离地高度允许波动 m（地面不平 / 减震）
+            tilt_sigma: 0.01             # 倾角允许波动 rad（≈0.6°）
+            init_delay: 2.0              # 启动静止 2 s 后锁定参考
+        buffer:                          # 处理跟不上时丢最旧数据，防止内存无限增长
+            max_lidar: 20
+            max_imu: 4000
+
         pcd_save:
             pcd_save_en: false
             interval: -1                 # how many LiDAR frames saved in each pcd file; 

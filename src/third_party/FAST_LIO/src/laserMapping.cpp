@@ -79,6 +79,17 @@ bool   runtime_pos_log = false, pcd_save_en = false, time_sync_en = false, extri
 
 float res_last[100000] = {0.0};
 float DET_RANGE = 300.0f;
+
+/*** robot_stack: 长时间运行加固 ***/
+// 平地先验（软约束）：IMU 沿重力方向的高度、相对重力的倾角保持为启动时的值
+bool   ground_en = false, ground_ready = false;
+double ground_h_sigma = 0.02, ground_tilt_sigma = 0.01, ground_init_delay = 2.0;
+V3D    ground_up(0, 0, 1), ground_b(0, 0, 1), ground_e1(1, 0, 0), ground_e2(0, 1, 0);
+double ground_c0 = 0.0;
+// 输入队列上限：处理跟不上时丢最旧的数据，防止内存无限增长
+int    lidar_buffer_max = 20, imu_buffer_max = 4000;
+long   dropped_scans = 0;
+const int MAX_DOWN_POINTS = 90000;   // < res_last / laserCloudOri / normvec 的固定容量 100000
 const float MOV_THRESHOLD = 1.5f;
 double time_diff_lidar_to_imu = 0.0;
 
@@ -281,6 +292,18 @@ void lasermap_fov_segment()
     kdtree_delete_time = omp_get_wtime() - delete_begin;
 }
 
+void trim_lidar_buffer()
+{
+    // sync_packages 已取走队首（lidar_pushed）时不能删队首，否则出队错位
+    while ((int)lidar_buffer.size() > max(lidar_buffer_max, 2))
+    {
+        const int k = lidar_pushed ? 1 : 0;
+        lidar_buffer.erase(lidar_buffer.begin() + k);
+        time_buffer.erase(time_buffer.begin() + k);
+        dropped_scans++;
+    }
+}
+
 void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg) 
 {
     mtx_buffer.lock();
@@ -301,6 +324,7 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg)
     p_pre->process(msg, ptr);
     lidar_buffer.push_back(ptr);
     time_buffer.push_back(cur_time);
+    trim_lidar_buffer();
     last_timestamp_lidar = cur_time;
     if (scan_count >= 0 && scan_count < MAXN) s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;
     mtx_buffer.unlock();
@@ -342,6 +366,7 @@ void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
     p_pre->process(msg, ptr);
     lidar_buffer.push_back(ptr);
     time_buffer.push_back(last_timestamp_lidar);
+    trim_lidar_buffer();
     
     if (scan_count >= 0 && scan_count < MAXN) s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;
     mtx_buffer.unlock();
@@ -375,6 +400,7 @@ void imu_cbk(const sensor_msgs::msg::Imu::UniquePtr msg_in)
     last_timestamp_imu = timestamp;
 
     imu_buffer.push_back(msg);
+    while ((int)imu_buffer.size() > imu_buffer_max) imu_buffer.pop_front();
     mtx_buffer.unlock();
     sig_buffer.notify_all();
 }
@@ -758,8 +784,9 @@ void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
     double solve_start_  = omp_get_wtime();
     
     /*** Computation of Measuremnt Jacobian matrix H and measurents vector ***/
-    ekfom_data.h_x = MatrixXd::Zero(effct_feat_num, 12); //23
-    ekfom_data.h.resize(effct_feat_num);
+    const int n_ground = (ground_en && ground_ready) ? 3 : 0;
+    ekfom_data.h_x = MatrixXd::Zero(effct_feat_num + n_ground, 12); //23
+    ekfom_data.h.resize(effct_feat_num + n_ground);
 
     for (int i = 0; i < effct_feat_num; i++)
     {
@@ -791,6 +818,31 @@ void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
         /*** Measuremnt: distance to the closest surface/corner ***/
         ekfom_data.h(i) = -norm_p.intensity;
     }
+
+    /*** robot_stack: 平地先验（3 行伪观测，按 sqrt(R)/sigma 缩放 → 信息量 1/sigma²）***
+     *  r_h = up·p − c0                  ∂/∂p = upᵀ
+     *  r_k = e_kᵀ R b   (k = 1, 2)      ∂/∂δθ = ([b]× Rᵀ e_k)ᵀ   （与激光行同为右扰动）
+     *  约定与激光行一致：h_x = ∂r/∂x，h = −r                                             */
+    if (n_ground)
+    {
+        const int r0 = effct_feat_num;
+        const double k_h = sqrt(LASER_POINT_COV) / ground_h_sigma;
+        const double k_t = sqrt(LASER_POINT_COV) / ground_tilt_sigma;
+        const M3D R = s.rot.toRotationMatrix();
+        const V3D p(s.pos[0], s.pos[1], s.pos[2]);
+        ekfom_data.h_x.block<1, 3>(r0, 0) = k_h * ground_up.transpose();
+        ekfom_data.h(r0) = -k_h * (ground_up.dot(p) - ground_c0);
+        M3D bx;
+        bx << SKEW_SYM_MATRX(ground_b);
+        const V3D a = R * ground_b;
+        for (int k = 0; k < 2; k++)
+        {
+            const V3D &e = k ? ground_e2 : ground_e1;
+            const V3D A = bx * (R.transpose() * e);
+            ekfom_data.h_x.block<1, 3>(r0 + 1 + k, 3) = k_t * A.transpose();
+            ekfom_data.h(r0 + 1 + k) = -k_t * e.dot(a);
+        }
+    }
     solve_time += omp_get_wtime() - solve_start_;
 }
 
@@ -800,6 +852,12 @@ public:
     LaserMappingNode(const rclcpp::NodeOptions& options = rclcpp::NodeOptions()) : Node("laser_mapping", options)
     {
         this->declare_parameter<bool>("publish.tf_en", true);
+        this->declare_parameter<bool>("ground.enable", false);
+        this->declare_parameter<double>("ground.height_sigma", 0.02);
+        this->declare_parameter<double>("ground.tilt_sigma", 0.01);
+        this->declare_parameter<double>("ground.init_delay", 2.0);
+        this->declare_parameter<int>("buffer.max_lidar", 20);
+        this->declare_parameter<int>("buffer.max_imu", 4000);
         this->declare_parameter<bool>("publish.path_en", true);
         this->declare_parameter<bool>("publish.effect_map_en", false);
         this->declare_parameter<bool>("publish.map_en", false);
@@ -837,6 +895,14 @@ public:
         this->declare_parameter<vector<double>>("mapping.extrinsic_R", vector<double>());
 
         this->get_parameter_or<bool>("publish.tf_en", tf_pub_en, true);
+        this->get_parameter_or<bool>("ground.enable", ground_en, false);
+        this->get_parameter_or<double>("ground.height_sigma", ground_h_sigma, 0.02);
+        this->get_parameter_or<double>("ground.tilt_sigma", ground_tilt_sigma, 0.01);
+        this->get_parameter_or<double>("ground.init_delay", ground_init_delay, 2.0);
+        this->get_parameter_or<int>("buffer.max_lidar", lidar_buffer_max, 20);
+        this->get_parameter_or<int>("buffer.max_imu", imu_buffer_max, 4000);
+        ground_h_sigma = max(ground_h_sigma, 1e-4);
+        ground_tilt_sigma = max(ground_tilt_sigma, 1e-5);
         this->get_parameter_or<bool>("publish.path_en", path_en, true);
         this->get_parameter_or<bool>("publish.effect_map_en", effect_pub_en, false);
         this->get_parameter_or<bool>("publish.map_en", map_pub_en, false);
@@ -999,6 +1065,14 @@ private:
             downSizeFilterSurf.filter(*feats_down_body);
             t1 = omp_get_wtime();
             feats_down_size = feats_down_body->points.size();
+            if (feats_down_size > MAX_DOWN_POINTS)   // robot_stack: 固定容量数组防越界
+            {
+                PointCloudXYZI::Ptr thinned(new PointCloudXYZI());
+                const int stride = feats_down_size / MAX_DOWN_POINTS + 1;
+                for (int i = 0; i < feats_down_size; i += stride) thinned->push_back(feats_down_body->points[i]);
+                *feats_down_body = *thinned;
+                feats_down_size = feats_down_body->points.size();
+            }
             /*** initialize the map kdtree ***/
             if(ikdtree.Root_Node == nullptr)
             {
@@ -1054,6 +1128,35 @@ private:
             double solve_H_time = 0;
             kf.update_iterated_dyn_share_modified(LASER_POINT_COV, solve_H_time);
             state_point = kf.get_x();
+            if (ground_en && !ground_ready && flg_EKF_inited &&
+                Measures.lidar_beg_time - first_lidar_time > ground_init_delay)
+            {
+                // 启动时机器人静止在平地上：记录此刻“上”方向、IMU 高度与倾角，之后作为先验
+                V3D g(state_point.grav[0], state_point.grav[1], state_point.grav[2]);
+                if (g.norm() > 1e-3)
+                {
+                    ground_up = -g.normalized();
+                    const M3D R0 = state_point.rot.toRotationMatrix();
+                    ground_b = R0.transpose() * ground_up;
+                    ground_c0 = ground_up.dot(V3D(state_point.pos[0], state_point.pos[1], state_point.pos[2]));
+                    V3D ref = fabs(ground_up.x()) < 0.9 ? V3D(1, 0, 0) : V3D(0, 1, 0);
+                    ground_e1 = ground_up.cross(ref).normalized();
+                    ground_e2 = ground_up.cross(ground_e1);
+                    ground_ready = true;
+                    RCLCPP_INFO(this->get_logger(), "ground prior armed: up=(%.3f %.3f %.3f) h0=%.3f",
+                                ground_up.x(), ground_up.y(), ground_up.z(), ground_c0);
+                }
+            }
+            if (feats_down_size > 0 && effct_feat_num < 0.1 * feats_down_size)
+            {
+                RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+                    "LIO weak constraint: %d / %d effective points (corridor / open space?)", effct_feat_num, feats_down_size);
+            }
+            if (dropped_scans > 0)
+            {
+                RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 10000,
+                    "LIO falling behind: %ld scans dropped so far", dropped_scans);
+            }
             euler_cur = SO3ToEuler(state_point.rot);
             pos_lid = state_point.pos + state_point.rot * state_point.offset_T_L_I;
             geoQuat.x = state_point.rot.coeffs()[0];
@@ -1079,7 +1182,7 @@ private:
             // if (map_pub_en) publish_map(pubLaserCloudMap_);
 
             /*** Debug variables ***/
-            if (runtime_pos_log)
+            if (runtime_pos_log && time_log_counter < MAXN)
             {
                 frame_num ++;
                 kdtree_size_end = ikdtree.size();

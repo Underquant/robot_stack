@@ -67,7 +67,8 @@ class CoverageNode(Node):
         self.add_on_set_parameters_callback(self._on_params)
         g = self._g
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
-        self.speed = None
+
+        self.speed = None                     # 必须在 _motion_params() 之前初始化
         self.fusion = PoseFusion()
         self.ctrl = SegmentController(self._motion_params())
         self.map = self.costmap = None
@@ -75,7 +76,6 @@ class CoverageNode(Node):
         self.region = None
         self.state = None
         self.ready = False
-        self.speed = None
         self.pose_wall = None
         self.wheel_wall = None
         self.active_seg = None

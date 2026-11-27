@@ -6,7 +6,7 @@ relocalization:
     global_retry_period: 2.0
     gicp_voxel_size: 0.25
     gicp_neighbors: 15
-    gicp_threads: 4
+    gicp_threads: 2                # RK3588：留 A76 大核给 FAST-LIO / Nav2
     gicp_max_distance: 1.0
     tracking_scan_count: 3
     min_overlap: 0.45
@@ -33,3 +33,20 @@ relocalization:
       timeout: 60.0            # 最长递推时间 s（期间 /global_pose 继续发布、ready 保持 true）
       max_distance: 15.0       # 最长递推距离 m
       retry_period: 0.5        # 递推中以递推位姿为初值局部 GICP 重匹配的周期 s
+    # ======== 低占用率（RK3588 8G）========
+    mode: scheduled              # continuous | scheduled（方案 3）| init_only（方案 1，不推荐长时间运行）
+    planar_registration: true    # 方案 2：跟踪配准只优化 x/y/yaw（平地）
+    gicp_max_iterations: 15
+    scan_voxel_size: 0.2         # 每帧先降采样再拼接
+    schedule:
+      min_interval: 0.5          # 配准最高频率 2 Hz
+      max_interval: 3.0          # 静止时最长 3 s 校验一次
+      distance: 0.8              # 走过 0.8 m 触发
+      angle: 0.35                # 转过 20° 触发
+      retry: 0.5                 # 失败后 0.5 s 重试
+      max_unverified_time: 30.0  # 连续这么久没有成功配准 → 进入 LIO 递推 + 重匹配流程
+      tf_smoothing: 0.7          # 低频修正每次跟进 70%
+    submap:
+      enabled: true
+      radius: 15.0               # 局部子图半径 m（Mid-360 室内有效距离 ~10–20 m）
+      refresh: 3.0               # 机器人移动超过 3 m 才重建子图 KD 树

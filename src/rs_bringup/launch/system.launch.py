@@ -54,7 +54,9 @@ def setup(context):
     nav_args = {
         'pcd_path': get('pcd_path'), 'map_yaml': get('map_yaml'), 'use_sim_time': sim_time,
         'start_nav2': get('start_nav2'), 'rviz': get('rviz'), 'controller': get('controller'), 'gated_cmd_topic': 'cmd_vel_gated',
-        'fastlio_config': str(share('fast_lio') / 'config' / ('mid360_sim.yaml' if sim else 'mid360_real.yaml')),
+        'fastlio_config': str(share('fast_lio') / 'config' /
+                              ('mid360_sim.yaml' if sim else ('mid360_rk3588.yaml' if get('platform') == 'rk3588'
+                                                             else 'mid360_real.yaml'))),
         'start_lidar': 'false' if sim else 'true',
         'mount_config': str(bringup / 'config' / ('mount_sim.yaml' if sim else 'mount.yaml')),
         # 仿真：出生点已知，且真值地图坐标 = Gazebo 世界坐标 → 直接作为定位初值
@@ -106,6 +108,8 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('global_init', default_value='false', choices=['true', 'false'],
                               description='仿真中 true = 不给初值，测试 KISS-Matcher 全局重定位'),
+        DeclareLaunchArgument('platform', default_value='pc', choices=['pc', 'rk3588'],
+                              description='rk3588：FAST-LIO 用 mid360_rk3588.yaml（低占用）'),
         DeclareLaunchArgument('speed', default_value='auto',
                               description='auto（仿真 0.8 / 实车 normal）| slow | normal | fast | 线速度 m/s'),
         DeclareLaunchArgument('sweep_angle', default_value='auto', description='清扫方向（度）或 auto'),
