@@ -25,3 +25,4 @@ tools/pcd2pgm_clean.py   docker/   docs/
 文档：`docs/getting_started.md`、`docs/architecture.md`、`docs/tf_tree.md`。
 
 sudo ifconfig eth0 192.168.3.5 netmask 255.255.255.0
+sudo ifconfig wlan0 192.168.1.0 netmask 255.255.255.0 192.168.1.0
