@@ -10,7 +10,7 @@ sudo apt install -y python3-rosdep python3-colcon-common-extensions git cmake bu
   ros-humble-twist-mux ros-humble-xacro ros-humble-ros-gz ignition-fortress python3-serial
 # Livox-SDK2（livox_ros_driver2 依赖，安装到 /usr/local）
 if [ ! -f /usr/local/lib/liblivox_lidar_sdk_shared.so ]; then
-  rm -rf /tmp/Livox-SDK2 && git clone --depth 1 https://github.com/Livox-SDK/Livox-SDK2.git /tmp/Livox-SDK2
+  rm -rf /tmp/Livox-SDK2 && mv ../src/third_party/Livox-SDK2 /tmp/
   cmake -S /tmp/Livox-SDK2 -B /tmp/Livox-SDK2/build -DCMAKE_BUILD_TYPE=Release
   sudo cmake --build /tmp/Livox-SDK2/build -j"$(nproc)" --target install
   sudo ldconfig

@@ -326,7 +326,8 @@ private:
   {
     dr_map_from_odom_ = map_from_odom;
     dr_start_ = Clock::now();
-    dr_start_odom_ = last_odom_from_base_ ? last_odom_from_base_->translation() : Eigen::Vector3d::Zero();
+    // dr_start_odom_ = last_odom_from_base_ ? last_odom_from_base_->translation() : Eigen::Vector3d::Zero();
+    dr_start_odom_ = last_odom_from_base_ ? Eigen::Vector3d(last_odom_from_base_->translation()) : Eigen::Vector3d::Zero().eval();
     map_from_odom_.reset();
     last_dr_attempt_ = Clock::time_point{};
     publish_state("DEAD_RECKONING");

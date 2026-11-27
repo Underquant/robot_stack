@@ -23,3 +23,5 @@ tools/pcd2pgm_clean.py   docker/   docs/
 仿真：Gazebo Fortress 20×20 m 厂房，见 `docs/simulation.md`。
 
 文档：`docs/getting_started.md`、`docs/architecture.md`、`docs/tf_tree.md`。
+
+sudo ifconfig eth0 192.168.3.5 netmask 255.255.255.0
