@@ -156,7 +156,7 @@ collision_monitor:
     polygons: [PolygonStop, PolygonSlow]
     PolygonStop:                           # 车体外扩 ~8 cm：有点立即停
       type: polygon
-      points: [0.16, 0.24, 0.16, -0.24, -0.36, -0.24, -0.36, 0.24]   # 车体外扩约 5 cm
+      points: [1.0, 0.5, 1.0, -0.5, -1.0, -0.5, -1.0, 0.5]   # 车体外扩约 5 cm
       action_type: stop
       max_points: 4
       visualize: true

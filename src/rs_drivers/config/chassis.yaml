@@ -3,7 +3,7 @@ chassis:
     backend: serial_v1
     port: /dev/ttyUSB0
     baud: 115200
-    wheel_separation: 0.34    # 按实车标定填写
-    wheel_radius: 0.08        # 按实车标定填写
+    wheel_separation: 0.8    # 按实车标定填写
+    wheel_radius: 0.15        # 按实车标定填写
     rate: 50.0
     cmd_timeout: 0.3

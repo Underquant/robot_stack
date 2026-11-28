@@ -23,7 +23,7 @@ ros2 launch rs_bringup navigation.launch.py pcd_path:=$PWD/maps/map_xxx/map_xxx.
 ```
 5. 整机（底盘 + 安全 + 任务 + 云端）：
 ```bash
-ros2 launch rs_bringup system.launch.py pcd_path:=$PWD/maps/map_xxx/map_xxx.pcd
+src/rs_bringup/scripts/system.sh pcd_path:=$PWD/maps/map_xxx/map_xxx.pcd
 ```
 
 ## 控制器切换
@@ -32,7 +32,7 @@ ros2 launch rs_bringup system.launch.py pcd_path:=$PWD/maps/map_xxx/map_xxx.pcd
 ## 仿真（Gazebo Fortress 厂房）
 见 `docs/simulation.md`。最快的验证方式：
 ```bash
-ros2 launch rs_bringup system.launch.py mode:=sim pcd_path:=$PWD/maps/factory/factory.pcd x:=-2 y:=-7 yaw:=1.57 rviz:=true
+src/rs_bringup/scripts/system.sh mode:=sim pcd_path:=$PWD/maps/factory/factory.pcd x:=-2 y:=-7 yaw:=1.57 rviz:=true
 ```
 
 ## 回放

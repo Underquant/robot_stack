@@ -24,9 +24,9 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Float32, String
 
 LEVELS = {                     # 线速度 m/s, 角速度 rad/s
-    'slow': (0.20, 0.40),
-    'normal': (0.35, 0.60),
-    'fast': (0.50, 0.80),
+    'slow': (0.1, 0.40),
+    'normal': (0.15, 0.60),
+    'fast': (0.20, 0.80),
 }
 
 

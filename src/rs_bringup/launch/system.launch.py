@@ -22,8 +22,8 @@ def share(pkg):
 def speed_params(speed, sim):
     # auto：仿真 0.8 m/s 快速验证，实车 normal(0.35 m/s)
     if speed == 'auto':
-        speed = '0.8' if sim else 'normal'
-    p = {'hard_limit_linear': 1.0 if sim else 0.6, 'hard_limit_angular': 1.5 if sim else 1.0}
+        speed = '0.2' if sim else 'normal'
+    p = {'hard_limit_linear': 0.5 if sim else 0.6, 'hard_limit_angular': 1 if sim else 1.0}
     if speed in ('slow', 'normal', 'fast'):
         p['level'] = speed
     else:
@@ -46,6 +46,12 @@ def setup(context):
         actions.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(
             str(share('rs_simulation') / 'launch' / 'sim.launch.py')),
             launch_arguments={'x': get('x'), 'y': get('y'), 'yaw': get('yaw'), 'headless': get('gui') != 'true' and 'true' or 'false'}.items()))
+    elif get('chassis_backend') == 'grinder_remote':
+        actions.append(Node(
+            package='grinder_remote', executable='grinder_remote', name='grinder_remote', output='screen',
+            parameters=[{'port': get('grinder_port'),
+                         'baud': int(get('grinder_baud')),
+                         'slave_id': int(get('grinder_slave_id'))}]))
     elif get('chassis_backend') != 'none':
         actions.append(Node(
             package='rs_drivers', executable='chassis_node', name='chassis', output='screen',
@@ -104,7 +110,11 @@ def generate_launch_description():
         DeclareLaunchArgument('map_yaml', default_value=''),
         DeclareLaunchArgument('start_nav2', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('controller', default_value='rpp', choices=['rpp', 'mppi']),
-        DeclareLaunchArgument('chassis_backend', default_value='serial_v1', description='serial_v1 | mock | none'),
+        DeclareLaunchArgument('chassis_backend', default_value='serial_v1',
+                              description='grinder_remote（Modbus）| serial_v1 | mock | none'),
+        DeclareLaunchArgument('grinder_port', default_value='/dev/ttyS3'),
+        DeclareLaunchArgument('grinder_baud', default_value='19200'),
+        DeclareLaunchArgument('grinder_slave_id', default_value='1'),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('global_init', default_value='false', choices=['true', 'false'],
                               description='仿真中 true = 不给初值，测试 KISS-Matcher 全局重定位'),

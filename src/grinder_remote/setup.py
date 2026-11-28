@@ -16,6 +16,7 @@ setup(
     entry_points={
         'console_scripts': [
             'grinder_remote = grinder_remote.grinder_remote:main',
+            'grinder_keyboard_teleop = grinder_remote.keyboard_teleop:main',
         ],
     },
 )

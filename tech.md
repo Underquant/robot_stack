@@ -465,7 +465,7 @@ alias cov=~/robot_stack/tools/cov
 ### 8.2 仿真
 ```zsh
 # 真值地图直接跑整机
-ros2 launch rs_bringup system.launch.py mode:=sim \
+src/rs_bringup/scripts/system.sh mode:=sim \
   pcd_path:=$PWD/maps/factory/factory.pcd x:=-2 y:=-7 yaw:=1.57 rviz:=true   # gui:=true 显示 Gazebo
 # 仿真建图
 ros2 launch rs_bringup sim_mapping.launch.py
@@ -485,7 +485,7 @@ python3 tools/pcd2pgm_clean.py maps/map_xxx/map_xxx.pcd   # 地图脏时离线�
 
 ### 8.4 实车整机
 ```zsh
-ros2 launch rs_bringup system.launch.py pcd_path:=$PWD/maps/map_xxx/map_xxx.pcd \
+src/rs_bringup/scripts/system.sh pcd_path:=$PWD/maps/map_xxx/map_xxx.pcd \
   platform:=rk3588 speed:=normal rviz:=true
 ```
 等待 `/localization/state` = TRACKING。
@@ -616,7 +616,7 @@ colcon test --packages-select rs_navigation rs_safety rs_mission && colcon test-
 | 内存 | 先验地图体素 0.25；FAST-LIO 局部立方体 200 m |
 | CPU 绑核 | 可将 fastlio_mapping 绑 A76 大核（`taskset -c 4-7`） |
 | DDS | 建议 CycloneDDS + 加大接收缓冲（`net.core.rmem_max`） |
-| 自启动 | systemd 服务调用 `ros2 launch rs_bringup system.launch.py ...` |
+| 自启动 | systemd 服务调用 `src/rs_bringup/scripts/system.sh ...` |
 
 验收：`top -H` 记录各进程 CPU；往返 30 min z 漂移；`/localization/state` 长时间 TRACKING；无 `LIO falling behind`。
 

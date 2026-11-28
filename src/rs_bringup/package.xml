@@ -9,6 +9,7 @@
   <exec_depend>rs_localization</exec_depend>
   <exec_depend>rs_description</exec_depend>
   <exec_depend>rs_drivers</exec_depend>
+  <exec_depend>grinder_remote</exec_depend>
   <exec_depend>rs_safety</exec_depend>
   <exec_depend>rs_mission</exec_depend>
   <exec_depend>rs_simulation</exec_depend>

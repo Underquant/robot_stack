@@ -32,17 +32,17 @@
   0x4023 研磨电机转速  int16 R
     
 节点图:
-  /cmd_vel_manual      (Twist)  ──┐
-  /cmd_vel_auto        (Twist)    │
-  ~/mode               (String)   │
+  /cmd_vel_out         (Twist)    │
   /grinder/disc_speed   (Int16)    ├──→ grinder_remote ──→ RS485 Modbus
   /grinder/disc_switch  (Int16)    │
   /grinder/work_mode   (Int16)    │
   /grinder/disc_lift   (Int16)    │
   /grinder/light       (Int16)    │
   /grinder/reset       (Int16)   ──┘
-  grinder_remote ──→ /grinder/left_speed /grinder/right_speed /grinder/fault
-                      /wheel_vel (Twist)  /wheel_odom (Odometry)
+  grinder_remote ──→ /grinder/left_speed /grinder/right_speed
+                      /grinder/left_fault /grinder/right_fault
+                      /wheel/vel (Twist)  /wheel/odom (Odometry)
+                      /chassis/state (ChassisState)
   /livox/imu (Imu) ──→ (可选, use_imu_yaw=True 时取 angular_velocity.z 作 ω)
 """
 
@@ -55,10 +55,11 @@ import rclpy
 from rclpy.node import Node
 from rclpy.executors import ExternalShutdownException
 from rclpy.qos import QoSProfile, HistoryPolicy, ReliabilityPolicy
-from std_msgs.msg import Float32MultiArray, Int16, String
+from std_msgs.msg import Float32MultiArray, Int16
 from geometry_msgs.msg import Twist, Quaternion
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
+from rs_interfaces.msg import ChassisState
 
 
 # ============================================================
@@ -110,9 +111,9 @@ REG_DISC_RPM  = 0x4023  # 研磨电机转速 (只读)
 #   写入 0x4010/0x4011 = 660 时，实测 0.083 m/s；
 #   同一时刻反馈寄存器约为 -654，说明寄存器直接给 motor RPM，不是 RPM×10，
 #   且反馈符号与写入方向相反。此前按 RPM×10 再除以减速比，`/wheel_rpm` 会
-#   从约 5.2 变成 0.52 RPM，`/wheel_vel` 也从约 0.082 变成 0.008 m/s。
+#   从约 5.2 变成 0.52 RPM，`/wheel/vel` 也从约 0.082 变成 0.008 m/s。
 # 这两个量只描述当前底盘协议。若以后更换驱动器，先实测再调整，不能把
-# `/wheel_vel` 和 `/wheel_odom` 的尺度、方向同时改错。
+# `/wheel/vel` 和 `/wheel/odom` 的尺度、方向同时改错。
 FEEDBACK_MOTOR_RPM_SCALE = 1.0
 FEEDBACK_MOTOR_RPM_SIGN = -1.0
 
@@ -127,6 +128,11 @@ class GrinderRemote(Node):
         self.declare_parameter('slave_id', 1)
         self.declare_parameter('timeout', 0.015)
         self.declare_parameter('poll_rate', 5.0)          # 反馈轮询 Hz
+        # 底盘统一速度接口。上游 safety_guard 将手动和自动速度汇合到这里。
+        self.declare_parameter('cmd_vel_topic', '/cmd_vel_out')
+        self.declare_parameter('wheel_vel_topic', '/wheel/vel')
+        self.declare_parameter('wheel_odom_topic', '/wheel/odom')
+        self.declare_parameter('chassis_state_topic', '/chassis/state')
         self.declare_parameter('wheel_radius', 0.15)      # 轮半径 m
         self.declare_parameter('wheel_separation', 0.80)  # 轮距 m
         self.declare_parameter('reduction_ratio', 125.0)  # 减速比 (与 servo_node 一致)
@@ -149,15 +155,15 @@ class GrinderRemote(Node):
         self.declare_parameter('cmd_timeout', 1.0)        # 超时停车 s
         # ---- 轮式里程计 (2026-10-24: 供定位退化时做 DR 兜底) ----
         self.declare_parameter('odom_frame', 'odom')      # 轮式里程计父坐标系
-        self.declare_parameter('base_frame', 'base_link') # 轮式里程计子坐标系
+        self.declare_parameter('base_frame', 'base_footprint') # 轮式里程计子坐标系
         # 角速度来源: 可选陀螺仪替代轮速差算 ω
         self.declare_parameter('use_imu_yaw', True)        # True=ω 用 IMU 角速度
         self.declare_parameter('imu_topic', '/livox/imu')  # 陀螺仪话题 (Livox 内置 IMU)
         self.declare_parameter('imu_yaw_invert', True)     # livox_frame 竖装: 左转时 angular_velocity.z 为负, 里程计左转为正, 需取反
         self.declare_parameter('imu_stale_timeout', 0.2)   # IMU 超时(秒)无新数据则回退轮速差
 
-        # /wheel_odom 零速死区。停车时反馈仍可能有 ±0.02 rad/s 角速度噪声，
-        # 只用于里程计积分，不改变 /wheel_vel 的原始反馈。
+        # /wheel/odom 零速死区。停车时反馈仍可能有 ±0.02 rad/s 角速度噪声，
+        # 只用于里程计积分，不改变 /wheel/vel 的原始反馈。
         self.declare_parameter('odom_linear_deadband', 0.003)
         self.declare_parameter('odom_angular_deadband', 0.025)
 
@@ -166,6 +172,10 @@ class GrinderRemote(Node):
         self._slave = self.get_parameter('slave_id').value
         self._timeout = self.get_parameter('timeout').value
         self._rate = self.get_parameter('poll_rate').value
+        self._cmd_vel_topic = self.get_parameter('cmd_vel_topic').value
+        self._wheel_vel_topic = self.get_parameter('wheel_vel_topic').value
+        self._wheel_odom_topic = self.get_parameter('wheel_odom_topic').value
+        self._chassis_state_topic = self.get_parameter('chassis_state_topic').value
         self._wheel_r = self.get_parameter('wheel_radius').value
         self._wheel_sep = self.get_parameter('wheel_separation').value
         self._reduction = self.get_parameter('reduction_ratio').value
@@ -201,21 +211,13 @@ class GrinderRemote(Node):
         self.get_logger().info(f"遥控器串口: {self._port} {self._baud}bps ID={self._slave}")
 
         # ---- 订阅 ----
-        # cmd_vel 用 depth=1: 高频速度指令只保留最新一条, 旧的覆盖掉不堆积
-        self.create_subscription(Twist, '/cmd_vel_manual', self._on_manual, 1)
-        # /cmd_vel_auto 必须 BEST_EFFORT (2026-09-12): 发布端 path_follower 以 30Hz 发速度,
-        # 本节点 depth=1 只要"最新一条", 但默认 RELIABLE 意味着发布端要等 ACK —— 本节点
-        # 主线程被 Modbus 读写占住时 ACK 迟到, 发布端(其 executor 同时负责 /master_panel/cmd
-        # 回调)就被重传/心跳拖住, 停止指令随之被饿死(现场: 连点 8 次结束作业, 一条没到执行端)。
-        # 改 QoS 只能改订阅端: 发布端保持 RELIABLE 与任何旧订阅端都兼容; 若发布端改 BEST_EFFORT
-        # 而订阅端仍是 RELIABLE, 两侧直接不匹配, 速度链路会整体失效。
-        # 与 /odom_base 订阅(robot-controller/sbRos/core/ros_twist.py)同一套做法。
+        # 速度指令只订阅安全层的统一输出。depth=1 只保留最新一条，避免串口
+        # 轮询变慢时把旧速度排队发送。
         _vel_qos = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST,
                               reliability=ReliabilityPolicy.BEST_EFFORT)
-        self.create_subscription(Twist, '/cmd_vel_auto', self._on_auto, _vel_qos)
-        self.create_subscription(String, '/mode', self._on_mode, 10)
-        self.create_subscription(Int16, '/vfd/run_speed', self._disc_speed_cb, 10)
-        self.create_subscription(Int16, '/vfd/status', self._disc_switch_cb, 10)
+        self.create_subscription(Twist, self._cmd_vel_topic, self._on_cmd_vel, _vel_qos)
+        self.create_subscription(Int16, '/grinder/disc_speed', self._disc_speed_cb, 10)
+        self.create_subscription(Int16, '/grinder/disc_switch', self._disc_switch_cb, 10)
         self.create_subscription(Int16, '/grinder/work_mode', self._work_mode_cb, 10)
         self.create_subscription(Int16, '/grinder/disc_lift', self._disc_lift_cb, 10)
         self.create_subscription(Int16, '/grinder/light', self._light_cb, 10)
@@ -238,9 +240,10 @@ class GrinderRemote(Node):
         self._wheel_rpm_pub = self.create_publisher(Float32MultiArray, '/wheel_rpm', 10)
         self._lfault_pub = self.create_publisher(Int16, '/grinder/left_fault', 10)
         self._rfault_pub = self.create_publisher(Int16, '/grinder/right_fault', 10)
-        self._vel_pub = self.create_publisher(Twist, '/wheel_vel', 10)
+        self._vel_pub = self.create_publisher(Twist, self._wheel_vel_topic, 10)
         # 轮式里程计: 由轮速反馈积分出的位姿 + 速度
-        self._odom_pub = self.create_publisher(Odometry, '/wheel_odom', 10)
+        self._odom_pub = self.create_publisher(Odometry, self._wheel_odom_topic, 10)
+        self._state_pub = self.create_publisher(ChassisState, self._chassis_state_topic, 10)
         self._lvolt_pub = self.create_publisher(Int16, '/grinder/left_voltage', 10)
         self._rvolt_pub = self.create_publisher(Int16, '/grinder/right_voltage', 10)
         self._lcur_pub = self.create_publisher(Int16, '/grinder/left_current', 10)
@@ -249,7 +252,6 @@ class GrinderRemote(Node):
         self._vfdcur_pub = self.create_publisher(Int16, '/grinder/vfd_current', 10)
         self._discrpm_pub = self.create_publisher(Int16, '/grinder/disc_rpm', 10)
         # ---- 状态 ----
-        self._mode = 'manual'        # manual / auto (与 servo_node 一致)
         self._last_cmd_time = None
         self._wheels_active = False
         self._diag_counter = 0       # 诊断数据降频读计数器
@@ -283,7 +285,7 @@ class GrinderRemote(Node):
         interruptible=True 仅表示"尚未发帧时可以给写命令让路"；一旦读请求已经
         发出，必须收完这一帧或等满 20ms，不能从中间丢弃。原实现每个控制周期都
         0.5ms 检查写请求并清空接收缓冲，30Hz 时会把读应答反复切碎，导致车在动
-        但 /wheel_vel 断流。整次事务持锁，写命令最多等当前一帧读超时。
+        但 /wheel/vel 断流。整次事务持锁，写命令最多等当前一帧读超时。
         """
         if interruptible:
             # 30Hz 控制帧与 5Hz 轮询刚好处于固定相位时，轮询可能每次都撞上写
@@ -333,7 +335,7 @@ class GrinderRemote(Node):
         if len(resp) < expected:
             return None
         for offset in range(min(4, len(resp) - expected + 1)):
-            if resp[offset] != self._slave or resp[offset + 1] != 0x03:
+            if resp[offset:offset + 3] != bytes((self._slave, 0x03, count * 2)):
                 continue
             end = offset + expected
             if end > len(resp):
@@ -354,18 +356,7 @@ class GrinderRemote(Node):
             resp = self._transaction(req, 8)
         finally:
             self._write_requested.clear()
-        if len(resp) < 6:
-            return False
-        for offset in range(min(4, len(resp) - 6)):
-            if resp[offset] != self._slave or resp[offset + 1] != 0x06:
-                continue
-            end = offset + 8
-            if end > len(resp):
-                continue
-            data = resp[offset:end - 2]
-            if crc16(data) == struct.unpack('<H', resp[end - 2:end])[0]:
-                return True
-        return False
+        return resp == req  # 06H 应答回显地址、功能码、寄存器、写入值及 CRC
 
     def _read_int16(self, reg: int, interruptible: bool = True):
         """读有符号 int16 (速度可为负)"""
@@ -424,23 +415,10 @@ class GrinderRemote(Node):
                 f"右={'OK' if ok2 else 'FAIL'}) rpmL={rpmL} rpmR={rpmR}")
         return ok1 and ok2
 
-    def _on_mode(self, msg: String):
-        if msg.data in ('manual', 'auto') and msg.data != self._mode:
-            old = self._mode
-            self._mode = msg.data
-            self._last_cmd_time = self._now()
-            self._set_wheels(0, 0)  # 切模式立即停车
-            self.get_logger().info(f"模式切换: {old} → {self._mode} (已停车)")
-
-    def _on_manual(self, msg: Twist):
-        if self._mode == 'manual':
-            self._last_cmd_time = self._now()
-            self._apply_twist(msg)
-
-    def _on_auto(self, msg: Twist):
-        if self._mode == 'auto':
-            self._last_cmd_time = self._now()
-            self._apply_twist(msg)
+    def _on_cmd_vel(self, msg: Twist):
+        """接收安全层输出的统一底盘速度命令。"""
+        self._last_cmd_time = self._now()
+        self._apply_twist(msg)
 
     def _apply_twist(self, msg: Twist):
         # 差速逆解, 与 servo_node 完全一致 (含减速比和取反)
@@ -457,8 +435,8 @@ class GrinderRemote(Node):
         rpmL =  vL / (2 * math.pi * r) * 60 * self._reduction
         rpmR = -vR / (2 * math.pi * r) * 60 * self._reduction
         # 电机实际转向与指令相反, 统一取反 (与 servo_node 一致)
-        self._set_wheels(-rpmL, -rpmR)
-        self._wheels_active = True
+        stopped = self._set_wheels(-rpmL, -rpmR) and rpmL == rpmR == 0.0
+        self._wheels_active = not stopped
 
     # ------------------------------------------------------------
     #  磨盘 / 开关等回调
@@ -503,13 +481,13 @@ class GrinderRemote(Node):
             #     机器人就多转 4.6~9.2°;
             #   * path_follower 崩了/被 kill, 机器人会带着最后速度一直跑。
             # _wheels_active=False 让每次超时只写一次, 不重复占用串口。
-            self._set_wheels(0, 0)
-            self._wheels_active = False
+            stopped = self._set_wheels(0, 0)
+            self._wheels_active = not stopped
             # 边沿触发: 超时期间 0.2s 轮询一次, 只在刚进入超时时报一条,
             # 否则 idle 状态下每秒刷 5 条, 一小时能刷出 1.2MB 日志
             if not self._timeout_warned:
                 self._timeout_warned = True
-                self.get_logger().warn(f"cmd_vel 超时 {dt:.1f}s, 车轮停车")
+                self.get_logger().warn(f"cmd_vel 超时 {dt:.1f}s，发送零速指令")
         else:
             self._timeout_warned = False  # 收到新指令, 重新武装
 
@@ -574,15 +552,15 @@ class GrinderRemote(Node):
             if rs is None:
                 return
         # 轮速反馈心跳必须在核心速度读成功后立即发布。故障码/电压等诊断读
-        # 即使随后被写命令插入，也不能让运动中的 /wheel_vel 再次断流。
+        # 即使随后被写命令插入，也不能让运动中的 /wheel/vel 再次断流。
         # 0x4017/0x4018 已是电机 RPM；符号与写入寄存器相反。
-        # `/grinder/*_speed`、`/wheel_rpm`、`/wheel_vel`、`/wheel_odom`
+        # `/grinder/*_speed`、`/wheel_rpm`、`/wheel/vel`、`/wheel/odom`
         # 必须共用这里的换算，避免一个话题正、另一个话题负或缩小 10 倍。
         ls_rpm = self._feedback_motor_rpm(ls)
         rs_rpm = self._feedback_motor_rpm(rs)
         self._lspd_pub.publish(Int16(data=int(ls_rpm)))
         self._rspd_pub.publish(Int16(data=int(rs_rpm)))
-        # App 轮速显示使用轮端 RPM（电机 RPM / 减速比），与 /wheel_odom 的线速度口径一致。
+        # App 轮速显示使用轮端 RPM（电机 RPM / 减速比），与 /wheel/odom 的线速度口径一致。
         wheel_rpm = Float32MultiArray()
         wheel_rpm.data = [float(ls_rpm / self._reduction), float(rs_rpm / self._reduction)]
         self._wheel_rpm_pub.publish(wheel_rpm)
@@ -593,8 +571,9 @@ class GrinderRemote(Node):
         Rflt = self._read_uint16(REG_R_FAULT)
         if Rflt is None:
             return
-        self._lfault_pub.publish(Int16(data=Lflt))
-        self._rfault_pub.publish(Int16(data=Rflt))
+        self._lfault_pub.publish(Int16(data=self._to_int16(Lflt)))
+        self._rfault_pub.publish(Int16(data=self._to_int16(Rflt)))
+        self._publish_chassis_state(Lflt, Rflt)
 
         lv = rv = lc = rc = bv = vc = dr = None
         self._diag_counter += 1
@@ -637,8 +616,22 @@ class GrinderRemote(Node):
             return None
         return int(round(raw * scale))
 
+    @staticmethod
+    def _to_int16(raw: int) -> int:
+        """把 uint16 寄存器转换成 ROS Int16 可表示的同一位模式。"""
+        return raw if raw < 0x8000 else raw - 0x10000
+
+    def _publish_chassis_state(self, left_fault: int, right_fault: int):
+        """把 Modbus 状态转换成安全层使用的统一底盘状态。"""
+        state = ChassisState()
+        state.header.stamp = self.get_clock().now().to_msg()
+        # 寄存器表只有变频器母线电压，电池和急停字段使用消息默认值。
+        state.motor_fault = bool(left_fault or right_fault)
+        state.error_code = (int(left_fault) << 16) | int(right_fault)
+        self._state_pub.publish(state)
+
     def _publish_wheel_vel(self, motor_rpmL: float, motor_rpmR: float):
-        """由左右轮真实电机转速(转每分钟, RPM)算线速度/角速度, 发 /wheel_vel 并积分出 /wheel_odom。
+        """由左右轮真实电机转速(转每分钟, RPM)算线速度/角速度, 发 /wheel/vel 并积分出 /wheel/odom。
 
         入参是 `_feedback_motor_rpm()` 转换后的电机 RPM, 与
         `/grinder/left_speed`、`/grinder/right_speed` 同口径。
@@ -700,8 +693,8 @@ class GrinderRemote(Node):
         odom.pose.pose.position.y = float(self._odom_y)
         odom.pose.pose.position.z = 0.0
         odom.pose.pose.orientation = self._yaw_to_quat(self._odom_yaw)
-        # /wheel_odom 的速度字段使用死区后的值，避免下游再次把静止噪声当成运动；
-        # /wheel_vel 仍保留底盘原始反馈。
+        # /wheel/odom 的速度字段使用死区后的值，避免下游再次把静止噪声当成运动；
+        # /wheel/vel 仍保留底盘原始反馈。
         odom.twist.twist.linear.x = float(v_odom)
         odom.twist.twist.angular.z = float(omega_odom)
         self._odom_pub.publish(odom)

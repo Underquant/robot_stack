@@ -2,17 +2,18 @@
 <package format="3">
   <name>grinder_remote</name>
   <version>0.1.0</version>
-  <description>研磨机遥控器 Modbus RTU 命令节点 (左右轮+磨盘+升降+照明+工作模式)</description>
+  <description>研磨机 Modbus RTU 底盘节点和键盘控制测试工具</description>
   <maintainer email="tbj@todo.com">tbj</maintainer>
   <license>MIT</license>
 
   <exec_depend>rclpy</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
-  <!-- 轮式里程计 /wheel_odom 使用 nav_msgs/Odometry -->
+  <!-- 轮式里程计 /wheel/odom 使用 nav_msgs/Odometry -->
   <exec_depend>nav_msgs</exec_depend>
   <!-- 陀螺仪角速度 (use_imu_yaw) 使用 sensor_msgs/Imu -->
   <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>rs_interfaces</exec_depend>
   <!-- 节点 import serial (pyserial) 直驱 /dev/ttyS3, 原清单漏了 -->
   <exec_depend>python3-serial</exec_depend>
 
