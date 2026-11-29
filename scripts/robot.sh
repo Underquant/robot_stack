@@ -20,7 +20,6 @@ WS="${WS:-$(dirname "$HERE")}"
 
 set +u
 source /opt/ros/humble/setup.bash
-[ -f "$HERE/dds_env.sh" ] && source "$HERE/dds_env.sh" "${DDS_ROLE:-robot}"
 source "$WS/install/setup.bash"
 set -u
 
@@ -88,10 +87,12 @@ EOF
       # 只看控制器输出调参数，无急停/限速/避障保护。coverage.yaml 的 cmd_topic
       # 已改为直接发 cmd_vel_out。上车清扫前必须改回 true，并把 coverage.yaml
       # 的 cmd_topic 改回 cmd_vel_smoothed，恢复完整安全链路。
-      if [ "${ENABLE_SAFETY:-false}" != "true" ]; then
-        c_warn "[safety] 已跳过（ENABLE_SAFETY=false）：无急停/限速/避障保护，仅调参数用"
-        return 0
-      fi
+      #
+      # 注意：这个函数的标准输出会被 start_mod 整段当作"要执行的命令列表"
+      # （cmds=$(mod_cmds "$m")），这里不能用 c_warn/echo 打印提示——那样打印的文字
+      # 会被当成命令去执行，报 "command not found"。跳过时必须直接返回空字符串，
+      # 由 start_mod 已有的空字符串分支统一打印"跳过（未启用）"。
+      [ "${ENABLE_SAFETY:-false}" != "true" ] && return 0
       if [[ "$SPEED" =~ ^(slow|normal|fast)$ ]]; then SP="-p level:=$SPEED"; else SP="-p max_linear:=$SPEED"; fi
       cat <<EOF
 ros2 run twist_mux twist_mux --ros-args --params-file $S_SAFETY/config/twist_mux.yaml -r cmd_vel_out:=cmd_vel_mux

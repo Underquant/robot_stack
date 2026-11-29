@@ -1,7 +1,14 @@
 #!/usr/bin/env zsh
-# 洗地覆盖控制：cov plan | start | pause | resume | stop | corner | clear | state | speed <slow|normal|fast|m/s>
+# 洗地覆盖控制：cov plan | plan-pose [边长m] | start | pause | resume | stop | corner | clear | state | speed <slow|normal|fast|m/s>
 case "$1" in
   plan)   ros2 service call /coverage/confirm_region std_srvs/srv/Trigger ;;
+  plan-pose)
+    # 跨机无法在 RViz 拖框时用这个：以当前 /global_pose 为起点角画一个正方形区域直接规划，
+    # 只渲染预览图（coverage.preview_path，默认 /tmp/coverage_preview.png），不自动 start。
+    SIZE="${2:-2.0}"
+    ros2 param set /coverage box_size "$SIZE"
+    ros2 service call /coverage/plan_from_pose std_srvs/srv/Trigger
+    echo "预览图: $(ros2 param get /coverage preview_path 2>/dev/null | awk -F"'" '{print $2}')  看完确认无误再 cov start" ;;
   start|resume) ros2 service call /coverage/start std_srvs/srv/Trigger ;;
   pause)  ros2 service call /coverage/pause std_srvs/srv/Trigger ;;
   stop)   ros2 service call /coverage/stop std_srvs/srv/Trigger ;;
@@ -11,5 +18,5 @@ case "$1" in
   speed)
     if [[ "$2" == (slow|normal|fast) ]]; then ros2 topic pub --once /speed_level std_msgs/msg/String "{data: $2}"
     else ros2 topic pub --once /speed_limit std_msgs/msg/Float32 "{data: $2}"; fi ;;
-  *) echo "usage: cov plan|start|pause|resume|stop|corner|clear|state|speed <slow|normal|fast|m/s>" ;;
+  *) echo "usage: cov plan|plan-pose [size_m]|start|pause|resume|stop|corner|clear|state|speed <slow|normal|fast|m/s>" ;;
 esac

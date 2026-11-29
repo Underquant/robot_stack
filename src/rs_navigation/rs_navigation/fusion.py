@@ -19,11 +19,12 @@ def wrap(a):
 
 
 class PoseFusion:
-    def __init__(self, max_pair_dt=0.1, history=200):
+    def __init__(self, max_pair_dt=0.1, history=200, global_weight=0.15):
         self.max_pair_dt = max_pair_dt
+        self.global_weight = global_weight    # 新全局配准覆盖累积 yaw 的权重（0~1，越小越信任 IMU 积分）
         self.imu = deque(maxlen=history)      # (t, yaw_rate)
         self.anchor_t = None                  # 最近一次 /global_pose 的时刻
-        self.anchor_yaw = 0.0                  # 该时刻的 yaw（积分起点）
+        self.anchor_yaw = 0.0                  # 融合后的 yaw（积分起点）
         self.global_pose = None
         self.global_t = None
         self._yaw_acc = 0.0                   # 从 anchor_t 起累计的 IMU 积分量
@@ -40,8 +41,24 @@ class PoseFusion:
                 self._yaw_acc += yaw_rate * dt
 
     def add_global(self, t, x, y, yaw):
+        """2026-11-29 修复：原地旋转"一直转、状态不收敛"的根因就在这里——之前每次收到
+        /global_pose 都无条件把 anchor_yaw 重置成本次配准的 yaw、清空 IMU 积分量。
+        relocalization 在 scheduled 模式下配准不是恒定节奏，车快速旋转时配准结果本身
+        滞后/带噪声，于是每次新 /global_pose 一来，刚刚转过的角度就被"报告的 yaw"
+        覆盖掉重新开始积分，_turn_step 算出来的误差在"真实转了多少"和"配准报告转了
+        多少"之间来回跳，永远收不到 yaw_tol 容差内。直行段用的是 (x,y) 不受影响，
+        只有依赖这段 yaw 融合的旋转段会卡——这也是为什么只旋转不前进时才复现。
+        修复：全局位姿到达时，不是简单覆盖，而是把"本次 IMU 积分值"和"全局配准给出的
+        yaw"做加权融合（低通），参考 relocalization 自己的 tf_smoothing 思路——全局
+        配准只占一小部分权重，不允许单次配准结果把刚转过的角度直接抹掉。
+        """
         self.global_pose, self.global_t = (x, y, yaw), t
-        self.anchor_t, self.anchor_yaw = t, yaw
+        if self.anchor_t is None:
+            fused_yaw = yaw                      # 第一次，没有累积量可参考
+        else:
+            imu_yaw = wrap(self.anchor_yaw + self._yaw_acc)   # IMU 积分认为现在的 yaw
+            fused_yaw = wrap(imu_yaw + self.global_weight * wrap(yaw - imu_yaw))
+        self.anchor_t, self.anchor_yaw = t, fused_yaw
         self._yaw_acc = 0.0
 
     @property

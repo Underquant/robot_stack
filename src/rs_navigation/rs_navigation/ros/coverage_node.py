@@ -69,14 +69,18 @@ class CoverageNode(Node):
         for k, v in dict(rate=50.0, cmd_topic='cmd_vel_out', imu_topic='/livox/imu',
                          pose_timeout=0.3, imu_timeout=0.3, box_size=6.0, require_region=True,
                          costmap_topic='global_costmap/costmap', lethal_cost=90, rejoin_clear=0.8,
-                         path_min_segment=0.3, max_retries=2, max_skips=3, planner_id='GridBased').items():
+                         path_min_segment=0.3, max_retries=2, max_skips=3, planner_id='GridBased',
+                         preview_path='/tmp/coverage_preview.png',
+                         # 2026-11-29 修复"只旋转不前进"：新 /global_pose 到达时融合进累积 yaw 的
+                         # 权重，不再是 1.0（直接覆盖）。见 fusion.py add_global() 的说明。
+                         fusion_global_weight=0.15).items():
             self.declare_parameter(k, v)
         self.add_on_set_parameters_callback(self._on_params)
         g = self._g
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
 
         self.speed = None                     # 必须在 _motion_params() 之前初始化
-        self.fusion = PoseFusion()
+        self.fusion = PoseFusion(global_weight=self.get_parameter('fusion_global_weight').value)
         self.ctrl = SegmentController(self._motion_params())
         self.map = self.costmap = None
         self.plan = self.runner = None
@@ -101,7 +105,11 @@ class CoverageNode(Node):
             self.create_subscription(Empty, f'coverage/{name}', lambda _m, fn=fn: self._log(*fn()), 1)
         for name, fn in (('confirm_region', self.cmd_plan), ('start', self.cmd_start), ('pause', self.cmd_pause),
                          ('stop', self.cmd_stop), ('next_start_corner', self.cmd_corner),
-                         ('clear_region', self.cmd_clear)):
+                         ('clear_region', self.cmd_clear),
+                         # 2026-11-29：跨机无法在 RViz 里拖框时的替代方案——以当前 /global_pose
+                         # 为起点角、按 box_size 画一个正方形区域，直接规划，并把预览图渲染到
+                         # 磁盘文件（不启动，等人工看图后再单独 cov start）。
+                         ('plan_from_pose', self.cmd_plan_from_pose)):
             self.create_service(Trigger, f'coverage/{name}', self._srv(fn))
         self.cmd_pub = self.create_publisher(Twist, g('cmd_topic'), 10)
         self.path_pub = self.create_publisher(Path, 'coverage/path', latched)
@@ -224,7 +232,81 @@ class CoverageNode(Node):
         pts = [s.points for s in plan.steps if s.kind != 'turn']
         self.path_pub.publish(path_msg(self._header(), np.vstack(pts)) if pts else Path(header=self._header()))
         self._set_state(PLANNED)
+        self._render_preview()
         return True, f'planned in {time.time() - t0:.2f}s: {plan.stats}'
+
+    def cmd_plan_from_pose(self):
+        """跨机无法在 RViz 拖框时的替代方案：不依赖 RegionBox 交互，直接以当前
+        /global_pose 为起点角，画一个边长 box_size 的正方形区域并规划。
+        规划完只渲染预览图、停在 PLANNED，不自动 cov start——必须人工看图确认后
+        再单独调用 start，行为和"RViz 拖框 → confirm_region"完全对齐，只是跳过
+        了拖框这一步的交互。"""
+        if self.state in (RUNNING, PAUSED):
+            return False, f'busy ({self.state}), stop first'
+        if self.map is None:
+            return False, 'waiting for /map'
+        pose = self._pose()
+        if pose is None:
+            return False, 'waiting for /global_pose'
+        size = self._g('box_size')
+        rx, ry = pose[0], pose[1]
+        # 当前位置为"起点角"：框从机器人位置向 +x +y 方向展开（简单、可预测，不依赖朝向，
+        # 避免车头歪一点就把框画到背后的意外）。要换方向用 cov corner 之后的 cmd_plan 走
+        # 正常拖框流程，这个服务只覆盖"以当前位置为起点，边长 size"这一种最常用场景。
+        box = [rx, ry, rx + size, ry + size]
+        i = self.map.info
+        bounds = (i.origin.position.x, i.origin.position.y,
+                  i.origin.position.x + i.width * i.resolution, i.origin.position.y + i.height * i.resolution)
+        box = [max(bounds[0], box[0]), max(bounds[1], box[1]), min(bounds[2], box[2]), min(bounds[3], box[3])]
+        if box[2] - box[0] < 0.5 or box[3] - box[1] < 0.5:
+            return False, f'区域超出地图边界或太小（地图范围 {bounds}，机器人位置 {(rx, ry)}）'
+        self.box.box = box
+        self.box.start_corner = 0           # corners(box)[0] == (x0, y0) == 机器人起点
+        self.box.draw((rx, ry))
+        self.viz_dirty = True
+        return self.cmd_plan()
+
+    def _render_preview(self):
+        """把当前 self.plan 画到 PNG：栅格地图 + 清扫/横移/转移路径 + 起终点 + 机器人位置。
+        文件名可用 preview_path 参数覆盖；失败（没装 matplotlib 等）只记警告，不影响规划本身。
+        """
+        if self.plan is None or self.map is None:
+            return
+        try:
+            import matplotlib
+            matplotlib.use('Agg')
+            import matplotlib.pyplot as plt
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().warning(f'预览图渲染跳过（matplotlib 不可用）: {e!r}')
+            return
+        m = self.map
+        occ = np.asarray(m.data, dtype=np.int16).reshape(m.info.height, m.info.width)
+        img = np.where(occ < 0, 205, np.where(occ >= 50, 0, 254)).astype(np.uint8)   # 未知灰/占用黑/空闲白
+        ox, oy, res = m.info.origin.position.x, m.info.origin.position.y, m.info.resolution
+        extent = (ox, ox + m.info.width * res, oy, oy + m.info.height * res)
+        fig, ax = plt.subplots(figsize=(8, 8 * m.info.height / max(1, m.info.width)))
+        ax.imshow(img, cmap='gray', vmin=0, vmax=254, extent=extent, origin='lower')
+        style = {'sweep': ('#1f77b4', '-', 1.5), 'lateral': ('#d62728', '-', 2.0), 'transit': ('#ff7f0e', '--', 1.2)}
+        for st in self.plan.steps:
+            if st.kind in style and len(st.points):
+                c, ls, lw = style[st.kind]
+                ax.plot(st.points[:, 0], st.points[:, 1], color=c, ls=ls, lw=lw)
+        if self.region is not None:
+            x0, y0, x1, y1 = self.region
+            ax.plot([x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0], color='lime', ls=':', lw=1.2, label='region')
+        ax.plot(*self.plan.start_corner, 'o', color='lime', ms=10, label='start')
+        ax.plot(*self.plan.end_corner, 's', color='red', ms=10, label='end')
+        pose = self._pose()
+        if pose is not None:
+            ax.plot(pose[0], pose[1], '^', color='black', ms=10, label='robot')
+        ax.legend(loc='upper right', fontsize=8)
+        ax.set_title(f'coverage plan: {self.plan.stats}', fontsize=8)
+        out = self._g('preview_path')
+        try:
+            fig.savefig(out, dpi=110, bbox_inches='tight')
+            self.get_logger().info(f'规划预览图已保存: {out}（确认无误后再 cov start）')
+        finally:
+            plt.close(fig)
 
     def cmd_corner(self):
         if self.state in (RUNNING, PAUSED) or self.box.box is None:

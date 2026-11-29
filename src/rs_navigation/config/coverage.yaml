@@ -10,7 +10,12 @@ coverage:
     pose_timeout: 0.3              # 全局位姿超过此时间未更新 → 原地等待
     imu_timeout: 0.3               # IMU 超过此时间未更新 → 完成判定退化为"指令是否为零"
     require_region: true
-    box_size: 6.0                  # RViz 初始框边长 m
+    box_size: 6.0                  # RViz 初始框边长 m（也是 cov plan-pose 的默认正方形边长，可用 cov plan-pose <size> 临时覆盖）
+    preview_path: /tmp/coverage_preview.png   # cov plan / plan-pose 规划完渲染的预览图路径
+    # 2026-11-29 修复"只旋转不前进"：新 /global_pose 到达时融合进累积 yaw 的权重（0~1）。
+    # 0.15 = 主要信任 IMU 积分，每次全局配准只纠正 15% 偏差；旧版等效 1.0（直接覆盖），
+    # 旋转时配准滞后/带噪声会被当成真实角度反复纠正，导致转向永远收不到 yaw_tol 容差内。
+    fusion_global_weight: 0.15
     costmap_topic: global_costmap/costmap
     lethal_cost: 90                # 路径拉直/回归点检查：代价 ≥ 此值视为障碍
     rejoin_clear: 0.8              # 清扫行被挡：障碍后方连续空闲此距离的点作为回归点
@@ -41,16 +46,25 @@ coverage:
     motion:
       v_cmd: 0.10                  # 直行恒定线速度 m/s（阶跃给定；被 /speed/current 覆盖）
       w_cmd: 0.20                  # 原地旋转恒定角速度 rad/s（方向按误差符号自动取反）
-      kp_turn: 0.0                 # >0 时旋转改用 P 控制（更平滑但到位慢），0=恒速阶跃+到位即停
+      kp_turn: 1.2                 # 旋转 P 增益。0 = 旧 bang-bang（实车 0.3~0.5s 执行延迟下会极限环"原地摇摆"）
+      turn_delay: 0.40             # 旋转执行延迟 s（bag 实测 0.3~0.5）：误差按 err - w_meas*turn_delay 预测
+      w_min: 0.04                  # 旋转最小起转角速度 rad/s
+      stop_w_turn: 0.03            # 判旋转完成要求 |实测角速度| 低于此值
       lateral_kind: pid            # pid | lqr | mpc —— 现场切换测试用这一个字段
       # ---- 完成 / 堵转 ----
       goal_tol: 0.03                # 直行到位距离容差 m
-      yaw_tol: 0.02                 # 原地旋转到位角度容差 rad（沿用标定时的现有值）
+      yaw_tol: 0.04                 # 原地旋转到位角度容差 rad（≈2.3°；小于执行延迟残余冲量会摆）
       stop_v: 0.02
       stop_w: 0.05
       settle_time: 0.25
       finish_timeout: 3.0
       stall_time: 4.0               # 原地不动累计超过此时间 → 判定被挡 → 绕障
+      start_grace: 1.5              # 直行起步宽限 s：底盘 0.3~0.5s 才动，宽限期内不判"被挡"
+      align_tol: 0.35               # 直行前航向偏差 > 此值(≈20°)则先原地对准，不前进
+      align_release: 0.20           # 对准后偏差 < 此值才开始前进（迟滞）
+      align_min_hold: 0.8           # align 状态切换后的最小保持时间 s（防止执行延迟下在两个阈值间高频反复切换）
+      osc_window: 2.5               # 振荡检测窗口 s：窗口内误差一直在容差外且净收敛不足 → 判定卡住
+      osc_min_progress: 0.3         # 窗口内要求的最小净收敛比例，不足则判振荡卡住（配合 stall_time 升级为 BLOCKED）
 
       # ---- 横向控制器参数（motion.lateral.*，三组同时声明，按 lateral_kind 选用其中一组）----
       lateral:

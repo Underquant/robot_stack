@@ -14,6 +14,7 @@
 （coverage_node / runner）接口保持兼容，只是内部不再做轨迹插值。
 """
 import math
+from collections import deque
 from dataclasses import dataclass
 
 import numpy as np
@@ -38,18 +39,27 @@ class MotionParams:
     v_cmd: float = 0.10         # 直行恒定线速度 m/s（正=前进）；被 /speed/current 覆盖
     # ---- 原地旋转：恒定角速度 + 简单 P(I) 收敛判定 ----
     w_cmd: float = 0.20         # 旋转恒定角速度 rad/s（方向按误差符号自动取反）
-    kp_turn: float = 0.0        # >0 时旋转阶段改用 P 控制（w = clamp(kp_turn*err, -w_cmd, w_cmd)）而非恒速阶跃
+    kp_turn: float = 1.2        # 旋转 P 增益（1/s）。0 = 旧的恒速 bang-bang（实车 0.3~0.5s 执行延迟下必然极限环，已弃用）
+    turn_delay: float = 0.40    # 旋转执行延迟 s：误差按 err - w_meas*turn_delay 预测（2026-11-29 实车 bag 实测 0.3~0.5s）
+    w_min: float = 0.04         # 旋转最小起转角速度 rad/s（低于它电机可能不动）
+    stop_w_turn: float = 0.03   # 旋转判完成要求的实测角速度上限 rad/s（带着速度冲过去不算到位）
     # ---- 横向控制器（直行阶段贴线）----
     lateral_kind: str = 'pid'   # pid | lqr | mpc
     lateral: LateralParams = None   # None = 使用 LateralParams() 默认值
     # ---- 完成 / 堵转判定 ----
     goal_tol: float = 0.03      # 直行段到位距离容差 m
-    yaw_tol: float = 0.02       # 原地旋转到位角度容差 rad（沿用标定时的现有值）
+    yaw_tol: float = 0.04       # 原地旋转到位角度容差 rad（≈2.3°；0.02 小于执行延迟的残余冲量，现场会摆）
     stop_v: float = 0.02
     stop_w: float = 0.05
     settle_time: float = 0.25   # 到位后静止保持多久判定 DONE
     finish_timeout: float = 3.0 # 到位判定窗口超时（防止抖动在容差边界反复进出）
     stall_time: float = 4.0     # 落后参考（原地不动）累计超过此时间 → BLOCKED
+    start_grace: float = 1.5    # 段开始后多久内不做卡住判定（底盘 0.3~0.5s 才起步，bag 实测）
+    align_tol: float = 0.35     # 直行前允许的航向偏差 rad（≈20°）：超过则只原地修航向，不前进
+    align_release: float = 0.20 # 已经在前进时，偏差回到该值以内才恢复前进（迟滞，避免在边界反复启停）
+    align_min_hold: float = 0.8 # align 状态切换后的最小保持时间 s（避免延迟导致的高频抖动反复切换 drive/不drive）
+    osc_window: float = 2.5     # 振荡检测窗口 s：窗口内误差一直在容差外且净收敛不足 → 判定卡住
+    osc_min_progress: float = 0.3  # 窗口内要求的最小净收敛比例（相对按 w_cmd 恒速应走完的绝对量），不足则判振荡卡住
 
 
 class SegmentController:
@@ -86,8 +96,14 @@ class SegmentController:
         self.still = 0.0
         self.err = 0.0
         self.status = SEG_RUNNING
+        self._seg_t = 0.0           # 本段（line/turn 通用）已运行时间，供振荡检测窗口定位
         self._last_s = 0.0          # 直行：上次测得的已走距离（卡住检测用）
+        self._line_t = 0.0          # 直行：本段已运行时间（起步宽限用）
+        self._aligned = False       # 直行：航向是否已对准（迟滞）
+        self._align_hold = self.p.align_min_hold  # 直行：段刚开始视为"已过冷却期"，
+                                     # 第一次判定立即按当前 psi 生效；防抖只约束后续的状态切换
         self._last_yaw_err = None   # 原地旋转：上次的角度误差（卡住检测用）
+        self._osc_window = deque()  # (t, |err|) 滑动窗口：检测『持续在容差外来回摆动不收敛』
 
     def stop(self):
         self.kind = None
@@ -108,10 +124,11 @@ class SegmentController:
             return 0.0, 0.0, SEG_DONE
         if self.status != SEG_RUNNING:
             return 0.0, 0.0, self.status
+        self._seg_t += dt
         if self.kind == 'line':
-            v_cmd, w_cmd, err, lag = self._line_step(pose, dt)
+            v_cmd, w_cmd, err, lag = self._line_step(pose, dt, w_meas, meas_ok)
         else:
-            v_cmd, w_cmd, err, lag = self._turn_step(pose, dt)
+            v_cmd, w_cmd, err, lag = self._turn_step(pose, dt, w_meas, meas_ok)
 
         if lag:
             self.frozen += dt
@@ -140,12 +157,85 @@ class SegmentController:
         self.status = status
         return 0.0, 0.0, status
 
-    def _line_step(self, pose, dt):
-        """恒定纵向速度 + 横向控制器微调。到达终点前方 goal_tol 内开始减速到 0
-        （不做曲线，只是简单的"接近即停"，避免冲过终点太远才反应）。
-        卡住检测：指令非零但实测的已走距离 s 没有按期望速度推进（被卡住/撞到障碍物时，
-        电机的"理想阶跃"假设不成立，必须靠外部测量——也就是这里的位姿反馈——发现，
-        不能指望电机侧自己报告"转不动"）。"""
+    def _osc_stuck(self, t_now, err, tol):
+        """振荡卡住检测：维护最近 osc_window 秒内的 (t, |err|) 样本。
+
+        之前的卡住检测（_turn_step/_line_step 里的 lag）只比较『这一步 |err| 是否比
+        上一步小』——车在目标附近来回摆动时，|err| 本来就会一会儿变大一会儿变小，偶然
+        某一步比上一步略小就会让 lag 判 False，frozen 计时器被清零，stall_time 永远
+        攒不满，于是『持续在容差外来回摆、但不收敛』的情况既不会 DONE 也不会被判
+        BLOCKED（这正是这次新 bag 里近 80s 不收敛也不报堵转的根因之一）。
+
+        这里换成窗口视角：只要最近 osc_window 秒内一直在容差外，且窗口末尾的 |err|
+        相比窗口开头的净收敛量，没有达到『按 w_cmd 恒速收敛 osc_min_progress 比例的
+        这段时间应该走完的绝对角度/距离量』，就认为是『原地摆动、不收敛』，由调用方
+        按 stall_time 的节奏升级为 BLOCKED。
+
+        注意：用的是绝对收敛量阈值，不是相对初始误差的百分比——大角度目标（例如接近
+        180° 的转向）本身需要更长时间才能走完同样比例的误差，用相对百分比会把『正常
+        匀速转大角度』误判成『卡住』（回归测试 test_turn_converges_under_actuator_delay
+        的 179° 用例就复现过这个误判）。改为绝对量后，只要车在按期望角速度/线速度推进，
+        不管目标多大都不会被误判；真正卡住（净收敛量远小于期望）才会触发。
+        """
+        p = self.p
+        dq = self._osc_window
+        dq.append((t_now, abs(err)))
+        while dq and t_now - dq[0][0] > p.osc_window:
+            dq.popleft()
+        if abs(err) < tol:
+            dq.clear()
+            return False
+        if not dq or t_now - dq[0][0] < p.osc_window * 0.8:
+            return False   # 窗口还没攒满，暂不判定
+        start_err = dq[0][1]
+        window_span = max(t_now - dq[0][0], 1e-6)
+        expected_progress = abs(p.w_cmd) * window_span * p.osc_min_progress
+        actual_progress = start_err - abs(err)
+        return actual_progress < expected_progress
+
+    def _delayed_turn_p(self, err, w_meas, meas_ok, tol):
+        """带执行延迟预测的 P 角速度控制（_turn_step 与 _line_step 的原地对准共用）。
+
+        err_pred = err - w_meas * turn_delay（按"现在刹车"一个 turn_delay 之后会停在哪里），
+        w_cmd = clamp(kp_turn * err_pred, ±w_cmd)，太小则抬到 w_min 避免卡在死区。
+        没有测量时退化成不带预测的裸 P（仍渐进减速，不会 bang-bang，但没有延迟补偿）。
+
+        这段逻辑原来只用在 _turn_step；_line_step 的"原地对准"分支之前用的是裸
+        -kp_psi*psi，在同样 0.3~0.5s 的执行延迟下会重犯 _turn_step 曾经的毛病——
+        指令翻转后车还要晚 0.3~0.5s 才真正响应，于是在 align_tol/align_release 两个
+        阈值之间来回踏空，车就反复横跳在"该不该前进"的判定边界上（新 bag：±5~6°
+        摆动近 80s 不收敛）。统一改为同一套延迟预测，两处的收敛行为才会一致。
+        """
+        p = self.p
+        w_pred = w_meas if meas_ok else 0.0
+        e_pred = wrap(err - w_pred * p.turn_delay)
+        done_band = abs(err) < tol and (abs(w_meas) < p.stop_w_turn or not meas_ok)
+        if done_band:
+            return 0.0
+        if p.kp_turn > 0.0:
+            w_cmd = clamp(p.kp_turn * e_pred, -p.w_cmd, p.w_cmd)
+            if abs(w_cmd) < p.w_min and abs(err) > tol:
+                w_cmd = math.copysign(p.w_min, e_pred if abs(e_pred) > 1e-6 else err)
+            return w_cmd
+        return 0.0 if abs(err) < tol else math.copysign(p.w_cmd, err)   # 旧 bang-bang，仅供对比
+
+    def _line_step(self, pose, dt, w_meas=0.0, meas_ok=False):
+        """恒定纵向速度 + 横向控制器微调。
+
+        2026-11-29 bag 修正两处（车"原地摇摆"、直行只活 0.14~1.2 s、实走 4 mm）：
+          1) 卡住检测加起步宽限 start_grace：底盘要 0.3~0.5 s 才开始动，这段时间位置不变，
+             旧逻辑把它当"被挡"，累计到 stall_time 就整段 BLOCKED，runner 重试又先转向再直行，
+             于是循环往复。宽限期内不累计 frozen。
+          2) 航向偏差超过 align_tol 时不前进，只用横向控制器的航向项原地修正；偏差回到
+             align_release 以内才开始前进（迟滞）。否则带着 20°+ 的偏差以 0.1 m/s 前进，
+             横向控制器会长时间饱和在 w_max。
+
+        2026-11-29 再次修正（新 bag：align 分支反复横跳，±5~6° 摆动近 80s 不收敛）：
+          align_tol/align_release 的迟滞判断本身没问题，但"原地对准"时的角速度指令
+          原来用裸 -kp_psi*psi，没有执行延迟补偿；换成与 _turn_step 相同的
+          _delayed_turn_p()，并给 _aligned 状态切换加 align_min_hold 最小保持时间，
+          避免延迟期内的往返冲量刚好落在两个阈值之间反复触发切换。
+        """
         p = self.p
         x, y, yaw = pose
         rel = np.array([x, y]) - self.a
@@ -153,26 +243,56 @@ class SegmentController:
         e = float(self.dir[0] * rel[1] - self.dir[1] * rel[0])        # 横向误差，左正
         psi = wrap(yaw - self.heading)                                 # 航向误差
         remain = self.L - s
-        v_cmd = 0.0 if remain <= p.goal_tol else math.copysign(p.v_cmd, p.v_cmd)
-        v_for_lateral = v_cmd if abs(v_cmd) > 1e-6 else p.v_cmd
+        self._line_t += dt
+        self._align_hold += dt
+        if self._align_hold >= p.align_min_hold:
+            if abs(psi) > p.align_tol and self._aligned:
+                self._aligned = False
+                self._align_hold = 0.0
+            elif abs(psi) < p.align_release and not self._aligned:
+                self._aligned = True
+                self._align_hold = 0.0
+        drive = self._aligned and remain > p.goal_tol
+        v_cmd = math.copysign(p.v_cmd, p.v_cmd) if drive else 0.0
+        v_for_lateral = p.v_cmd
         w_corr = self._lat.update(e, psi, v_for_lateral, dt)
+        if not drive and remain > p.goal_tol:
+            # 原地对准：只用航向项，不让横向偏差项在原地"拧"；与 _turn_step 同款的
+            # 延迟预测 P 控制。注意符号：_delayed_turn_p/_turn_step 的误差语义是
+            # "目标 - 当前"（err 为正时应往正方向转去追目标），而这里 psi = yaw -
+            # heading 是"当前 - 目标"，符号相反，必须取负号传入，否则会转向误差增大
+            # 的方向（仿真验证过：不取负号时车会一直饱和转到 90° 还收不回来）。
+            # tol 用 align_release 作为"认为已对准"的判定阈值。
+            w_corr = self._delayed_turn_p(-psi, w_meas, meas_ok, p.align_release)
         expected_ds = abs(p.v_cmd) * dt * 0.3     # 允许的最小推进速度（期望值的 30%）
-        lag = v_cmd != 0.0 and (s - self._last_s) < expected_ds
+        lag_drive = (drive and self._line_t > p.start_grace and (s - self._last_s) < expected_ds)
+        # 原地对准阶段也纳入振荡检测：psi 持续在 align_release 容差外来回摆、净收敛不足，
+        # 同样应该按 stall_time 升级为 BLOCKED，而不是无限期停在『对准中』
+        lag_align = (not drive and remain > p.goal_tol and self._osc_stuck(self._seg_t, psi, p.align_release))
+        lag = lag_drive or lag_align
         self._last_s = s
         self.err = remain
         return v_cmd, w_corr, remain, lag
 
-    def _turn_step(self, pose, dt):
-        """卡住检测：角度误差没有按期望角速度收敛（车被卡住转不动）。"""
+    def _turn_step(self, pose, dt, w_meas=0.0, meas_ok=False):
+        """带执行延迟预测的 P 控制（实现见 _delayed_turn_p）。
+
+        2026-11-29 实车 bag：指令 ±0.2 rad/s 的 bang-bang，指令翻转后实际角速度要 0.3~0.5s
+        才过零，冲量约 4~5°，大于旧容差 0.02rad(1.1°)，于是永远收不进去，66 次翻转、
+        ±3° 摆动（"一直原地摇摆"）。现在：
+          err_pred = err - w_meas * turn_delay     （按"现在刹车"一个延迟后会停在哪里）
+          w_cmd    = clamp(kp_turn * err_pred, ±w_cmd)；太小则抬到 w_min（避免卡在死区）
+          完成 = |err| < yaw_tol 且 |w_meas| < stop_w_turn
+        没有 IMU 测量时（meas_ok=False）退化成不带预测的 P，仍然渐进减速，不会 bang-bang。
+        """
         p = self.p
         yaw = pose[2]
         err = wrap(self.target - yaw)
-        if p.kp_turn > 0.0:
-            w_cmd = clamp(p.kp_turn * err, -p.w_cmd, p.w_cmd)
-        else:
-            w_cmd = 0.0 if abs(err) < p.yaw_tol else math.copysign(p.w_cmd, err)
+        w_cmd = self._delayed_turn_p(err, w_meas, meas_ok, p.yaw_tol)
         expected_derr = abs(p.w_cmd) * dt * 0.3
         actual_derr = abs(err) - abs(self._last_yaw_err) if self._last_yaw_err is not None else -1.0
-        lag = w_cmd != 0.0 and self._last_yaw_err is not None and -actual_derr < expected_derr
+        lag_single_step = abs(w_cmd) >= p.w_cmd * 0.9 and self._last_yaw_err is not None and -actual_derr < expected_derr
+        lag_osc = self._osc_stuck(self._seg_t, err, p.yaw_tol)
+        lag = lag_single_step or lag_osc
         self._last_yaw_err = err
         return 0.0, w_cmd, err, lag
