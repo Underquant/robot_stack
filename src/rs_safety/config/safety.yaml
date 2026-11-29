@@ -2,8 +2,12 @@ safety_guard:
   ros__parameters:
     rate: 50.0
     cmd_timeout: 0.25
-    lidar_timeout: 0.5
+    # 2026-11-28 现场日志：safety state 在 NO_LIDAR/OK 之间每隔几秒反复跳变
+    # （每次持续 0.04~0.3s），车被反复急停/重启是蛇形的来源之一。LIO/定位均正常，
+    # 不是真掉线，是 RK3588 负载抖动时点云发布/传输偶尔卡一两帧，0.5s 窗口太敏感。
+    # 放宽到 1.0s（仍远小于 coverage 的 pose_timeout=0.3s 不冲突：那个管位姿，这个管点云）。
+    lidar_timeout: 1.0
     max_v: 0.6        # 硬限速（高于 Nav2 的 0.5，留给遥控余量）
-    max_w: 1.2
+    max_w: 0.6
     max_acc_v: 2.0    # 加/减速硬限（对称）：不能小于上游刹车需求，否则会拖长停车距离造成过冲
-    max_acc_w: 4.0
+    max_acc_w: 1.5

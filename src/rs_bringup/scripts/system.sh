@@ -11,10 +11,11 @@ set -u
 
 declare -A args=(
   [mode]=real [model]=diff_mid360 [pcd_path]='' [map_yaml]=''
-  [start_nav2]=true [controller]=rpp [chassis_backend]=serial_v1
+  [start_nav2]=true [controller]=rpp [chassis_backend]=grinder_remote
   [grinder_port]=/dev/ttyS3 [grinder_baud]=19200 [grinder_slave_id]=1
   [rviz]=false [global_init]=false [platform]=pc [speed]=auto
   [sweep_angle]=auto [clean_width]='' [gui]=false [sim_settle_time]=3.0
+  [enable_collision_monitor]=false
   [x]=0.0 [y]=0.0 [yaw]=0.0
 )
 
@@ -31,6 +32,7 @@ Common arguments:
   mode:=real|sim  model:=diff_mid360  platform:=pc|rk3588
   start_nav2:=true|false  controller:=rpp|mppi  rviz:=true|false
   chassis_backend:=serial_v1|mock|none|grinder_remote  speed:=auto|slow|normal|fast|MPS
+  enable_collision_monitor:=true|false (默认 false，2026-11-28 临时关闭，点云避障，上车前必须开)
   map_yaml:=/path/to/map.yaml  gui:=true|false  x:=0.0 y:=0.0 yaw:=0.0
 
 Press Ctrl-C to stop all started processes.
@@ -48,6 +50,7 @@ done
 
 for choice in 'mode:real:sim' 'controller:rpp:mppi' 'platform:pc:rk3588' \
               'start_nav2:true:false' 'rviz:true:false' 'global_init:true:false' \
+              'enable_collision_monitor:true:false' \
               'gui:true:false'; do
   IFS=: read -r key first second <<< "$choice"
   [[ "${args[$key]}" == "$first" || "${args[$key]}" == "$second" ]] || {
@@ -140,7 +143,7 @@ if $sim; then
     -r __node:=gz_bridge
 elif [[ "${args[chassis_backend]}" == grinder_remote ]]; then
   start_node grinder_remote grinder_remote grinder_remote \
-    --ros-args -p "port:=${args[grinder_port]}" -p "baud:=${args[grinder_baud]}" \
+    --ros-args --params-file "$(share grinder_remote)/config/grinder_remote.yaml" -p "port:=${args[grinder_port]}" -p "baud:=${args[grinder_baud]}" \
     -p "slave_id:=${args[grinder_slave_id]}"
 elif [[ "${args[chassis_backend]}" != none ]]; then
   start_node rs_drivers chassis_node chassis \
@@ -256,7 +259,7 @@ if $sim; then
   hard_limit_angular=1
 else
   hard_limit_linear=0.6
-  hard_limit_angular=1.0
+  hard_limit_angular=0.6
 fi
 speed_args=(--ros-args -p "use_sim_time:=$use_sim_time" \
   -p "hard_limit_linear:=$hard_limit_linear" -p "hard_limit_angular:=$hard_limit_angular")
@@ -295,8 +298,16 @@ if [[ "${args[start_nav2]}" == true ]]; then
     'nav2_bt_navigator bt_navigator'
     'nav2_waypoint_follower waypoint_follower'
     'nav2_velocity_smoother velocity_smoother cmd_vel:=cmd_vel_nav'
-    'nav2_collision_monitor collision_monitor'
   )
+  # 2026-11-28 临时默认关闭：collision_monitor 报的点云延迟(1~2s)尚未查清根因，
+  # enable_collision_monitor:=true 才启动；默认改用 topic_tools relay 原样转发
+  # cmd_vel_smoothed → cmd_vel_localized，不做任何点云避障。上车清扫前必须显式
+  # 传 enable_collision_monitor:=true 重新打开，不能让这个开关被忽略带上车。
+  node_names='[controller_server, planner_server, behavior_server, bt_navigator, waypoint_follower, velocity_smoother]'
+  if [[ "${args[enable_collision_monitor]}" == true ]]; then
+    nav_nodes+=('nav2_collision_monitor collision_monitor')
+    node_names='[controller_server, planner_server, behavior_server, bt_navigator, waypoint_follower, velocity_smoother, collision_monitor]'
+  fi
   for entry in "${nav_nodes[@]}"; do
     read -r package executable remapping <<< "$entry"
     node_args=("${nav_params[@]}" -p "use_sim_time:=$use_sim_time" \
@@ -304,10 +315,16 @@ if [[ "${args[start_nav2]}" == true ]]; then
     [[ -z "${remapping:-}" ]] || node_args+=(-r "$remapping")
     start_node "$package" "$executable" "$executable" "${node_args[@]}"
   done
+  if [[ "${args[enable_collision_monitor]}" != true ]]; then
+    # 自带转发节点，不依赖 ros-humble-topic-tools（2026-11-28 实测该包未安装会导致
+    # launch/脚本整体失败，详见 nav2.launch.py 同一处的注释）
+    start_node rs_navigation twist_relay collision_monitor_bypass \
+      --ros-args -p "use_sim_time:=$use_sim_time" -p in_topic:=cmd_vel_smoothed -p out_topic:=cmd_vel_localized
+  fi
   start_node nav2_lifecycle_manager lifecycle_manager lifecycle_manager_navigation \
     --ros-args -r __node:=lifecycle_manager_navigation \
     -p "use_sim_time:=$use_sim_time" -p autostart:=true -p bond_timeout:=4.0 \
-    -p 'node_names:=[controller_server, planner_server, behavior_server, bt_navigator, waypoint_follower, velocity_smoother, collision_monitor]'
+    -p "node_names:=$node_names"
 fi
 
 echo 'All configured processes are running. Press Ctrl-C to stop them.'

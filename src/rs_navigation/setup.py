@@ -16,4 +16,5 @@ setup(
     entry_points={'console_scripts': [
         'coverage_node = rs_navigation.ros.coverage_node:main',
         'plan_preview = rs_navigation.coverage.preview:main',
+        'twist_relay = rs_navigation.ros.twist_relay:main',
     ]})

@@ -4,4 +4,3 @@ log/
 __pycache__/
 *.pyc
 maps/map_*/
-.vscode/sftp.json

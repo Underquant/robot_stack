@@ -12,7 +12,7 @@ controller_server:
       vx_max: 0.5
       vx_min: -0.15
       vy_max: 0.0
-      wz_max: 1.0
+      wz_max: 0.3
       ax_max: 1.0
       ax_min: -1.0
       az_max: 2.0

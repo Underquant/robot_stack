@@ -37,25 +37,25 @@ coverage:
     motion:
       # ---- 上层：轨迹（S 型；j_max<=0 → 梯形）----
       v_max: 0.35                  # 被 /speed/current（调速模块）覆盖
-      w_max: 0.6
+      w_max: 0.3                   # 被 /speed/current 覆盖（= v / turn_radius）
       a_max: 0.5                   # m/s²
       j_max: 1.5                   # m/s³
-      alpha_max: 1.2               # rad/s²
-      jerk_ang: 4.0                # rad/s³
+      alpha_max: 0.6               # rad/s²（≈ a_max / turn_radius，与直行加速体感一致）
+      jerk_ang: 2.0                # rad/s³（≈ j_max / turn_radius）
       # ---- 下层：位置环 ----
       kp_s: 1.2                    # 纵向位置 P（1/s）
       v_corr_max: 0.15             # 位置环最大速度修正 m/s
-      k_heading: 2.0               # 横向：航向误差增益 k1
+      k_heading: 1.0               # 横向：航向误差增益 k1（实车：位姿 6 Hz + 底盘滞后，2.0 会蛇形）
       zeta: 1.3                    # 横向：阻尼比（>1 过阻尼，不摆）
       v_sched_min: 0.12
       kp_yaw: 2.5                  # 旋转角度 P（1/s）
-      w_corr_max: 0.6
+      w_corr_max: 0.2
       reverse_max: 0.05            # 越过终点时允许回拉的倒车速度
       # ---- 下层：速度环 PI（积分限幅 + 条件积分防饱和）----
       kp_v: 0.3
       ki_v: 0.8
       i_v: 0.08                    # 线速度积分限幅 m/s
-      kp_w: 0.3
+      kp_w: 0.15                   # 角速度环（IMU 噪声 + 5~10 Hz 反馈，增益过大会抖）
       ki_w: 0.8
       i_w: 0.15                    # 角速度积分限幅 rad/s
       # ---- 摩擦前馈（库仑·tanh + 粘滞）；仿真 0，实车按起步死区标定 ----
@@ -64,8 +64,8 @@ coverage:
       fc_w: 0.0
       fv_w: 0.0
       # ---- 时延 / 执行器补偿 ----
-      pose_latency: 0.10           # 位姿延迟 s：按实测速度外推
-      actuator_tau: 0.12           # 底盘速度响应时间常数 s：加速度前馈
+      pose_latency: 0.20           # 位姿延迟 s：按实测速度外推（实车 RK3588 配准+传输）
+      actuator_tau: 0.25           # 底盘速度响应时间常数 s（实车 Modbus 20 Hz + 驱动器滞后）
       # ---- 完成 / 堵转 ----
       goal_tol: 0.03
       yaw_tol: 0.02

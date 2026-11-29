@@ -31,6 +31,7 @@ def navigation_nodes(context):
             'use_sim_time': use_sim_time,
             'params_file': LaunchConfiguration('nav2_config'),
             'controller': LaunchConfiguration('controller'),
+            'enable_collision_monitor': LaunchConfiguration('enable_collision_monitor'),
         }.items())
     # 用 python3 直接执行（不依赖文件可执行权限 / symlink-install）
     wait = ExecuteProcess(
@@ -99,6 +100,9 @@ def generate_launch_description():
         DeclareLaunchArgument('nav2_config', default_value=str(
             Path(get_package_share_directory('rs_navigation')) / 'config' / 'nav2_lowspeed.yaml')),
         DeclareLaunchArgument('controller', default_value='rpp', choices=['rpp', 'mppi']),
+        DeclareLaunchArgument('enable_collision_monitor', default_value='false', choices=['true', 'false'],
+                              description='2026-11-28 临时默认关闭：collision_monitor 报的点云延迟(1~2s)尚未查清，'
+                                          '上车清扫前必须显式设 true 重新打开。'),
         DeclareLaunchArgument('localization_config', default_value=str(config / 'localization.yaml')),
         OpaqueFunction(function=navigation_nodes),
         *lio_nodes(mapping=False),

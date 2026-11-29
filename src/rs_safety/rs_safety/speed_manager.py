@@ -23,11 +23,13 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Float32, String
 
-LEVELS = {                     # 线速度 m/s, 角速度 rad/s
-    'slow': (0.1, 0.40),
-    'normal': (0.15, 0.60),
-    'fast': (0.20, 0.80),
+LEVELS = {                     # 线速度 m/s（角速度由 turn_radius 统一换算）
+    'slow': 0.10,
+    'normal': 0.15,
+    'fast': 0.20,
 }
+# 旋转"体感"与直行一致：原地旋转时距轴心 turn_radius 处的线速度 = 直行线速度
+#   w = v / turn_radius；角加速度同理 alpha = a / turn_radius
 
 
 def dparam(name, value):
@@ -44,9 +46,10 @@ class SpeedManager(Node):
         super().__init__('speed_manager')
         self.declare_parameter('level', 'normal')
         self.declare_parameter('max_linear', -1.0)        # >0 时覆盖档位
-        self.declare_parameter('max_angular', -1.0)
+        self.declare_parameter('max_angular', -1.0)       # >0 时覆盖换算值
+        self.declare_parameter('turn_radius', 0.5)        # m，约为车体外沿到驱动轴心的距离
         self.declare_parameter('hard_limit_linear', 0.6)  # 允许设置的上限
-        self.declare_parameter('hard_limit_angular', 1.0)
+        self.declare_parameter('hard_limit_angular', 0.6)
         self.declare_parameter('safety_margin', 1.2)      # safety_guard 硬限速 = 目标 × 此系数（留给平滑超调）
         self.declare_parameter('reverse_ratio', 0.3)      # 倒车速度 = 线速度 × 比例
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -83,13 +86,23 @@ class SpeedManager(Node):
     # ---------------------------------------------------------------- apply
     def target(self):
         g = lambda k: self.get_parameter(k).value  # noqa: E731
-        v, w = LEVELS.get(g('level'), LEVELS['normal'])
+        v = LEVELS.get(g('level'), LEVELS['normal'])
         if g('max_linear') > 0:
             v = g('max_linear')
-            w = max(0.3, min(g('hard_limit_angular'), v * 1.6))
+        w = v / max(0.1, g('turn_radius'))
         if g('max_angular') > 0:
             w = g('max_angular')
         return min(v, g('hard_limit_linear')), min(w, g('hard_limit_angular'))
+
+    def _on_set_result(self, node, fut):
+        # Nav2 节点在 configure 之前参数还没声明（会返回失败）→ 1 s 后重试
+        try:
+            res = fut.result()
+        except Exception:
+            self.pending = True
+            return
+        if any(not r.successful for r in res.results):
+            self.pending = True
 
     def retry(self):
         if self.pending:
@@ -100,12 +113,13 @@ class SpeedManager(Node):
         k, rr = self.get_parameter('safety_margin').value, self.get_parameter('reverse_ratio').value
         plans = {
             'controller_server': [dparam('FollowPath.desired_linear_vel', v),
-                                  dparam('FollowPath.rotate_to_heading_angular_vel', min(w, 0.8)),
+                                  dparam('FollowPath.rotate_to_heading_angular_vel', w),
                                   dparam('FollowPath.regulated_linear_scaling_min_speed', min(0.15, v * 0.5))],
             'velocity_smoother': [dparam('max_velocity', [v, 0.0, w]), dparam('min_velocity', [-v * rr, 0.0, -w]),
-                                  dparam('max_accel', [max(0.5, v), 0.0, max(1.5, 2 * w)]),
+                                  dparam('max_accel', [max(0.3, 2 * v), 0.0, max(0.3, 2 * w)]),
                                   dparam('max_decel', [-2.0, 0.0, -4.0])],
-            'behavior_server': [dparam('max_rotational_vel', w), dparam('min_rotational_vel', min(0.25, w * 0.5))],
+            'behavior_server': [dparam('max_rotational_vel', w), dparam('min_rotational_vel', w * 0.5),
+                                dparam('rotational_acc_lim', max(0.3, 2 * w))],
             'safety_guard': [dparam('max_v', v * k), dparam('max_w', w * k)],
         }
         ok_all = True
@@ -114,7 +128,8 @@ class SpeedManager(Node):
             if not cli.service_is_ready():
                 ok_all = False
                 continue
-            cli.call_async(SetParameters.Request(parameters=params))
+            fut = cli.call_async(SetParameters.Request(parameters=params))
+            fut.add_done_callback(lambda f, n=node: self._on_set_result(n, f))
         lim = SpeedLimit(percentage=False, speed_limit=float(v))
         self.limit_pub.publish(lim)
         self.cur_pub.publish(String(data=json.dumps({'level': self.get_parameter('level').value,
@@ -122,6 +137,10 @@ class SpeedManager(Node):
         if ok_all:
             self.get_logger().info(f'speed set: linear {v:.2f} m/s, angular {w:.2f} rad/s')
         self.pending = not ok_all
+
+
+def _noop():
+    pass
 
 
 def main():

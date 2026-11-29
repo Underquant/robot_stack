@@ -68,9 +68,9 @@ controller_server:
       cost_scaling_gain: 1.0
       inflation_cost_scaling_factor: 3.0
       use_rotate_to_heading: true          # 起步/终点原地转向（差速底盘）
-      rotate_to_heading_angular_vel: 0.5
+      rotate_to_heading_angular_vel: 0.3
       rotate_to_heading_min_angle: 0.785
-      max_angular_accel: 1.5
+      max_angular_accel: 0.6
       allow_reversing: false
       max_robot_pose_search_dist: 10.0
       use_interpolation: true
@@ -113,9 +113,9 @@ behavior_server:
     robot_base_frame: base_footprint
     transform_tolerance: 0.3
     simulate_ahead_time: 2.0
-    max_rotational_vel: 0.6
+    max_rotational_vel: 0.3
     min_rotational_vel: 0.3
-    rotational_acc_lim: 2.0
+    rotational_acc_lim: 0.6
 
 waypoint_follower:
   ros__parameters:
@@ -134,9 +134,9 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: true
     feedback: OPEN_LOOP
-    max_velocity: [0.35, 0.0, 0.6]
-    min_velocity: [-0.1, 0.0, -0.6]
-    max_accel: [0.5, 0.0, 1.5]
+    max_velocity: [0.35, 0.0, 0.3]
+    min_velocity: [-0.1, 0.0, -0.3]
+    max_accel: [0.5, 0.0, 0.6]
     max_decel: [-2.0, 0.0, -4.0]           # 刹车不被平滑器拖慢（减速由上游控制器规划）
     odom_topic: /odom
     odom_duration: 0.1

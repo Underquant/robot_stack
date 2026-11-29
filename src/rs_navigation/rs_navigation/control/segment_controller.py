@@ -35,10 +35,10 @@ def wrap(a):
 class MotionParams:
     # ---- 轨迹（上层）----
     v_max: float = 0.35
-    w_max: float = 0.6
+    w_max: float = 0.3
     a_max: float = 0.5          # 线加速度 m/s²
     j_max: float = 1.5          # 线加加速度 m/s³；<= 0 → 梯形
-    alpha_max: float = 1.2      # 角加速度 rad/s²
+    alpha_max: float = 0.6      # 角加速度 rad/s²
     jerk_ang: float = 4.0       # 角加加速度 rad/s³；<= 0 → 梯形
     # ---- 位置环 ----
     kp_s: float = 1.2           # 纵向位置 P（1/s）

@@ -23,7 +23,7 @@ def speed_params(speed, sim):
     # auto：仿真 0.8 m/s 快速验证，实车 normal(0.35 m/s)
     if speed == 'auto':
         speed = '0.2' if sim else 'normal'
-    p = {'hard_limit_linear': 0.5 if sim else 0.6, 'hard_limit_angular': 1 if sim else 1.0}
+    p = {'hard_limit_linear': 0.5 if sim else 0.6, 'hard_limit_angular': 1.0 if sim else 0.6}
     if speed in ('slow', 'normal', 'fast'):
         p['level'] = speed
     else:
@@ -49,7 +49,8 @@ def setup(context):
     elif get('chassis_backend') == 'grinder_remote':
         actions.append(Node(
             package='grinder_remote', executable='grinder_remote', name='grinder_remote', output='screen',
-            parameters=[{'port': get('grinder_port'),
+            parameters=[str(share('grinder_remote') / 'config' / 'grinder_remote.yaml'),
+                        {'port': get('grinder_port'),
                          'baud': int(get('grinder_baud')),
                          'slave_id': int(get('grinder_slave_id'))}]))
     elif get('chassis_backend') != 'none':
@@ -60,6 +61,7 @@ def setup(context):
     nav_args = {
         'pcd_path': get('pcd_path'), 'map_yaml': get('map_yaml'), 'use_sim_time': sim_time,
         'start_nav2': get('start_nav2'), 'rviz': get('rviz'), 'controller': get('controller'), 'gated_cmd_topic': 'cmd_vel_gated',
+        'enable_collision_monitor': get('enable_collision_monitor'),
         'fastlio_config': str(share('fast_lio') / 'config' /
                               ('mid360_sim.yaml' if sim else ('mid360_rk3588.yaml' if get('platform') == 'rk3588'
                                                              else 'mid360_real.yaml'))),
@@ -110,7 +112,10 @@ def generate_launch_description():
         DeclareLaunchArgument('map_yaml', default_value=''),
         DeclareLaunchArgument('start_nav2', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('controller', default_value='rpp', choices=['rpp', 'mppi']),
-        DeclareLaunchArgument('chassis_backend', default_value='serial_v1',
+        DeclareLaunchArgument('enable_collision_monitor', default_value='false', choices=['true', 'false'],
+                              description='2026-11-28 临时默认关闭：collision_monitor 报的点云延迟(1~2s)尚未查清，'
+                                          '只看 Nav2/控制效果时关闭；上车清扫前必须显式设 true 重新打开。'),
+        DeclareLaunchArgument('chassis_backend', default_value='grinder_remote',
                               description='grinder_remote（Modbus）| serial_v1 | mock | none'),
         DeclareLaunchArgument('grinder_port', default_value='/dev/ttyS3'),
         DeclareLaunchArgument('grinder_baud', default_value='19200'),

@@ -33,7 +33,12 @@ class SafetyGuard(Node):
         self.create_subscription(String, 'twist_mux/active', self.on_active, latched)
         self.create_subscription(Bool, 'localization/ready', self.on_loc, latched)
         self.create_subscription(ChassisState, 'chassis/state', self.on_chassis, 10)
-        self.create_subscription(PointCloud2, 'registered_scan', self.on_lidar, qos_profile_sensor_data)
+        # depth 加大到 20：10Hz 点云在负载抖动时若连续晚到几帧，默认 depth=5 的
+        # sensor_data QoS 会让"收到帧"和"没收到帧"的判断在抖动边界来回翻转。
+        lidar_qos = QoSProfile(depth=20, reliability=qos_profile_sensor_data.reliability,
+                               durability=qos_profile_sensor_data.durability,
+                               history=qos_profile_sensor_data.history)
+        self.create_subscription(PointCloud2, 'registered_scan', self.on_lidar, lidar_qos)
         self.create_subscription(Bool, 'safety/soft_estop', lambda m: setattr(self, 'soft_estop', m.data), latched)
         self.pub = self.create_publisher(Twist, 'cmd_vel_out', 10)
         self.state_pub = self.create_publisher(String, 'safety/state', latched)

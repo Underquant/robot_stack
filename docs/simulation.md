@@ -43,7 +43,7 @@ colcon build --packages-select rs_simulation
 ## 运行
 ```bash
 # 1) 直接用真值地图跑整机（FAST-LIO + 重定位 + 导航 + 安全 + 任务）
-src/rs_bringup/scripts/system.sh mode:=sim pcd_path:=$PWD/maps/factory/factory.pcd x:=-2 y:=-7 yaw:=1.57 rviz:=true
+ros2 launch rs_bringup system.launch.py mode:=sim pcd_path:=$PWD/maps/factory/factory.pcd x:=-2 y:=-7 yaw:=1.57 rviz:=true
 
 # 2) 或者自己建图
 ros2 launch rs_bringup sim_mapping.launch.py

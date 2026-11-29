@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# robot_stack 分模块启动脚本：每个模块独立进程组、独立日志，可单独启停 / 重启 / 看日志。
+#
+#   scripts/robot.sh start [模块...]     不带模块 = 导航全栈（顺序启动，带就绪等待）
+#   scripts/robot.sh stop  [模块...]     不带模块 = 全部（逆序）
+#   scripts/robot.sh restart 模块...
+#   scripts/robot.sh status
+#   scripts/robot.sh log 模块            tail -f 该模块日志
+#   scripts/robot.sh net                 检查雷达网络（IP / 端口 / 连通性 / 残留进程）
+#   scripts/robot.sh mapping             建图（tf + lidar + lio_map）
+#
+# 模块：tf chassis lidar lio lio_map loc nav safety app rviz
+# 配置：scripts/robot.env（可用环境变量覆盖，例如 PCD=... scripts/robot.sh start）
+set -u
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ -f "$HERE/robot.env" ] && source "$HERE/robot.env"
+WS="${WS:-$(dirname "$HERE")}"
+: "${PLATFORM:=rk3588}" "${CHASSIS:=serial_v1}" "${SPEED:=normal}" "${CONTROLLER:=rpp}" "${PCD:=}" "${MAP_YAML:=}"
+: "${LOG_ROOT:=$HOME/robot_logs}" "${LIDAR_IFACE:=eth0}"
+
+set +u
+source /opt/ros/humble/setup.bash
+[ -f "$HERE/dds_env.sh" ] && source "$HERE/dds_env.sh" "${DDS_ROLE:-robot}"
+source "$WS/install/setup.bash"
+set -u
+
+share() { ros2 pkg prefix "$1" 2>/dev/null | sed "s|\$|/share/$1|"; }
+S_BRINGUP=$(share rs_bringup); S_NAV=$(share rs_navigation); S_SAFETY=$(share rs_safety)
+S_DRIVERS=$(share rs_drivers); S_FASTLIO=$(share fast_lio)
+: "${LIVOX_CFG:=$S_BRINGUP/config/mid360s_config.json}"
+if [ "$PLATFORM" = "rk3588" ]; then FASTLIO_CFG="$S_FASTLIO/config/mid360_rk3588.yaml"
+else FASTLIO_CFG="$S_FASTLIO/config/mid360_real.yaml"; fi
+[ -z "$MAP_YAML" ] && [ -n "$PCD" ] && MAP_YAML="${PCD%.*}.yaml"
+
+RUN_DIR="$LOG_ROOT/current"            # pid 与日志（每次 start 全栈时轮换）
+mkdir -p "$RUN_DIR"
+
+c_ok()   { printf '\033[32m%s\033[0m\n' "$*"; }
+c_warn() { printf '\033[33m%s\033[0m\n' "$*"; }
+c_err()  { printf '\033[31m%s\033[0m\n' "$*"; }
+
+# ------------------------------------------------------------------ 模块定义
+# 每个模块 = 一个或多个命令；同一模块的命令放在同一进程组里
+mod_cmds() {
+  case "$1" in
+    tf) cat <<EOF
+ros2 launch rs_description description.launch.py sim:=false
+ros2 launch rs_bringup mid360_mount.launch.py fastlio_config:=$FASTLIO_CFG
+EOF
+;;
+    chassis) [ "$CHASSIS" = "none" ] && return 0
+      if [ "$CHASSIS" = "grinder_remote" ]; then cat <<EOF
+ros2 run grinder_remote grinder_remote --ros-args --params-file $(share grinder_remote)/config/grinder_remote.yaml -p port:=${GRINDER_PORT:-/dev/ttyS3}
+EOF
+        return 0; fi
+      cat <<EOF
+ros2 run rs_drivers chassis_node --ros-args -r __node:=chassis --params-file $S_DRIVERS/config/chassis.yaml -p backend:=$CHASSIS
+EOF
+;;
+    lidar) cat <<EOF
+ros2 run livox_ros_driver2 livox_ros_driver2_node --ros-args -r __node:=livox_lidar_publisher -p xfer_format:=1 -p multi_topic:=0 -p data_src:=0 -p publish_freq:=10.0 -p output_data_type:=0 -p frame_id:=livox_frame -p user_config_path:=$LIVOX_CFG
+EOF
+;;
+    lio) cat <<EOF
+ros2 run fast_lio fastlio_mapping --ros-args -r __node:=laser_mapping --params-file $FASTLIO_CFG -p publish.tf_en:=false -p publish.scan_publish_en:=true -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
+ros2 run rs_localization lio_bridge --ros-args -p mapping:=false -p imu_frame:=imu_link -p base_frame:=base_footprint
+EOF
+;;
+    lio_map) cat <<EOF
+ros2 run fast_lio fastlio_mapping --ros-args -r __node:=laser_mapping --params-file $FASTLIO_CFG -p publish.tf_en:=false -p publish.scan_publish_en:=true -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
+ros2 run rs_localization lio_bridge --ros-args --params-file $S_BRINGUP/config/map_export.yaml -p mapping:=true -p imu_frame:=imu_link -p base_frame:=base_footprint -p pcd_path:=$WS/maps/map.pcd -p export.directory:=$WS/maps
+EOF
+;;
+    loc)
+      [ -z "$PCD" ] && { c_err "loc: 请设置 PCD（scripts/robot.env 或 PCD=... ）"; return 1; }
+      cat <<EOF
+ros2 run rs_localization relocalization --ros-args --params-file $S_BRINGUP/config/localization.yaml -p pcd_path:=$PCD -p base_frame:=base_footprint -p gate_navigation_commands:=true -r cmd_vel:=cmd_vel_gated
+ros2 run nav2_map_server map_server --ros-args -p yaml_filename:=$MAP_YAML
+ros2 run nav2_lifecycle_manager lifecycle_manager --ros-args -r __node:=lifecycle_manager_localization -p autostart:=true -p node_names:=[map_server]
+EOF
+;;
+    nav) cat <<EOF
+ros2 launch rs_navigation nav2.launch.py params_file:=$S_NAV/config/nav2_lowspeed.yaml controller:=$CONTROLLER use_sim_time:=false enable_collision_monitor:=${ENABLE_COLLISION_MONITOR:-false}
+EOF
+;;
+    safety)
+      if [[ "$SPEED" =~ ^(slow|normal|fast)$ ]]; then SP="-p level:=$SPEED"; else SP="-p max_linear:=$SPEED"; fi
+      cat <<EOF
+ros2 run twist_mux twist_mux --ros-args --params-file $S_SAFETY/config/twist_mux.yaml -r cmd_vel_out:=cmd_vel_mux
+ros2 run rs_safety goal_hold
+ros2 run rs_safety speed_manager --ros-args $SP -p hard_limit_linear:=0.6 -p hard_limit_angular:=0.6
+ros2 run rs_safety safety_guard --ros-args --params-file $S_SAFETY/config/safety.yaml
+EOF
+;;
+    app) cat <<EOF
+ros2 run rs_mission mission_manager
+ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-file $S_NAV/config/coverage.yaml
+EOF
+;;
+    rviz) cat <<EOF
+rviz2 -d $S_BRINGUP/rviz/slam.rviz
+EOF
+;;
+    *) c_err "未知模块: $1"; return 1 ;;
+  esac
+}
+
+ALL_NAV=(tf chassis lidar lio loc safety nav app)
+ALL_MAP=(tf lidar lio_map)
+KNOWN=(tf chassis lidar lio lio_map loc nav safety app rviz)
+
+pidfile() { echo "$RUN_DIR/$1.pid"; }
+logfile() { echo "$RUN_DIR/$1.log"; }
+
+is_running() {
+  local pf; pf=$(pidfile "$1")
+  [ -f "$pf" ] || return 1
+  local pg; pg=$(cat "$pf")
+  kill -0 -- "-$pg" 2>/dev/null
+}
+
+start_mod() {
+  local m=$1
+  if is_running "$m"; then c_warn "[$m] 已在运行"; return 0; fi
+  local cmds; cmds=$(mod_cmds "$m") || return 1
+  [ -z "$cmds" ] && { c_warn "[$m] 跳过（未启用）"; return 0; }
+  local log; log=$(logfile "$m")
+  echo "===== $(date '+%F %T') start $m =====" >> "$log"
+  # 新会话 = 新进程组：stop 时整组发信号，不留子进程
+  setsid bash -c '
+    trap "kill 0" TERM INT
+    while IFS= read -r c; do
+      [ -z "$c" ] && continue
+      echo "+ $c"
+      bash -c "$c" &
+    done <<< "$1"
+    wait
+  ' _ "$cmds" >> "$log" 2>&1 < /dev/null &
+  echo $! > "$(pidfile "$m")"
+  sleep 1
+  if is_running "$m"; then c_ok "[$m] 已启动  日志: $log"; else c_err "[$m] 启动失败，看日志: $log"; tail -n 20 "$log"; return 1; fi
+}
+
+stop_mod() {
+  local m=$1 pf; pf=$(pidfile "$m")
+  if ! is_running "$m"; then rm -f "$pf"; return 0; fi
+  local pg; pg=$(cat "$pf")
+  kill -INT -- "-$pg" 2>/dev/null
+  for _ in $(seq 1 30); do kill -0 -- "-$pg" 2>/dev/null || break; sleep 0.3; done
+  kill -0 -- "-$pg" 2>/dev/null && { kill -TERM -- "-$pg" 2>/dev/null; sleep 1; }
+  kill -0 -- "-$pg" 2>/dev/null && kill -KILL -- "-$pg" 2>/dev/null
+  rm -f "$pf"
+  c_ok "[$m] 已停止"
+}
+
+# ------------------------------------------------------------------ 就绪等待
+wait_topic() {   # wait_topic <topic> <超时秒> <说明>
+  local t=$1 to=$2 what=$3
+  printf '  等待 %s (%s) ...' "$what" "$t"
+  if timeout "$to" ros2 topic echo --once --qos-reliability best_effort "$t" > /dev/null 2>&1; then c_ok " OK"; return 0; fi
+  c_err " 超时 ${to}s"; return 1
+}
+
+wait_localization() {
+  # 用常驻的 Python 订阅者等待（ros2 topic echo 在 RK3588 上每次冷启动就要 2~3 s，
+  # 套在 timeout 2 里永远收不到 latched 消息 → 假卡住）
+  printf '  等待定位就绪 (/localization/ready=true) ...'
+  if timeout 180 python3 "$S_BRINGUP/scripts/wait_for_localization.py" > "$RUN_DIR/wait_loc.log" 2>&1; then
+    c_ok " OK"; return 0
+  fi
+  c_err " 超时 180s（看 loc 日志: $0 log loc）"; return 1
+}
+
+after_start() {   # 关键模块启动后的就绪检查
+  case "$1" in
+    lidar) wait_topic /livox/imu 15 "雷达 IMU" || { c_err "雷达无数据，先运行: $0 net"; return 1; } ;;
+    lio|lio_map) wait_topic /odom 30 "LIO 里程计" ;;
+    loc) wait_localization ;;
+  esac
+  return 0
+}
+
+# ------------------------------------------------------------------ 网络检查
+net_check() {
+  local host lidar
+  host=$(python3 -c "import json,sys;d=json.load(open(sys.argv[1]));k=[k for k in d if k not in('lidar_summary_info','lidar_configs')][0];print(d[k]['host_net_info'][0]['host_ip'] if isinstance(d[k]['host_net_info'],list) else d[k]['host_net_info']['cmd_data_ip'])" "$LIVOX_CFG" 2>/dev/null)
+  lidar=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['lidar_configs'][0]['ip'])" "$LIVOX_CFG" 2>/dev/null)
+  echo "配置文件 : $LIVOX_CFG"
+  echo "host_ip  : $host    lidar ip: $lidar    网口: $LIDAR_IFACE"
+  if ip -4 addr show | grep -q "inet $host/"; then c_ok "✔ 本机有 $host"
+  else c_err "✘ 本机没有 $host —— SDK 会 bind failed，且会把雷达的数据目的地址改成一个不存在的 IP"
+       ip -4 -brief addr; fi
+  if ping -c 2 -W 1 "$lidar" > /dev/null 2>&1; then c_ok "✔ 能 ping 通雷达 $lidar"; else c_err "✘ ping 不通雷达 $lidar"; fi
+  local busy; busy=$(ss -ulpn 2>/dev/null | grep -E ':(56101|56201|56301|56401|56501)\b')
+  if [ -n "$busy" ]; then c_warn "! Livox 端口已被占用（另一个驱动没退出？）"; echo "$busy"; else c_ok "✔ Livox 端口空闲"; fi
+  local procs; procs=$(pgrep -af 'livox_ros_driver2_node|fastlio_mapping|lio_bridge|relocalization' || true)
+  [ -n "$procs" ] && { c_warn "! 残留进程："; echo "$procs"; }
+  echo "DDS: RMW=${RMW_IMPLEMENTATION:-default} ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0} ROS_LOCALHOST_ONLY=${ROS_LOCALHOST_ONLY:-0}"
+}
+
+status() {
+  printf '%-9s %-8s %s\n' 模块 状态 日志
+  for m in "${KNOWN[@]}"; do
+    if is_running "$m"; then printf '%-9s \033[32m%-8s\033[0m %s\n' "$m" running "$(logfile "$m")"
+    elif [ -f "$(logfile "$m")" ]; then printf '%-9s %-8s %s\n' "$m" stopped "$(logfile "$m")"; fi
+  done
+}
+
+rotate_logs() {
+  local any=0
+  for m in "${KNOWN[@]}"; do is_running "$m" && any=1; done
+  if [ $any -eq 0 ] && [ -n "$(ls -A "$RUN_DIR" 2>/dev/null)" ]; then
+    mv "$RUN_DIR" "$LOG_ROOT/$(date +%Y%m%d_%H%M%S)"; mkdir -p "$RUN_DIR"
+  fi
+}
+
+start_seq() {
+  for m in "$@"; do
+    start_mod "$m" || { c_err "启动中止于 [$m]"; return 1; }
+    after_start "$m" || { c_err "[$m] 未就绪，后续模块未启动。排查后用 $0 start <剩余模块> 继续"; return 1; }
+  done
+}
+
+cmd=${1:-help}; shift || true
+case "$cmd" in
+  start)   if [ $# -eq 0 ]; then rotate_logs; start_seq "${ALL_NAV[@]}"; else start_seq "$@"; fi ;;
+  mapping) rotate_logs; start_seq "${ALL_MAP[@]}"
+           echo "建图中。保存: ros2 service call /save_map std_srvs/srv/Trigger   停止: $0 stop" ;;
+  stop)    if [ $# -eq 0 ]; then for ((i=${#KNOWN[@]}-1; i>=0; i--)); do stop_mod "${KNOWN[$i]}"; done
+           else for m in "$@"; do stop_mod "$m"; done; fi ;;
+  restart) for m in "$@"; do stop_mod "$m"; start_mod "$m" && after_start "$m"; done ;;
+  status)  status ;;
+  log)     tail -n 200 -f "$(logfile "${1:?用法: $0 log 模块}")" ;;
+  net)     net_check ;;
+  *)       sed -n '2,15p' "$0" ;;
+esac

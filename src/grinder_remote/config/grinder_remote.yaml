@@ -1,0 +1,25 @@
+grinder_remote:
+  ros__parameters:
+    port: /dev/ttyS3
+    baud: 19200
+    slave_id: 1
+    # 2026-11-28 实测（tools/calib/serial_timing.py + 现场日志）：
+    #   - 每帧约 20ms（驱动器处理延迟 15.7ms 为主，硬限制，读取方式改不动）
+    #   - 这台驱动器已确认【不支持】0x03 一帧读多寄存器（日志: "设备不支持一帧读取
+    #     多寄存器...回退为逐个读"），轮速反馈固定是 2 帧/次 ≈ 40ms，不要再按批量读
+    #     的预算配置 poll_rate，否则会排队、实测频率反而更低更不稳定。
+    #   - 故障码/电压/电流/转速已降频到独立 ~2Hz，不占轮速反馈预算
+    # 预算（逐个读，无批量）：write_rate*0.04 + poll_rate*0.04 < 0.8
+    #   10*0.04 + 8*0.04 = 0.72s  ✔ （与 2026-11-28 14:xx 版一致，是当前驱动器下的实际上限）
+    poll_rate: 8.0                # 反馈轮询 Hz（coverage 速度环用 /wheel/odom）
+    write_rate: 10.0              # 轮速写入频率
+    cmd_vel_topic: /cmd_vel_out   # 只接安全层输出；键盘请发 /cmd_vel_joy
+    wheel_radius: 0.153           # 标定：LIO/轮速 前进 1.041、后退 1.001 → 取 ×1.02
+    wheel_separation: 0.765       # 标定：原地正反转 ×0.957 / ×0.954（等效轮距，非打滑）
+    reduction_ratio: 125.0
+    max_rpm: 3000
+    cmd_timeout: 1.0
+    drive_reverse: false
+    use_imu_yaw: true
+    imu_yaw_invert: false         # 2026-11-28 标定：指令左转(ω>0)时 /livox/imu angular_velocity.z = +0.25，不能取反
+    fault_mask: 65535             # 0xFFFF：故障码非零即停车；残留码误报时按手册改掩码，0 = 不作为停车条件

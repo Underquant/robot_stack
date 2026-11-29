@@ -42,7 +42,7 @@ FAST-LIO：`ground.enable / height_sigma / tilt_sigma / init_delay`，`buffer.ma
 
 ## RK3588 启动
 ```zsh
-src/rs_bringup/scripts/system.sh platform:=rk3588 pcd_path:=...
+ros2 launch rs_bringup system.launch.py platform:=rk3588 pcd_path:=...
 ```
 `platform:=rk3588` → FAST-LIO 用 `mid360_rk3588.yaml`（体素 0.4、局部立方体 200 m、探测 40 m、平地先验开）。
 

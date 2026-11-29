@@ -36,13 +36,26 @@ class KeyboardTeleop(Node):
 
     def __init__(self):
         super().__init__('grinder_keyboard_teleop')
-        self.declare_parameter('cmd_topic', '/cmd_vel_out')
+        # 发到 twist_mux 遥控通道（优先级 100）：经过 safety_guard 急停/限速，不与自动控制抢写底盘。
+        # 只测底盘协议（不启动安全层）时：-p cmd_topic:=/cmd_vel_out
+        self.declare_parameter('cmd_topic', '/cmd_vel_joy')
         self.declare_parameter('linear_speed', 0.08)
-        self.declare_parameter('angular_speed', 0.20)
+        self.declare_parameter('angular_speed', 0.16)   # = linear_speed / 0.5 m，与直行体感一致
         self.declare_parameter('publish_rate', 20.0)
         self.declare_parameter('key_timeout', 0.55)
 
         cmd_topic = self.get_parameter('cmd_topic').value
+        # 自动选择：/cmd_vel_joy 没有订阅者（twist_mux 没启动，只跑了 grinder_remote）
+        # → 直接发 /cmd_vel_out。安全层在运行时绝不直连底盘，避免与 safety_guard 抢写。
+        if cmd_topic == '/cmd_vel_joy':
+            probe = self.create_publisher(Twist, '/cmd_vel_joy', 1)
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline and probe.get_subscription_count() == 0:
+                rclpy.spin_once(self, timeout_sec=0.1)
+            if probe.get_subscription_count() == 0:
+                self.get_logger().warn('未检测到 twist_mux（安全层未启动）→ 直接发布到 /cmd_vel_out，无急停/限速保护')
+                cmd_topic = '/cmd_vel_out'
+            self.destroy_publisher(probe)
         self._linear_speed = self.get_parameter('linear_speed').value
         self._angular_speed = self.get_parameter('angular_speed').value
         self._key_timeout = max(0.05, self.get_parameter('key_timeout').value)

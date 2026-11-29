@@ -49,6 +49,7 @@
 import struct
 import time
 import threading
+from collections import deque
 import math
 
 import rclpy
@@ -115,7 +116,9 @@ REG_DISC_RPM  = 0x4023  # 研磨电机转速 (只读)
 # 这两个量只描述当前底盘协议。若以后更换驱动器，先实测再调整，不能把
 # `/wheel/vel` 和 `/wheel/odom` 的尺度、方向同时改错。
 FEEDBACK_MOTOR_RPM_SCALE = 1.0
-FEEDBACK_MOTOR_RPM_SIGN = -1.0
+# 2026-11-28 标定：指令前进（LIO 确认车在前进）时 /grinder/*_speed 为 -0.0975 m/s，
+# 反馈符号仍然是反的 → 改为 +1。判据：前进时 /wheel/vel.linear.x 必须为正。
+FEEDBACK_MOTOR_RPM_SIGN = 1.0
 
 
 class GrinderRemote(Node):
@@ -127,14 +130,14 @@ class GrinderRemote(Node):
         self.declare_parameter('baud', 19200)
         self.declare_parameter('slave_id', 1)
         self.declare_parameter('timeout', 0.015)
-        self.declare_parameter('poll_rate', 5.0)          # 反馈轮询 Hz
+        self.declare_parameter('poll_rate', 10.0)         # 反馈轮询 Hz（coverage 速度环反馈）
         # 底盘统一速度接口。上游 safety_guard 将手动和自动速度汇合到这里。
         self.declare_parameter('cmd_vel_topic', '/cmd_vel_out')
         self.declare_parameter('wheel_vel_topic', '/wheel/vel')
         self.declare_parameter('wheel_odom_topic', '/wheel/odom')
         self.declare_parameter('chassis_state_topic', '/chassis/state')
-        self.declare_parameter('wheel_radius', 0.15)      # 轮半径 m
-        self.declare_parameter('wheel_separation', 0.80)  # 轮距 m
+        self.declare_parameter('wheel_radius', 0.153)      # 轮半径 m
+        self.declare_parameter('wheel_separation', 0.765)  # 轮距 m
         self.declare_parameter('reduction_ratio', 125.0)  # 减速比 (与 servo_node 一致)
         # 反馈寄存器换算系数(参数页「底盘运动参数」下发, 见 robot_param_apply.GROUP_FIELDS):
         # 0x401D/0x401E 电压原始值是 0.1V 单位(2400 => 240.0V), 故默认 /10;
@@ -151,15 +154,19 @@ class GrinderRemote(Node):
         #   "原地转向反向"这个**独立**故障掩盖成"前进反了"，现场就再也看不出真正的病因。
         #   转向也反了要单独加开关，别在这里一起反。
         self.declare_parameter('drive_reverse', False)
+        # 故障码中哪些位算"真故障"（会让 safety_guard 停车）。0xFFFF=任意非零都算；
+        # 0 = 不把故障码作为停车条件（只发布话题供查看）。按驱动器手册设置。
+        self.declare_parameter('fault_mask', 0xFFFF)
         self.declare_parameter('max_rpm', 3000)           # 轮速上限 RPM
         self.declare_parameter('cmd_timeout', 1.0)        # 超时停车 s
+        self.declare_parameter('write_rate', 20.0)        # 轮速写串口频率 Hz（每次写左右轮约 30 ms）
         # ---- 轮式里程计 (2026-10-24: 供定位退化时做 DR 兜底) ----
         self.declare_parameter('odom_frame', 'odom')      # 轮式里程计父坐标系
         self.declare_parameter('base_frame', 'base_footprint') # 轮式里程计子坐标系
         # 角速度来源: 可选陀螺仪替代轮速差算 ω
         self.declare_parameter('use_imu_yaw', True)        # True=ω 用 IMU 角速度
         self.declare_parameter('imu_topic', '/livox/imu')  # 陀螺仪话题 (Livox 内置 IMU)
-        self.declare_parameter('imu_yaw_invert', True)     # livox_frame 竖装: 左转时 angular_velocity.z 为负, 里程计左转为正, 需取反
+        self.declare_parameter('imu_yaw_invert', False)  # 2026-11-28 标定：左转 z 为正（旧注释"左转为负"已不成立）     # livox_frame 竖装: 左转时 angular_velocity.z 为负, 里程计左转为正, 需取反
         self.declare_parameter('imu_stale_timeout', 0.2)   # IMU 超时(秒)无新数据则回退轮速差
 
         # /wheel/odom 零速死区。停车时反馈仍可能有 ±0.02 rad/s 角速度噪声，
@@ -182,6 +189,7 @@ class GrinderRemote(Node):
         self._volt_scale = float(self.get_parameter('volt_scale').value)
         self._current_scale = float(self.get_parameter('current_scale').value)
         self._drive_reverse = bool(self.get_parameter('drive_reverse').value)
+        self._fault_mask = int(self.get_parameter('fault_mask').value) & 0xFFFF
         self._max_rpm = self.get_parameter('max_rpm').value
         self._cmd_timeout = self.get_parameter('cmd_timeout').value
         self._odom_frame = self.get_parameter('odom_frame').value
@@ -209,6 +217,7 @@ class GrinderRemote(Node):
         # 同一把锁；写命令等这约 20ms 的读窗口结束后再发，避免 30Hz 写把读永久饿死。
         self._lock = threading.RLock()
         self.get_logger().info(f"遥控器串口: {self._port} {self._baud}bps ID={self._slave}")
+        self._batch_read_ok = True  # 先假设设备支持一帧多寄存器读，读失败一次后自动回退
 
         # ---- 订阅 ----
         # 速度指令只订阅安全层的统一输出。depth=1 只保留最新一条，避免串口
@@ -269,12 +278,20 @@ class GrinderRemote(Node):
         self._imu_omega = None  # IMU 绕 z 角速度 (rad/s)
         self._imu_t = None      # IMU 最近一次数据时刻 (monotonic 秒)
 
+        # ---- 固定频率写轮速（与 ROS 指令频率解耦）----
+        self._pending_cmd = None
+        self._last_written = None
+        self.create_timer(1.0 / max(1.0, float(self.get_parameter('write_rate').value)), self._write_tick)
         # ---- 看门狗 ----
         self.create_timer(0.2, self._watchdog)
 
         # ---- 反馈轮询: 独立线程, 可被写命令打断 ----
         self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True)
         self._poll_thread.start()
+        # ---- 轮速写入: 独立线程，避免阻塞 ROS 单线程执行器（见 _write_tick 注释）----
+        self._write_queue = deque(maxlen=1)
+        self._write_thread = threading.Thread(target=self._write_loop, daemon=True)
+        self._write_thread.start()
 
     # ------------------------------------------------------------
     #  底层收发 (与 zhongchen 变频器同款, 滑动 CRC 校验)
@@ -346,6 +363,29 @@ class GrinderRemote(Node):
                 return resp[p:p + count * 2]
         return None
 
+    def _read_regs_block(self, reg: int, count: int, timeout: float = 0.02):
+        """一帧读多个连续寄存器(0x03, count>1)。设备若不支持会返回 None，调用方应回退逐个读。
+        0x4017/0x4018(左/右轮速反馈)相邻，一帧读 2 个寄存器可以把轮速反馈从 2 帧/40ms
+        压到 1 帧/20ms——这是频率上不去时唯一能再压缩的地方(单帧耗时是设备响应延迟，
+        改不动)。
+        """
+        req = pack_frame(self._slave, 0x03, reg, count=count)
+        expected = 5 + count * 2
+        resp = self._transaction(req, expected, timeout=timeout, interruptible=False)
+        if len(resp) < expected:
+            return None
+        if resp[0:3] != bytes((self._slave, 0x03, count * 2)):
+            return None
+        data = resp[0:expected - 2]
+        if crc16(data) != struct.unpack('<H', resp[expected - 2:expected])[0]:
+            return None
+        raw = resp[3:3 + count * 2]
+        out = []
+        for i in range(count):
+            v = struct.unpack('>H', raw[i * 2:i * 2 + 2])[0]
+            out.append(v - 0x10000 if v >= 0x8000 else v)
+        return out
+
     def _write_reg(self, reg: int, val: int) -> bool:
         req = pack_frame(self._slave, 0x06, reg, val & 0xFFFF)
         self._write_requested.set()  # 请求写优先, 让轮询读让路
@@ -387,17 +427,14 @@ class GrinderRemote(Node):
         """
         return time.monotonic()
 
-    def _set_wheels(self, rpmL: float, rpmR: float) -> bool:
-        # NaN/Inf 必须先挡掉, 不能直接丢给 min/max: Python 的 min(3000, nan) 因为
-        # `nan < 3000` 为 False 会**返回 3000**, 于是 max(-3000, 3000) = 3000 ——
-        # 一条 NaN 速度指令(路径解算退化/上游 bug)会变成满速前进, 而不是停车。
-        # inf 同理被夹到 3000。上游任何一处发出非有限值, 这里就是最后一道闸。
+    def _set_wheels(self, rpmL, rpmR) -> bool:
+        # 最后一道闸：无论上游是否已夹过，这里再保证一次有限整数再落到串口。
         if not (math.isfinite(rpmL) and math.isfinite(rpmR)):
             self.get_logger().error(
                 f"轮速指令非有限值(rpmL={rpmL} rpmR={rpmR}), 按停车处理")
-            rpmL = rpmR = 0.0
-        rpmL = int(max(-self._max_rpm, min(self._max_rpm, rpmL)))
-        rpmR = int(max(-self._max_rpm, min(self._max_rpm, rpmR)))
+            rpmL = rpmR = 0
+        rpmL = self._clamp_rpm(rpmL)
+        rpmR = self._clamp_rpm(rpmR)
         ok1 = self._write_reg(REG_LWHEEL, rpmL)
         ok2 = self._write_reg(REG_RWHEEL, rpmR)
         if ok1 and ok2:
@@ -416,16 +453,65 @@ class GrinderRemote(Node):
         return ok1 and ok2
 
     def _on_cmd_vel(self, msg: Twist):
-        """接收安全层输出的统一底盘速度命令。"""
+        """只缓存最新指令；串口由 _write_tick 以固定频率写出。
+        safety_guard 以 50 Hz 发布，而 19200bps 下写左右两轮约 30 ms，
+        在回调里直接写会排队/阻塞执行器，导致指令滞后、左右轮更新错开（走蛇形）。"""
         self._last_cmd_time = self._now()
-        self._apply_twist(msg)
+        self._pending_cmd = msg
 
-    def _apply_twist(self, msg: Twist):
-        # 差速逆解, 与 servo_node 完全一致 (含减速比和取反)
+    def _write_tick(self):
+        """只把最新指令放进队列，由独立的写线程执行真正的串口 I/O。
+
+        2026-11-28 现场复现：此前 _write_tick 由 ROS 定时器直接调用 _write_rpm，
+        而 rclpy.spin(node) 是单线程执行器——定时器、订阅回调、参数服务全部排在
+        同一个队列里串行执行。_write_rpm→_set_wheels 一旦遇到写失败重试（额外
+        0.004s 帧间隔 + 等满 timeout，两帧失败最多可堆到约 80ms，连续多次失败
+        会累积得更久），就会整段阻塞执行器：期间 _on_cmd_vel 完全不会被调用，
+        _last_cmd_time 不再刷新，看门狗真的等不到新指令，与现场"cmd_vel 超时
+        20s、车在转向阶段卡死"的现象一致——且因为执行器queue 迟早会清空，
+        ros2 param get 这类独立服务调用恰好在阻塞解除后才被处理，看起来"节点仍
+        在响应"，更容易误判为别的原因。
+        去重逻辑不变：命令没有实质变化（按整数 RPM 判断）时不排队，减少写线程
+        的串口占用，给反馈轮询让路。
+        """
+        msg = self._pending_cmd
+        if msg is None:
+            return
+        self._pending_cmd = None
+        rpmL, rpmR = self._twist_to_rpm(msg)
+        key = (rpmL, rpmR)
+        if key == self._last_written:
+            return
+        self._last_written = key
+        self._write_queue.append((rpmL, rpmR))
+
+    def _write_loop(self):
+        """独立线程：真正执行串口写入，任何阻塞/重试都不会卡住 ROS 执行器。"""
+        backoff = 0.5
+        while not self._stop_event.is_set():
+            try:
+                if self._write_queue:
+                    rpmL, rpmR = self._write_queue.popleft()
+                    # 队列里只保留最新一条：转向/刹车这类连续变化的指令，执行器
+                    # 排队期间若已有更新的值到达，旧值直接丢弃，不会越写越滞后。
+                    self._write_queue.clear()
+                    self._write_rpm(rpmL, rpmR)
+                self._stop_event.wait(0.01)
+            except self._serial_exc as e:
+                self.get_logger().error(f"轮速写入线程串口异常: {e!r}",
+                                        throttle_duration_sec=10.0)
+                self._stop_event.wait(backoff)
+            except Exception:
+                import traceback as _tb
+                self.get_logger().error(
+                    "轮速写入线程异常(非串口):\n" + _tb.format_exc(),
+                    throttle_duration_sec=10.0)
+                self._stop_event.wait(backoff)
+
+    def _twist_to_rpm(self, msg: Twist):
+        """Twist → (左轮, 右轮) 目标 RPM（未限幅的浮点值，供 _write_tick 做整数去抖）。"""
         v = msg.linear.x
         omega = msg.angular.z
-        # 前进方向反转(见 declare 处的边界说明): 只取反线速度, 角速度原样。
-        # 手动遥控与自动作业共用本函数，故勾选后两种操作方式一起被纠正。
         if self._drive_reverse:
             v = -v
         r = self._wheel_r
@@ -435,8 +521,21 @@ class GrinderRemote(Node):
         rpmL =  vL / (2 * math.pi * r) * 60 * self._reduction
         rpmR = -vR / (2 * math.pi * r) * 60 * self._reduction
         # 电机实际转向与指令相反, 统一取反 (与 servo_node 一致)
-        stopped = self._set_wheels(-rpmL, -rpmR) and rpmL == rpmR == 0.0
+        return self._clamp_rpm(-rpmL), self._clamp_rpm(-rpmR)
+
+    def _clamp_rpm(self, rpm: float) -> int:
+        if not math.isfinite(rpm):
+            return 0
+        return int(max(-self._max_rpm, min(self._max_rpm, rpm)))
+
+    def _write_rpm(self, rpmL: int, rpmR: int):
+        stopped = self._set_wheels(rpmL, rpmR) and rpmL == rpmR == 0
         self._wheels_active = not stopped
+
+    def _apply_twist(self, msg: Twist):
+        # 兼容：watchdog／destroy_node 等仍需要"按 Twist 直接下发一次"的入口
+        rpmL, rpmR = self._twist_to_rpm(msg)
+        self._write_rpm(rpmL, rpmR)
 
     # ------------------------------------------------------------
     #  磨盘 / 开关等回调
@@ -526,6 +625,19 @@ class GrinderRemote(Node):
                         f"串口重连失败 {self._port}: {e2!r}",
                         throttle_duration_sec=30.0)
                 self._stop_event.wait(backoff)
+            except Exception:
+                # 任何非串口异常(如本文件自身的 bug)都不能让这个线程静默死掉——
+                # 一旦死掉, /wheel/vel 会永久停更, 而节点和车仍在正常运行, 现场
+                # 表现为"频率卡在一个固定值不再变化", 和真正的串口问题难以区分。
+                # 打完整 traceback 后退避重试, 不中止线程。
+                # rclpy 的 logger.error() 不接受 exc_info 参数(与标准 logging 不同,
+                # 传了会在异常处理路径里再抛一次 TypeError)，必须自己把 traceback
+                # 格式化进消息字符串。
+                import traceback as _tb
+                self.get_logger().error(
+                    "轮询线程异常(非串口):\n" + _tb.format_exc(),
+                    throttle_duration_sec=10.0)
+                self._stop_event.wait(backoff)
 
     def _reopen_serial(self):
         """重开串口(485 掉线恢复)。持锁, 避免与写事务并发操作同一个 fd。"""
@@ -545,12 +657,22 @@ class GrinderRemote(Node):
         # 左右轮速作为一个受保护的短读窗口：期间不允许写线程插入。两次读在
         # 19200bps 下约 16ms，控制端最多晚一帧，但反馈不会再被连续写命令饿死。
         with self._lock:
-            ls = self._read_int16(REG_L_SPD_FB, interruptible=False)
-            if ls is None:
-                return
-            rs = self._read_int16(REG_R_SPD_FB, interruptible=False)
-            if rs is None:
-                return
+            # 0x4017/0x4018 相邻：优先一帧读两个寄存器(~20ms)，设备不支持批量读
+            # 时('_batch_read_ok' 置 False 后)自动回退逐个读(~40ms)，不反复探测。
+            pair = self._read_regs_block(REG_L_SPD_FB, 2) if self._batch_read_ok else None
+            if pair is not None:
+                ls, rs = pair
+            else:
+                if self._batch_read_ok:
+                    self._batch_read_ok = False
+                    self.get_logger().warn('设备不支持一帧读取多寄存器(0x03 count=2)，'
+                                           '轮速反馈回退为逐个读(~40ms/次)')
+                ls = self._read_int16(REG_L_SPD_FB, interruptible=False)
+                if ls is None:
+                    return
+                rs = self._read_int16(REG_R_SPD_FB, interruptible=False)
+                if rs is None:
+                    return
         # 轮速反馈心跳必须在核心速度读成功后立即发布。故障码/电压等诊断读
         # 即使随后被写命令插入，也不能让运动中的 /wheel/vel 再次断流。
         # 0x4017/0x4018 已是电机 RPM；符号与写入寄存器相反。
@@ -565,20 +687,24 @@ class GrinderRemote(Node):
         wheel_rpm.data = [float(ls_rpm / self._reduction), float(rs_rpm / self._reduction)]
         self._wheel_rpm_pub.publish(wheel_rpm)
         self._publish_wheel_vel(ls_rpm, rs_rpm)
-        Lflt = self._read_uint16(REG_L_FAULT)
-        if Lflt is None:
-            return
-        Rflt = self._read_uint16(REG_R_FAULT)
-        if Rflt is None:
-            return
-        self._lfault_pub.publish(Int16(data=self._to_int16(Lflt)))
-        self._rfault_pub.publish(Int16(data=self._to_int16(Rflt)))
-        self._publish_chassis_state(Lflt, Rflt)
 
-        lv = rv = lc = rc = bv = vc = dr = None
+        # 故障码/电压/电流/转速都是看板用的次要数据，不应该和轮速反馈抢占串口预算
+        # （实测每帧 ~20ms；轮速反馈必须保持高频率，故障码、诊断量一起降频到约 1~2Hz）。
+        # Lflt/Rflt 必须在循环体外初始化为 None：下面的 debug 日志每次轮询都会引用它们，
+        # 不在降频窗口内的那几次如果不初始化就是 UnboundLocalError —— 这个异常不是
+        # self._serial_exc，不会被 _poll_loop 的 try/except 捕获，会直接杀死轮询线程，
+        # 现场表现为 "/wheel/vel 频率卡住不动"（线程已死，ros2 topic hz 只是在统计它
+        # 死前残留的最后几条消息）。
+        lv = rv = lc = rc = bv = vc = dr = Lflt = Rflt = None
         self._diag_counter += 1
-        if self._diag_counter >= 5:
+        if self._diag_counter >= max(1, round(self._rate / 2.0)):   # 约 2Hz 读一次故障码+诊断量
             self._diag_counter = 0
+            Lflt = self._read_uint16(REG_L_FAULT)
+            Rflt = self._read_uint16(REG_R_FAULT) if Lflt is not None else None
+            if Lflt is not None and Rflt is not None:
+                self._lfault_pub.publish(Int16(data=self._to_int16(Lflt)))
+                self._rfault_pub.publish(Int16(data=self._to_int16(Rflt)))
+                self._publish_chassis_state(Lflt, Rflt)
             # 电压 0x401D/0x401E 原始值是 0.1V 单位(2400 => 240.0V), 电流 0x401F/0x4020
             # 现场实测无需换算 —— 系数走参数页「底盘运动参数」的 volt_scale / current_scale,
             # 换驱动器批次后现场自己调, 不必改代码。Int16 话题只能发整数, 换算后四舍五入。
@@ -589,6 +715,8 @@ class GrinderRemote(Node):
             bv = self._read_int16(REG_BUS_VOLT)
             vc = self._read_int16(REG_VFD_CUR)
             dr = self._read_int16(REG_DISC_RPM)
+            # 注: 故障码+诊断量合计仍有 2(故障)+7(诊断)=9 帧，约 180ms(实测20ms/帧)，
+            # 在 2Hz(500ms 周期)内完成即可，不与轮速反馈(poll_rate)抢占。
             for pub, v in ((self._lvolt_pub, lv), (self._rvolt_pub, rv),
                            (self._lcur_pub, lc), (self._rcur_pub, rc),
                            (self._busvolt_pub, bv), (self._vfdcur_pub, vc),
@@ -626,7 +754,7 @@ class GrinderRemote(Node):
         state = ChassisState()
         state.header.stamp = self.get_clock().now().to_msg()
         # 寄存器表只有变频器母线电压，电池和急停字段使用消息默认值。
-        state.motor_fault = bool(left_fault or right_fault)
+        state.motor_fault = bool((left_fault | right_fault) & self._fault_mask)
         state.error_code = (int(left_fault) << 16) | int(right_fault)
         self._state_pub.publish(state)
 
@@ -711,6 +839,8 @@ class GrinderRemote(Node):
         self._stop_event.set()
         if self._poll_thread.is_alive():
             self._poll_thread.join(timeout=1.0)
+        if self._write_thread.is_alive():
+            self._write_thread.join(timeout=1.0)
         # 退出前必须先写 0 速: 轮速寄存器在底盘侧是"保持"语义, 节点被 Ctrl-C /
         # systemd 重启时若不停轮, 底盘会带着最后写入的速度继续跑。轮询线程已停,
         # 此时串口无争用。写失败也不能阻塞退出, 故整体兜住异常。
