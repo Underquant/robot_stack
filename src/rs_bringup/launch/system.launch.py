@@ -85,15 +85,28 @@ def setup(context):
             else [LogInfo(msg='Gazebo not ready (timeout), navigation NOT started')]))]
     else:
         actions.append(navigation)
+    enable_safety = get('enable_safety') == 'true'
+    if enable_safety:
+        actions += [
+            Node(package='twist_mux', executable='twist_mux', output='screen',
+                 parameters=[str(share('rs_safety') / 'config' / 'twist_mux.yaml'), st],
+                 remappings=[('cmd_vel_out', 'cmd_vel_mux')]),
+            Node(package='rs_safety', executable='goal_hold', output='screen', parameters=[st]),
+            Node(package='rs_safety', executable='speed_manager', output='screen',
+                 parameters=[st, speed_params(get('speed'), sim)]),
+            Node(package='rs_safety', executable='safety_guard', output='screen',
+                 parameters=[str(share('rs_safety') / 'config' / 'safety.yaml'), st]),
+        ]
+    else:
+        # 2026-11-29 临时架构调整：完全跳过安全层（twist_mux/goal_hold/speed_manager/
+        # safety_guard 均不启动），只看控制器输出本身，先调参数。coverage_node 的
+        # cmd_topic 在 coverage.yaml 里已改为直接发 cmd_vel_out（跳过整条安全链路）。
+        # 没有急停/限速/定位门控/碰撞停车，任何保护都不剩。重新上车清扫作业前必须
+        # 显式传 enable_safety:=true，并把 coverage.yaml 的 cmd_topic 改回
+        # cmd_vel_smoothed，恢复经 collision_monitor→定位门控→twist_mux→safety_guard
+        # 的完整链路——不能让这个临时配置被当作正式运行状态。
+        actions.append(LogInfo(msg='[enable_safety:=false] 安全层未启动：无急停/限速/避障保护，仅用于参数调试'))
     actions += [
-        Node(package='twist_mux', executable='twist_mux', output='screen',
-             parameters=[str(share('rs_safety') / 'config' / 'twist_mux.yaml'), st],
-             remappings=[('cmd_vel_out', 'cmd_vel_mux')]),
-        Node(package='rs_safety', executable='goal_hold', output='screen', parameters=[st]),
-        Node(package='rs_safety', executable='speed_manager', output='screen',
-             parameters=[st, speed_params(get('speed'), sim)]),
-        Node(package='rs_safety', executable='safety_guard', output='screen',
-             parameters=[str(share('rs_safety') / 'config' / 'safety.yaml'), st]),
         Node(package='rs_mission', executable='mission_manager', output='screen', parameters=[st]),
         # 洗地全覆盖：规划 + 段控制（rs_navigation）
         Node(package='rs_navigation', executable='coverage_node', name='coverage', output='screen',
@@ -125,6 +138,12 @@ def generate_launch_description():
                               description='仿真中 true = 不给初值，测试 KISS-Matcher 全局重定位'),
         DeclareLaunchArgument('platform', default_value='pc', choices=['pc', 'rk3588'],
                               description='rk3588：FAST-LIO 用 mid360_rk3588.yaml（低占用）'),
+        DeclareLaunchArgument('enable_safety', default_value='false', choices=['true', 'false'],
+                              description='2026-11-29 临时默认关闭：跳过 twist_mux/goal_hold/'
+                                          'speed_manager/safety_guard 整条安全层，只看控制器输出'
+                                          '调参数。无任何急停/限速/避障保护。上车清扫前必须显式'
+                                          '设 true，并确认 coverage.yaml 的 cmd_topic 已改回 '
+                                          'cmd_vel_smoothed。'),
         DeclareLaunchArgument('speed', default_value='auto',
                               description='auto（仿真 0.8 / 实车 normal）| slow | normal | fast | 线速度 m/s'),
         DeclareLaunchArgument('sweep_angle', default_value='auto', description='清扫方向（度）或 auto'),

@@ -19,8 +19,9 @@ import numpy as np
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, Twist
+from sensor_msgs.msg import Imu
 from nav2_msgs.action import ComputePathToPose
-from nav_msgs.msg import OccupancyGrid, Odometry, Path
+from nav_msgs.msg import OccupancyGrid, Path
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -29,7 +30,7 @@ from std_msgs.msg import Bool, Empty, Header, String
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import MarkerArray
 
-from ..control import BLOCKED, DONE, MotionParams, SegmentController
+from ..control import BLOCKED, DONE, LateralParams, MotionParams, SegmentController
 from ..coverage import CoveragePlanner, CoverageRunner, Params
 from ..fusion import PoseFusion
 from ..geometry import GridView, find_rejoin, simplify_path
@@ -48,7 +49,10 @@ def stamp_sec(h):
 
 
 PLAN_KEYS = list(Params.__dataclass_fields__)
-MOTION_KEYS = list(MotionParams.__dataclass_fields__)
+# lateral 字段是嵌套的 LateralParams dataclass，不能直接当 ROS 参数声明（无对应基础类型），
+# 单独用 LATERAL_KEYS 展开成 motion.lateral.* 参数，MOTION_KEYS 排除这一项。
+MOTION_KEYS = [k for k in MotionParams.__dataclass_fields__ if k != 'lateral']
+LATERAL_KEYS = list(LateralParams.__dataclass_fields__)
 
 
 class CoverageNode(Node):
@@ -57,10 +61,13 @@ class CoverageNode(Node):
         for k, f in Params.__dataclass_fields__.items():
             v = f.default
             self.declare_parameter('plan.' + k, list(v) if isinstance(v, tuple) else v)
-        for k, f in MotionParams.__dataclass_fields__.items():
+        for k in MOTION_KEYS:
+            f = MotionParams.__dataclass_fields__[k]
             self.declare_parameter('motion.' + k, f.default)
-        for k, v in dict(rate=50.0, cmd_topic='cmd_vel_smoothed', wheel_odom_topic='/wheel/odom',
-                         pose_timeout=0.3, wheel_timeout=0.2, box_size=6.0, require_region=True,
+        for k, f in LateralParams.__dataclass_fields__.items():
+            self.declare_parameter('motion.lateral.' + k, f.default)
+        for k, v in dict(rate=50.0, cmd_topic='cmd_vel_out', imu_topic='/livox/imu',
+                         pose_timeout=0.3, imu_timeout=0.3, box_size=6.0, require_region=True,
                          costmap_topic='global_costmap/costmap', lethal_cost=90, rejoin_clear=0.8,
                          path_min_segment=0.3, max_retries=2, max_skips=3, planner_id='GridBased').items():
             self.declare_parameter(k, v)
@@ -77,7 +84,7 @@ class CoverageNode(Node):
         self.state = None
         self.ready = False
         self.pose_wall = None
-        self.wheel_wall = None
+        self.imu_wall = None
         self.active_seg = None
         self.viz_dirty = True
         self.plan_pending = False
@@ -85,7 +92,9 @@ class CoverageNode(Node):
         self.create_subscription(OccupancyGrid, 'map', self._on_map, latched)
         self.create_subscription(OccupancyGrid, g('costmap_topic'), lambda m: setattr(self, 'costmap', m), 1)
         self.create_subscription(PoseStamped, 'global_pose', self._on_global, 10)
-        self.create_subscription(Odometry, g('wheel_odom_topic'), self._on_wheel, 50)
+        # 2026-11-29：不再用 /wheel/odom 做高频位姿外推（电机控制协议优先保证 cmd_vel
+        # 执行，轮速反馈这条支路让不出更多串口带宽）；改用 IMU 角速度高频积分航向。
+        self.create_subscription(Imu, g('imu_topic'), self._on_imu, 50)
         self.create_subscription(Bool, 'localization/ready', lambda m: setattr(self, 'ready', m.data), latched)
         self.create_subscription(String, 'speed/current', self._on_speed, latched)
         for name, fn in (('start', self.cmd_start), ('pause', self.cmd_pause), ('stop', self.cmd_stop)):
@@ -135,9 +144,11 @@ class CoverageNode(Node):
         return Params(**kw)
 
     def _motion_params(self):
-        mp = MotionParams(**{k: self._g('motion.' + k) for k in MOTION_KEYS})
-        if self.speed:                                            # 调速模块（/speed/current）覆盖速度上限
-            mp.v_max, mp.w_max = self.speed
+        lat = LateralParams(**{k: self._g('motion.lateral.' + k) for k in LATERAL_KEYS})
+        mp = MotionParams(**{k: self._g('motion.' + k) for k in MOTION_KEYS}, lateral=lat)
+        if self.speed:                                            # 调速模块（/speed/current）覆盖恒定速度
+            mp.v_cmd, mp.w_cmd = self.speed
+            lat.v_ref = abs(mp.v_cmd) or lat.v_ref
         return mp
 
     def _on_params(self, params):
@@ -169,11 +180,9 @@ class CoverageNode(Node):
         self.fusion.add_global(stamp_sec(m.header), m.pose.position.x, m.pose.position.y, yaw_of(m.pose.orientation))
         self.pose_wall = time.monotonic()
 
-    def _on_wheel(self, m):
-        p, t = m.pose.pose, m.twist.twist
-        self.fusion.add_wheel(stamp_sec(m.header), p.position.x, p.position.y, yaw_of(p.orientation),
-                              t.linear.x, t.angular.z)
-        self.wheel_wall = time.monotonic()
+    def _on_imu(self, m):
+        self.fusion.add_imu(stamp_sec(m.header), m.angular_velocity.z)
+        self.imu_wall = time.monotonic()
 
     def _on_speed(self, m):
         try:
@@ -284,7 +293,7 @@ class CoverageNode(Node):
             self._next_action(pose)
             return
         v_meas, w_meas = self.fusion.velocity
-        meas_ok = self.wheel_wall is not None and time.monotonic() - self.wheel_wall < self._g('wheel_timeout')
+        meas_ok = self.imu_wall is not None and time.monotonic() - self.imu_wall < self._g('imu_timeout')
         v, w, st = self.ctrl.update(pose, v_meas, w_meas, 1.0 / self._g('rate'), meas_ok)
         cmd = Twist()
         cmd.linear.x, cmd.angular.z = float(v), float(w)

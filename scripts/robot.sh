@@ -84,6 +84,14 @@ ros2 launch rs_navigation nav2.launch.py params_file:=$S_NAV/config/nav2_lowspee
 EOF
 ;;
     safety)
+      # 2026-11-29 临时架构调整：ENABLE_SAFETY=false（默认）时完全跳过安全层，
+      # 只看控制器输出调参数，无急停/限速/避障保护。coverage.yaml 的 cmd_topic
+      # 已改为直接发 cmd_vel_out。上车清扫前必须改回 true，并把 coverage.yaml
+      # 的 cmd_topic 改回 cmd_vel_smoothed，恢复完整安全链路。
+      if [ "${ENABLE_SAFETY:-false}" != "true" ]; then
+        c_warn "[safety] 已跳过（ENABLE_SAFETY=false）：无急停/限速/避障保护，仅调参数用"
+        return 0
+      fi
       if [[ "$SPEED" =~ ^(slow|normal|fast)$ ]]; then SP="-p level:=$SPEED"; else SP="-p max_linear:=$SPEED"; fi
       cat <<EOF
 ros2 run twist_mux twist_mux --ros-args --params-file $S_SAFETY/config/twist_mux.yaml -r cmd_vel_out:=cmd_vel_mux

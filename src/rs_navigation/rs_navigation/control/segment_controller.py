@@ -1,93 +1,66 @@
 """运动段控制器（纯 Python，无 ROS 依赖，可离线单测）。
 
-每段都是“静止 → 静止”：直线段 Line(a→b) 或原地旋转 Turn(→heading)。
+2026-11-29 架构调整（研磨机电机自带速度 PID，不再需要我们自己的下层闭环）：
+  - 纵向速度不再规划/闭环：直行段速度恒为 p.v_cmd（阶跃给定，假设电机瞬间到位），
+    不再有 S 型/梯形轨迹、不再有速度环 PI、不再有摩擦前馈、不再有加速度前馈。
+  - 原地旋转独立成状态：到达目标朝向前只转不走（"先转圈再直行"），用简单 P(I)
+    角速度控制收敛到 yaw_tol 内才切换到直行；旋转段角速度同样是恒定目标速度，
+    只做到位判断，不做角加速度规划（研磨机原地转向电机响应同样当作理想阶跃）。
+  - 直行段只做"贴线"的横向微调：横向误差 e + 航向误差 psi → 角速度修正 w_corr，
+    由 LateralController（lateral.py，PID/LQR/MPC 可切换）给出，叠加在恒定纵向
+    速度 v_cmd 上输出 (v_cmd, w_corr)。
 
-上层（轨迹）
-  MotionProfile：S 型 / 梯形速度插值，给出参考 位置 s_ref(t)、速度 v_ff(t)
-  摩擦前馈：FrictionFF(v_ref)
-下层（双闭环）
-  位置环：纵向 P（s_ref - s → 速度修正，限幅）；
-          横向 过阻尼二阶：w = -k1·ψ - (k1/2ζ)²·e / v      （ζ > 1 → 无振荡收敛）
-          旋转 P（θ_ref - θ → 角速度修正）
-  速度环：PI(v_ref - v_meas)，积分限幅 + 条件积分防饱和；角速度同理
-时间缩放：实际位置落后参考超过 track_err_max（被挡、collision_monitor 减速）→ 冻结曲线时间，
-          参考不会“跑远”；冻结累计超过 stall_time → BLOCKED。
-完成判定：曲线结束 且 位置误差 < 容差 且 实测速度≈0 持续 settle_time → DONE。
+每段仍是"静止 → 静止"的调用方式不变：Line(a→b) 或 Turn(→heading)，对上层
+（coverage_node / runner）接口保持兼容，只是内部不再做轨迹插值。
 """
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
-from .friction import FrictionFF
-from .pid import PI, clamp
-from .profile import MotionProfile
+from .lateral import LateralController, LateralParams
 
-SEG_RUNNING, SEG_DONE, SEG_BLOCKED = 'running', 'done', 'blocked'
-RUNNING, DONE, BLOCKED = SEG_RUNNING, SEG_DONE, SEG_BLOCKED   # 兼容别名
+RUNNING, DONE, BLOCKED = 'running', 'done', 'blocked'
+SEG_RUNNING, SEG_DONE, SEG_BLOCKED = RUNNING, DONE, BLOCKED   # 兼容别名
 
 
 def wrap(a):
     return (a + math.pi) % (2.0 * math.pi) - math.pi
 
 
+def clamp(x, lo, hi):
+    return lo if x < lo else hi if x > hi else x
+
+
 @dataclass
 class MotionParams:
-    # ---- 轨迹（上层）----
-    v_max: float = 0.35
-    w_max: float = 0.3
-    a_max: float = 0.5          # 线加速度 m/s²
-    j_max: float = 1.5          # 线加加速度 m/s³；<= 0 → 梯形
-    alpha_max: float = 0.6      # 角加速度 rad/s²
-    jerk_ang: float = 4.0       # 角加加速度 rad/s³；<= 0 → 梯形
-    # ---- 位置环 ----
-    kp_s: float = 1.2           # 纵向位置 P（1/s）
-    v_corr_max: float = 0.15    # 纵向位置环最大速度修正 m/s
-    k_heading: float = 2.0      # 横向闭环 k1（航向误差增益）
-    zeta: float = 1.3           # 横向闭环阻尼比（> 1 过阻尼）
-    v_sched_min: float = 0.12   # 横向增益调度用的最小速度
-    kp_yaw: float = 2.5         # 旋转角度 P（1/s）
-    w_corr_max: float = 0.6     # 角度环最大角速度修正 rad/s
-    reverse_max: float = 0.05   # 位置环允许的最大倒车速度（越过终点时回拉）
-    # ---- 速度环（PI + 防饱和）----
-    kp_v: float = 0.3
-    ki_v: float = 0.8
-    i_v: float = 0.08
-    kp_w: float = 0.3
-    ki_w: float = 0.8
-    i_w: float = 0.15
-    # ---- 摩擦前馈 ----
-    fc_v: float = 0.0           # 库仑项 m/s（实车：刚好起步的最小线速度指令）
-    fv_v: float = 0.0           # 粘滞项（无量纲比例）
-    fc_w: float = 0.0
-    fv_w: float = 0.0
-    # ---- 完成 / 堵转 ----
-    goal_tol: float = 0.03
-    yaw_tol: float = 0.02
+    # ---- 直行：恒定纵向速度（电机自带 PID，瞬间到位，不做加减速规划）----
+    v_cmd: float = 0.10         # 直行恒定线速度 m/s（正=前进）；被 /speed/current 覆盖
+    # ---- 原地旋转：恒定角速度 + 简单 P(I) 收敛判定 ----
+    w_cmd: float = 0.20         # 旋转恒定角速度 rad/s（方向按误差符号自动取反）
+    kp_turn: float = 0.0        # >0 时旋转阶段改用 P 控制（w = clamp(kp_turn*err, -w_cmd, w_cmd)）而非恒速阶跃
+    # ---- 横向控制器（直行阶段贴线）----
+    lateral_kind: str = 'pid'   # pid | lqr | mpc
+    lateral: LateralParams = None   # None = 使用 LateralParams() 默认值
+    # ---- 完成 / 堵转判定 ----
+    goal_tol: float = 0.03      # 直行段到位距离容差 m
+    yaw_tol: float = 0.02       # 原地旋转到位角度容差 rad（沿用标定时的现有值）
     stop_v: float = 0.02
     stop_w: float = 0.05
-    settle_time: float = 0.25
-    finish_timeout: float = 3.0
-    track_err_max: float = 0.15
-    yaw_err_max: float = 0.3
-    stall_time: float = 4.0
-    # ---- 时延补偿 ----
-    pose_latency: float = 0.10  # 定位位姿相对“现在”的延迟 s：用实测速度外推补偿（防止行末/转弯过冲）
-    actuator_tau: float = 0.12  # 底盘速度响应时间常数 s：加速度前馈 u += tau·a_ref，抵消执行滞后
+    settle_time: float = 0.25   # 到位后静止保持多久判定 DONE
+    finish_timeout: float = 3.0 # 到位判定窗口超时（防止抖动在容差边界反复进出）
+    stall_time: float = 4.0     # 落后参考（原地不动）累计超过此时间 → BLOCKED
 
 
 class SegmentController:
     def __init__(self, params: MotionParams = None):
         self.p = params or MotionParams()
         self.kind = None
-        self._new_loops()
+        self._new_lateral()
 
-    def _new_loops(self):
-        p = self.p
-        self.pi_v = PI(p.kp_v, p.ki_v, p.i_v, out_limit=p.v_max + p.v_corr_max)
-        self.pi_w = PI(p.kp_w, p.ki_w, p.i_w, out_limit=p.w_max + p.w_corr_max)
-        self.ff_v = FrictionFF(p.fc_v, p.fv_v)
-        self.ff_w = FrictionFF(p.fc_w, p.fv_w)
+    def _new_lateral(self):
+        lp = self.p.lateral or LateralParams()
+        self._lat = LateralController.create(self.p.lateral_kind, lp)
 
     # ------------------------------------------------------------------ start
     def start_line(self, a, b):
@@ -97,7 +70,7 @@ class SegmentController:
         self.L = float(np.linalg.norm(d))
         self.dir = d / max(self.L, 1e-9)
         self.heading = math.atan2(d[1], d[0])
-        self.prof = MotionProfile(self.L, self.p.v_max, self.p.a_max, self.p.j_max)
+        self._new_lateral()
         self._reset_run()
 
     def start_turn(self, yaw_now, target):
@@ -105,17 +78,16 @@ class SegmentController:
         self.yaw0 = float(yaw_now)
         self.target = float(target)
         self.delta = wrap(self.target - self.yaw0)
-        self.prof = MotionProfile(self.delta, self.p.w_max, self.p.alpha_max, self.p.jerk_ang)
         self._reset_run()
 
     def _reset_run(self):
-        self._new_loops()
-        self.t = 0.0
         self.t_after = 0.0
         self.frozen = 0.0
         self.still = 0.0
         self.err = 0.0
         self.status = SEG_RUNNING
+        self._last_s = 0.0          # 直行：上次测得的已走距离（卡住检测用）
+        self._last_yaw_err = None   # 原地旋转：上次的角度误差（卡住检测用）
 
     def stop(self):
         self.kind = None
@@ -126,100 +98,81 @@ class SegmentController:
 
     # ------------------------------------------------------------------ update
     def update(self, pose, v_meas, w_meas, dt, meas_ok=True):
-        """pose=(x, y, yaw)。返回 (v_cmd, w_cmd, status)。"""
+        """pose=(x, y, yaw)。返回 (v_cmd, w_cmd, status)。
+
+        v_meas/w_meas/meas_ok 保留在接口里是为了兼容旧调用方签名，但本版本不再用
+        它们做速度闭环（电机自带 PID，v_cmd/w_cmd 直接是指令，不是参考）；仅用于
+        完成判定时判断"车是否真的停住了"（如果测量源不可用，直接按指令是否为零判断）。
+        """
         if self.kind is None:
             return 0.0, 0.0, SEG_DONE
         if self.status != SEG_RUNNING:
             return 0.0, 0.0, self.status
-        pose = self._predict(pose, v_meas, w_meas)
         if self.kind == 'line':
-            v_ref, w_ref, err, lag, tol = self._line_refs(pose, v_meas)
+            v_cmd, w_cmd, err, lag = self._line_step(pose, dt)
         else:
-            v_ref, w_ref, err, lag, tol = self._turn_refs(pose)
+            v_cmd, w_cmd, err, lag = self._turn_step(pose, dt)
 
-        # 时间缩放：严重滞后时冻结参考时间
         if lag:
             self.frozen += dt
             if self.frozen > self.p.stall_time:
                 return self._finish(SEG_BLOCKED)
         else:
             self.frozen = 0.0
-            self.t += dt
-        if self.t >= self.prof.duration:
-            self.t_after += dt
 
-        # 完成判定：曲线走完 + 到位 + 静止并保持
-        if self.t >= self.prof.duration and abs(err) < tol:
-            still = abs(v_meas) < self.p.stop_v and abs(w_meas) < self.p.stop_w
-            self.still = self.still + dt if (still or not meas_ok) else 0.0
+        tol = self.p.goal_tol if self.kind == 'line' else self.p.yaw_tol
+        if abs(err) < tol:
+            self.t_after += dt
+            still = (abs(v_meas) < self.p.stop_v and abs(w_meas) < self.p.stop_w) if meas_ok \
+                else (v_cmd == 0.0 and w_cmd == 0.0)
+            self.still = self.still + dt if still else 0.0
             if self.still >= self.p.settle_time:
                 return self._finish(SEG_DONE)
-            v_ref, w_ref = 0.0, 0.0
-        if self.t_after > self.p.finish_timeout:
-            return self._finish(SEG_DONE if abs(err) < 4 * tol else SEG_BLOCKED)
-
-        # 速度环（PI + 防饱和）+ 摩擦前馈
-        lead = self.p.actuator_tau * getattr(self, 'a_ref', 0.0) if self.t < self.prof.duration else 0.0
-        lead_v, lead_w = (lead, 0.0) if self.kind == 'line' else (0.0, lead)
-        ffv = v_ref + lead_v + self.ff_v(v_ref)
-        ffw = w_ref + lead_w + self.ff_w(w_ref)
-        if meas_ok:
-            v_cmd = self.pi_v.update(v_ref - v_meas, dt, ff=ffv)
-            w_cmd = self.pi_w.update(w_ref - w_meas, dt, ff=ffw)
+            if self.t_after > self.p.finish_timeout:
+                return self._finish(SEG_DONE)
+            v_cmd, w_cmd = 0.0, 0.0
         else:
-            self.pi_v.reset()
-            self.pi_w.reset()
-            v_cmd, w_cmd = ffv, ffw
-        if v_ref == 0.0 and w_ref == 0.0:                   # 停稳阶段：不让积分残留推车
-            self.pi_v.reset()
-            self.pi_w.reset()
-            v_cmd = w_cmd = 0.0
-        v_cmd = clamp(v_cmd, -self.p.reverse_max, self.p.v_max + self.p.v_corr_max)
-        w_cmd = clamp(w_cmd, -(self.p.w_max + self.p.w_corr_max), self.p.w_max + self.p.w_corr_max)
+            self.t_after = 0.0
+        self.err = err
         return v_cmd, w_cmd, SEG_RUNNING
-
-    def _predict(self, pose, v, w):
-        L = self.p.pose_latency
-        if L <= 0.0:
-            return pose
-        x, y, th = pose
-        th_m = th + 0.5 * w * L
-        return x + v * math.cos(th_m) * L, y + v * math.sin(th_m) * L, th + w * L
 
     def _finish(self, status):
         self.status = status
         return 0.0, 0.0, status
 
-    def _line_refs(self, pose, v_meas):
+    def _line_step(self, pose, dt):
+        """恒定纵向速度 + 横向控制器微调。到达终点前方 goal_tol 内开始减速到 0
+        （不做曲线，只是简单的"接近即停"，避免冲过终点太远才反应）。
+        卡住检测：指令非零但实测的已走距离 s 没有按期望速度推进（被卡住/撞到障碍物时，
+        电机的"理想阶跃"假设不成立，必须靠外部测量——也就是这里的位姿反馈——发现，
+        不能指望电机侧自己报告"转不动"）。"""
         p = self.p
         x, y, yaw = pose
         rel = np.array([x, y]) - self.a
-        s = float(rel @ self.dir)
-        e = float(self.dir[0] * rel[1] - self.dir[1] * rel[0])       # 横向误差，左正
+        s = float(rel @ self.dir)                                    # 已走距离
+        e = float(self.dir[0] * rel[1] - self.dir[1] * rel[0])        # 横向误差，左正
         psi = wrap(yaw - self.heading)                                 # 航向误差
-        s_ref, v_ff, a_ff = self.prof.sample(self.t)
-        self.a_ref = a_ff
-        err_s = s_ref - s
-        lag = err_s > p.track_err_max and self.t < self.prof.duration
-        v_ref = v_ff + clamp(p.kp_s * err_s, -p.v_corr_max, p.v_corr_max)
-        v_ref = clamp(v_ref, -p.reverse_max, p.v_max + p.v_corr_max)
-        # 横向：二阶系统 e'' + k1 e' + k2 v² e = 0，k2 由 ζ 反算 → 过阻尼
-        v_s = max(abs(v_ref), abs(v_meas), p.v_sched_min)
-        k1 = p.k_heading
-        wn = k1 / (2.0 * p.zeta)
-        w_ref = -k1 * psi - (wn * wn) * e / v_s * (1.0 if v_ref >= 0 else -1.0)
-        w_ref *= min(1.0, abs(v_ref) / 0.05) if abs(psi) < 0.2 else 1.0   # 接近停车时不靠横向项原地打转
-        w_ref = clamp(w_ref, -p.w_corr_max, p.w_corr_max)
-        self.err = self.L - s
-        return v_ref, w_ref, self.err, lag, p.goal_tol
+        remain = self.L - s
+        v_cmd = 0.0 if remain <= p.goal_tol else math.copysign(p.v_cmd, p.v_cmd)
+        v_for_lateral = v_cmd if abs(v_cmd) > 1e-6 else p.v_cmd
+        w_corr = self._lat.update(e, psi, v_for_lateral, dt)
+        expected_ds = abs(p.v_cmd) * dt * 0.3     # 允许的最小推进速度（期望值的 30%）
+        lag = v_cmd != 0.0 and (s - self._last_s) < expected_ds
+        self._last_s = s
+        self.err = remain
+        return v_cmd, w_corr, remain, lag
 
-    def _turn_refs(self, pose):
+    def _turn_step(self, pose, dt):
+        """卡住检测：角度误差没有按期望角速度收敛（车被卡住转不动）。"""
         p = self.p
         yaw = pose[2]
-        th_ref, w_ff, a_ff = self.prof.sample(self.t)
-        self.a_ref = a_ff
-        err = wrap(self.yaw0 + th_ref - yaw)
-        lag = abs(err) > p.yaw_err_max and self.t < self.prof.duration
-        w_ref = w_ff + clamp(p.kp_yaw * err, -p.w_corr_max, p.w_corr_max)
-        self.err = wrap(self.target - yaw)
-        return 0.0, w_ref, self.err, lag, p.yaw_tol
+        err = wrap(self.target - yaw)
+        if p.kp_turn > 0.0:
+            w_cmd = clamp(p.kp_turn * err, -p.w_cmd, p.w_cmd)
+        else:
+            w_cmd = 0.0 if abs(err) < p.yaw_tol else math.copysign(p.w_cmd, err)
+        expected_derr = abs(p.w_cmd) * dt * 0.3
+        actual_derr = abs(err) - abs(self._last_yaw_err) if self._last_yaw_err is not None else -1.0
+        lag = w_cmd != 0.0 and self._last_yaw_err is not None and -actual_derr < expected_derr
+        self._last_yaw_err = err
+        return 0.0, w_cmd, err, lag

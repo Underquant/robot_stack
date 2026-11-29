@@ -1,7 +1,14 @@
-"""控制用位姿融合（纯 Python）：最近一次全局位姿 ⊕ 之后的轮速里程计增量。
+"""控制用位姿融合（纯 Python）：最近一次全局位姿 ⊕ 之后的 IMU 角速度积分航向。
 
-全局位姿（/global_pose，~10 Hz，有配准延迟）提供绝对位置；轮速里程计（/wheel/odom，50 Hz）提供高频相对运动。
-锚点：收到全局位姿时，取同一时间戳的轮速位姿配对；之后用轮速增量外推到“现在”。
+2026-11-29 架构调整：不再用 /wheel/odom 做高频位姿外推（原因：电机控制协议优先保证
+cmd_vel 的执行，轮速反馈这条支路延迟/频率都让不出更多带宽；现在 coverage 也不再做
+纵向速度闭环，不需要轮速反馈当速度测量）。改为只用 IMU 角速度积分航向（高频、不占
+串口带宽），位置仍锚定在最近一次 /global_pose（~10Hz）不做外推——因为纵向速度恒定
+给定，位置误差由"走的时间"而非"位置外推"来判定（见 segment_controller 的 _line_step
+用全局位姿直接算横向误差，不依赖高频位置估计）。
+
+接口保留 velocity 属性（恒返回 0, imu_yaw_rate）是为了兼容 coverage_node 旧调用点，
+新版 segment_controller 已不使用测量速度做闭环，只用于完成判定时的"是否静止"参考。
 """
 import math
 from collections import deque
@@ -14,42 +21,45 @@ def wrap(a):
 class PoseFusion:
     def __init__(self, max_pair_dt=0.1, history=200):
         self.max_pair_dt = max_pair_dt
-        self.wheel = deque(maxlen=history)    # (t, x, y, yaw, v, w)
-        self.anchor = None                    # (global, wheel)
+        self.imu = deque(maxlen=history)      # (t, yaw_rate)
+        self.anchor_t = None                  # 最近一次 /global_pose 的时刻
+        self.anchor_yaw = 0.0                  # 该时刻的 yaw（积分起点）
         self.global_pose = None
         self.global_t = None
+        self._yaw_acc = 0.0                   # 从 anchor_t 起累计的 IMU 积分量
 
     def add_wheel(self, t, x, y, yaw, v, w):
-        self.wheel.append((t, x, y, yaw, v, w))
+        """兼容旧接口名：不再使用轮速，保留空实现避免调用方逐一改名。"""
+        pass
+
+    def add_imu(self, t, yaw_rate):
+        self.imu.append((t, yaw_rate))
+        if self.anchor_t is not None and t >= self.anchor_t:
+            dt = t - (self.imu[-2][0] if len(self.imu) >= 2 else self.anchor_t)
+            if 0.0 < dt < 0.5:
+                self._yaw_acc += yaw_rate * dt
 
     def add_global(self, t, x, y, yaw):
         self.global_pose, self.global_t = (x, y, yaw), t
-        w = self._wheel_at(t)
-        self.anchor = ((x, y, yaw), w) if w is not None else None
-
-    def _wheel_at(self, t):
-        if not self.wheel:
-            return None
-        best = min(self.wheel, key=lambda s: abs(s[0] - t))
-        return best[1:4] if abs(best[0] - t) <= self.max_pair_dt else None
+        self.anchor_t, self.anchor_yaw = t, yaw
+        self._yaw_acc = 0.0
 
     @property
     def velocity(self):
-        return (self.wheel[-1][4], self.wheel[-1][5]) if self.wheel else (0.0, 0.0)
+        return (0.0, self.imu[-1][1] if self.imu else 0.0)
 
     @property
     def wheel_time(self):
-        return self.wheel[-1][0] if self.wheel else None
+        """沿用旧属性名供 coverage_node 的超时判断复用；语义改为"IMU 最近一次数据时刻"。"""
+        return self.imu[-1][0] if self.imu else None
 
     def pose(self):
-        """返回 (x, y, yaw, source)。source: fused | global | None。"""
-        if self.anchor is not None and self.wheel:
-            (gx, gy, gyaw), (ax, ay, ayaw) = self.anchor
-            _, wx, wy, wyaw, _, _ = self.wheel[-1]
-            c, s = math.cos(-ayaw), math.sin(-ayaw)
-            dx, dy = c * (wx - ax) - s * (wy - ay), s * (wx - ax) + c * (wy - ay)
-            c2, s2 = math.cos(gyaw), math.sin(gyaw)
-            return gx + c2 * dx - s2 * dy, gy + s2 * dx + c2 * dy, wrap(gyaw + wrap(wyaw - ayaw)), 'fused'
-        if self.global_pose is not None:
-            return (*self.global_pose, 'global')
-        return None
+        """返回 (x, y, yaw, source)。x/y 直接用最近一次全局位姿（不外推，纵向不闭环不需要）；
+        yaw 用 IMU 积分修正（填补 /global_pose 10Hz 之间的空档，供横向控制器高频使用）。
+        source: fused | global | None。"""
+        if self.global_pose is None:
+            return None
+        gx, gy, gyaw = self.global_pose
+        if self.anchor_t is not None and self.imu:
+            return gx, gy, wrap(self.anchor_yaw + self._yaw_acc), 'fused'
+        return gx, gy, gyaw, 'global'

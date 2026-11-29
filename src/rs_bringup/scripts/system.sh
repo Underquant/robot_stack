@@ -15,6 +15,7 @@ declare -A args=(
   [grinder_port]=/dev/ttyS3 [grinder_baud]=19200 [grinder_slave_id]=1
   [rviz]=false [global_init]=false [platform]=pc [speed]=auto
   [sweep_angle]=auto [clean_width]='' [gui]=false [sim_settle_time]=3.0
+  [enable_safety]=false
   [enable_collision_monitor]=false
   [x]=0.0 [y]=0.0 [yaw]=0.0
 )
@@ -32,6 +33,7 @@ Common arguments:
   mode:=real|sim  model:=diff_mid360  platform:=pc|rk3588
   start_nav2:=true|false  controller:=rpp|mppi  rviz:=true|false
   chassis_backend:=serial_v1|mock|none|grinder_remote  speed:=auto|slow|normal|fast|MPS
+  enable_safety:=true|false (默认 false，2026-11-29 临时架构调整，跳过整条安全层)
   enable_collision_monitor:=true|false (默认 false，2026-11-28 临时关闭，点云避障，上车前必须开)
   map_yaml:=/path/to/map.yaml  gui:=true|false  x:=0.0 y:=0.0 yaw:=0.0
 
@@ -51,6 +53,7 @@ done
 for choice in 'mode:real:sim' 'controller:rpp:mppi' 'platform:pc:rk3588' \
               'start_nav2:true:false' 'rviz:true:false' 'global_init:true:false' \
               'enable_collision_monitor:true:false' \
+              'enable_safety:true:false' \
               'gui:true:false'; do
   IFS=: read -r key first second <<< "$choice"
   [[ "${args[$key]}" == "$first" || "${args[$key]}" == "$second" ]] || {
@@ -250,31 +253,39 @@ if [[ "${args[rviz]}" == true ]]; then
 fi
 
 # System safety, mission, and coverage nodes
-start_node twist_mux twist_mux twist_mux \
-  --ros-args --params-file "$(share rs_safety)/config/twist_mux.yaml" \
-  -p "use_sim_time:=$use_sim_time" -r cmd_vel_out:=cmd_vel_mux
-start_node rs_safety goal_hold goal_hold --ros-args -p "use_sim_time:=$use_sim_time"
-if $sim; then
-  hard_limit_linear=0.5
-  hard_limit_angular=1
+# 2026-11-29 临时架构调整：args[enable_safety]=false（默认）时完全跳过安全层，
+# 只看控制器输出调参数，无急停/限速/避障保护。coverage.yaml 的 cmd_topic 已改为
+# 直接发 cmd_vel_out。上车清扫前必须传 enable_safety:=true，并把 coverage.yaml
+# 的 cmd_topic 改回 cmd_vel_smoothed，恢复完整安全链路。
+if [[ "${args[enable_safety]}" == true ]]; then
+  start_node twist_mux twist_mux twist_mux \
+    --ros-args --params-file "$(share rs_safety)/config/twist_mux.yaml" \
+    -p "use_sim_time:=$use_sim_time" -r cmd_vel_out:=cmd_vel_mux
+  start_node rs_safety goal_hold goal_hold --ros-args -p "use_sim_time:=$use_sim_time"
+  if $sim; then
+    hard_limit_linear=0.5
+    hard_limit_angular=1
+  else
+    hard_limit_linear=0.6
+    hard_limit_angular=0.6
+  fi
+  speed_args=(--ros-args -p "use_sim_time:=$use_sim_time" \
+    -p "hard_limit_linear:=$hard_limit_linear" -p "hard_limit_angular:=$hard_limit_angular")
+  speed="${args[speed]}"
+  if [[ "$speed" == auto ]]; then
+    if $sim; then speed=0.2; else speed=normal; fi
+  fi
+  if [[ "$speed" == slow || "$speed" == normal || "$speed" == fast ]]; then
+    speed_args+=(-p "level:=$speed")
+  else
+    speed_args+=(-p "max_linear:=$speed")
+  fi
+  start_node rs_safety speed_manager speed_manager "${speed_args[@]}"
+  start_node rs_safety safety_guard safety_guard \
+    --ros-args --params-file "$(share rs_safety)/config/safety.yaml" -p "use_sim_time:=$use_sim_time"
 else
-  hard_limit_linear=0.6
-  hard_limit_angular=0.6
+  echo '[enable_safety:=false] 安全层未启动：无急停/限速/避障保护，仅用于参数调试'
 fi
-speed_args=(--ros-args -p "use_sim_time:=$use_sim_time" \
-  -p "hard_limit_linear:=$hard_limit_linear" -p "hard_limit_angular:=$hard_limit_angular")
-speed="${args[speed]}"
-if [[ "$speed" == auto ]]; then
-  if $sim; then speed=0.2; else speed=normal; fi
-fi
-if [[ "$speed" == slow || "$speed" == normal || "$speed" == fast ]]; then
-  speed_args+=(-p "level:=$speed")
-else
-  speed_args+=(-p "max_linear:=$speed")
-fi
-start_node rs_safety speed_manager speed_manager "${speed_args[@]}"
-start_node rs_safety safety_guard safety_guard \
-  --ros-args --params-file "$(share rs_safety)/config/safety.yaml" -p "use_sim_time:=$use_sim_time"
 start_node rs_mission mission_manager mission_manager --ros-args -p "use_sim_time:=$use_sim_time"
 coverage_args=(--ros-args --params-file "$(share rs_navigation)/config/coverage.yaml" -p "use_sim_time:=$use_sim_time")
 [[ "${args[sweep_angle]}" == auto ]] || coverage_args+=(-p "plan.sweep_angle:=${args[sweep_angle]}")

@@ -1,10 +1,14 @@
 coverage:
   ros__parameters:
     rate: 50.0                     # 控制频率 Hz
-    cmd_topic: cmd_vel_smoothed    # 跳过 velocity_smoother（会扭曲 S 型曲线），仍经过 collision_monitor 与定位门控
-    wheel_odom_topic: /wheel/odom  # 速度环反馈 + 控制位姿高频增量
+    # 2026-11-29：架构调整，暂时屏蔽安全层（safety_guard/twist_mux/collision_monitor），
+    # 只看控制输出本身，先调参数。cmd_topic 改为直接发到底盘输入话题，不经过安全链路。
+    # 重新接入安全层清扫作业前，必须改回 cmd_vel_smoothed（经 collision_monitor→定位门控→
+    # twist_mux→safety_guard 的完整链路），不能让这个临时配置被当作正式运行状态。
+    cmd_topic: cmd_vel_out
+    imu_topic: /livox/imu          # 高频航向积分源（替代 /wheel/odom，见 fusion.py 注释）
     pose_timeout: 0.3              # 全局位姿超过此时间未更新 → 原地等待
-    wheel_timeout: 0.2             # 轮速超时 → 速度环退化为纯前馈
+    imu_timeout: 0.3               # IMU 超过此时间未更新 → 完成判定退化为"指令是否为零"
     require_region: true
     box_size: 6.0                  # RViz 初始框边长 m
     costmap_topic: global_costmap/costmap
@@ -33,46 +37,38 @@ coverage:
       occupied_threshold: 50
       unknown_is_free: false
 
-    # ======== 运动控制 ========
+    # ======== 运动控制（2026-11-29 重构：电机自带速度 PID，不再做纵向/底层闭环）========
     motion:
-      # ---- 上层：轨迹（S 型；j_max<=0 → 梯形）----
-      v_max: 0.35                  # 被 /speed/current（调速模块）覆盖
-      w_max: 0.3                   # 被 /speed/current 覆盖（= v / turn_radius）
-      a_max: 0.5                   # m/s²
-      j_max: 1.5                   # m/s³
-      alpha_max: 0.6               # rad/s²（≈ a_max / turn_radius，与直行加速体感一致）
-      jerk_ang: 2.0                # rad/s³（≈ j_max / turn_radius）
-      # ---- 下层：位置环 ----
-      kp_s: 1.2                    # 纵向位置 P（1/s）
-      v_corr_max: 0.15             # 位置环最大速度修正 m/s
-      k_heading: 1.0               # 横向：航向误差增益 k1（实车：位姿 6 Hz + 底盘滞后，2.0 会蛇形）
-      zeta: 1.3                    # 横向：阻尼比（>1 过阻尼，不摆）
-      v_sched_min: 0.12
-      kp_yaw: 2.5                  # 旋转角度 P（1/s）
-      w_corr_max: 0.2
-      reverse_max: 0.05            # 越过终点时允许回拉的倒车速度
-      # ---- 下层：速度环 PI（积分限幅 + 条件积分防饱和）----
-      kp_v: 0.3
-      ki_v: 0.8
-      i_v: 0.08                    # 线速度积分限幅 m/s
-      kp_w: 0.15                   # 角速度环（IMU 噪声 + 5~10 Hz 反馈，增益过大会抖）
-      ki_w: 0.8
-      i_w: 0.15                    # 角速度积分限幅 rad/s
-      # ---- 摩擦前馈（库仑·tanh + 粘滞）；仿真 0，实车按起步死区标定 ----
-      fc_v: 0.0
-      fv_v: 0.0
-      fc_w: 0.0
-      fv_w: 0.0
-      # ---- 时延 / 执行器补偿 ----
-      pose_latency: 0.20           # 位姿延迟 s：按实测速度外推（实车 RK3588 配准+传输）
-      actuator_tau: 0.25           # 底盘速度响应时间常数 s（实车 Modbus 20 Hz + 驱动器滞后）
+      v_cmd: 0.10                  # 直行恒定线速度 m/s（阶跃给定；被 /speed/current 覆盖）
+      w_cmd: 0.20                  # 原地旋转恒定角速度 rad/s（方向按误差符号自动取反）
+      kp_turn: 0.0                 # >0 时旋转改用 P 控制（更平滑但到位慢），0=恒速阶跃+到位即停
+      lateral_kind: pid            # pid | lqr | mpc —— 现场切换测试用这一个字段
       # ---- 完成 / 堵转 ----
-      goal_tol: 0.03
-      yaw_tol: 0.02
+      goal_tol: 0.03                # 直行到位距离容差 m
+      yaw_tol: 0.02                 # 原地旋转到位角度容差 rad（沿用标定时的现有值）
       stop_v: 0.02
       stop_w: 0.05
       settle_time: 0.25
       finish_timeout: 3.0
-      track_err_max: 0.15          # 落后参考超过此值 → 冻结曲线时间（被挡/减速时参考不跑远）
-      yaw_err_max: 0.3
-      stall_time: 4.0              # 冻结累计超过此时间 → 判定被挡 → 绕障
+      stall_time: 4.0               # 原地不动累计超过此时间 → 判定被挡 → 绕障
+
+      # ---- 横向控制器参数（motion.lateral.*，三组同时声明，按 lateral_kind 选用其中一组）----
+      lateral:
+        w_max: 0.3                  # 横向修正角速度上限 rad/s（三种控制器共用）
+        v_ref: 0.10                 # 名义线速度（LQR/MPC 线性化用，等于 v_cmd 即可）
+        # PID
+        kp_e: 2.5                   # 横向误差增益
+        kp_psi: 1.8                 # 航向误差增益
+        ki_e: 0.0
+        i_limit: 0.2
+        kd_e: 0.0
+        # LQR（代数 Riccati 解析解，定常增益）
+        lqr_q_e: 6.0
+        lqr_q_psi: 1.0
+        lqr_r: 0.6
+        # MPC（有限时域 Riccati 反向递推，horizon*dt 决定收敛快慢）
+        mpc_horizon: 25
+        mpc_dt: 0.08
+        mpc_q_e: 6.0
+        mpc_q_psi: 1.0
+        mpc_r: 0.3
