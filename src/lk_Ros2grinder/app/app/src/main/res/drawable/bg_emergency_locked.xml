@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  急停锁定状态 - 已触发后的"保持态"
+  视觉：深红 + 黑色描边 + 警示带更明显
+  通过 AnimatedStateListDrawable 切换
+-->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="?attr/sb_on_overlay">
+
+    <item android:id="@android:id/background">
+        <layer-list>
+            <!-- 主体：深红 -->
+            <item>
+                <shape android:shape="rectangle">
+                    <solid android:color="?attr/sb_accent_red_dim" />
+                    <stroke
+                        android:width="3dp"
+                        android:color="?attr/sb_error_on_container" />
+                    <corners android:radius="14dp" />
+                </shape>
+            </item>
+
+            <!-- 顶部高光（弱化） -->
+            <item android:bottom="30dp">
+                <shape android:shape="rectangle">
+                    <gradient
+                        android:angle="90"
+                        android:startColor="#1AFFFFFF"
+                        android:endColor="#00FFFFFF" />
+                    <corners
+                        android:topLeftRadius="11dp"
+                        android:topRightRadius="11dp" />
+                </shape>
+            </item>
+
+            <!-- 警示带（更宽更明显） -->
+            <item
+                android:left="6dp"
+                android:right="6dp"
+                android:bottom="5dp"
+                android:gravity="bottom|start">
+                <shape android:shape="rectangle">
+                    <size android:height="6dp" />
+                    <solid android:color="#FFD000" />
+                    <corners android:radius="2dp" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+</ripple>

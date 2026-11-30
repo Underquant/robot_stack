@@ -1,0 +1,42 @@
+{
+  "seq_date": "20261106",
+  "seq": 1,
+  "records": [
+    {
+      "alert_id": "AL20261106001",
+      "level": "critical",
+      "source_level": "critical",
+      "category": "robot",
+      "code": "ROS_CRASH",
+      "text": "主控进程异常·子线程未捕获异常: UnicodeDecodeError: 'utf-8' codec can't decode byte 0x90 in position 1: invalid start byte | 位置 <frozen codecs>:322 decode | v2.2.7 | 设备 909855591131795 | 已运行 0s",
+      "occurred_at": "2026-11-06T01:30:52.272+08:00",
+      "extra": {
+        "source": "thread",
+        "source_text": "子线程未捕获异常",
+        "message": "UnicodeDecodeError: 'utf-8' codec can't decode byte 0x90 in position 1: invalid start byte",
+        "exception_type": "UnicodeDecodeError",
+        "location": "<frozen codecs>:322 decode",
+        "stack_summary": "Lib/threading.py:1012 run → Lib/subprocess.py:1599 _readerthread → <frozen codecs>:322 decode → UnicodeDecodeError: 'utf-8' codec can't decode byte 0x90 in position 1: invalid start byte",
+        "occurred_at": "2026-11-06T01:30:52.200+08:00",
+        "pid": 21908,
+        "thread": "Thread-1 (_readerthread)",
+        "uptime_s": 0.9,
+        "uptime": "0s",
+        "app_version": "2.2.7",
+        "device_no": "909855591131795",
+        "robot_type": "robot_grinder_2h",
+        "robot_name": "研磨机器人",
+        "host": "subei-m01",
+        "os": "Windows 11",
+        "python": "3.12.7",
+        "thread_count": 3,
+        "mqtt_connected": false,
+        "ros_healthy": false,
+        "thread_name": "Thread-1 (_readerthread)",
+        "thread_id": 25524,
+        "thread_daemon": true
+      },
+      "recovered_at": null
+    }
+  ]
+}

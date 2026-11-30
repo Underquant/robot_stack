@@ -106,14 +106,12 @@ def setup(context):
         # cmd_vel_smoothed，恢复经 collision_monitor→定位门控→twist_mux→safety_guard
         # 的完整链路——不能让这个临时配置被当作正式运行状态。
         actions.append(LogInfo(msg='[enable_safety:=false] 安全层未启动：无急停/限速/避障保护，仅用于参数调试'))
-    actions += [
-        Node(package='rs_mission', executable='mission_manager', output='screen', parameters=[st]),
-        # 洗地全覆盖：规划 + 段控制（rs_navigation）
-        Node(package='rs_navigation', executable='coverage_node', name='coverage', output='screen',
+    actions.append(Node(package='rs_mission', executable='mission_manager', output='screen', parameters=[st]))
+    if get('start_coverage') == 'true':
+        actions.append(Node(package='rs_navigation', executable='coverage_node', name='coverage', output='screen',
              parameters=[str(share('rs_navigation') / 'config' / 'coverage.yaml'), st,
                          *([{'plan.sweep_angle': float(get('sweep_angle'))}] if get('sweep_angle') != 'auto' else []),
-                         *([{'plan.clean_width': float(get('clean_width'))}] if get('clean_width') != '' else [])]),
-    ]
+                         *([{'plan.clean_width': float(get('clean_width'))}] if get('clean_width') != '' else [])]))
     return actions
 
 
@@ -123,6 +121,7 @@ def generate_launch_description():
         DeclareLaunchArgument('model', default_value='diff_mid360'),
         DeclareLaunchArgument('pcd_path', description='先验地图 PCD（同名 .yaml/.pgm 自动加载）'),
         DeclareLaunchArgument('map_yaml', default_value=''),
+        DeclareLaunchArgument('start_coverage', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('start_nav2', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('controller', default_value='rpp', choices=['rpp', 'mppi']),
         DeclareLaunchArgument('enable_collision_monitor', default_value='false', choices=['true', 'false'],

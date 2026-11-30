@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 环境自检：单条检查项 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingVertical="@dimen/spacing_md">
+
+    <View
+        android:id="@+id/dotStatus"
+        android:layout_width="@dimen/dot_size_xs"
+        android:layout_height="@dimen/dot_size_xs"
+        android:layout_marginEnd="@dimen/spacing_md"
+        android:background="@drawable/indicator_dot_grey" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/tvItemName"
+            style="@style/TextAppearance.SB.Body"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="?attr/sb_text_primary"
+            tools:text="后端服务" />
+
+        <TextView
+            android:id="@+id/tvItemDetail"
+            style="@style/TextAppearance.SB.Caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_xxs"
+            android:textColor="?attr/sb_text_dim"
+            tools:text="HTTP 端口 8000 · 已运行 21分" />
+
+        <TextView
+            android:id="@+id/tvItemHint"
+            style="@style/TextAppearance.SB.Caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_xxs"
+            android:textColor="?attr/sb_accent_orange"
+            android:visibility="gone"
+            tools:text="插好雷达网线后重新自检"
+            tools:visibility="visible" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvItemValue"
+        style="@style/TextAppearance.SB.Label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="@dimen/spacing_md"
+        android:maxLines="1"
+        android:textColor="?attr/sb_text_secondary"
+        tools:text="运行中" />
+</LinearLayout>

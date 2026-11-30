@@ -1,8 +1,8 @@
 # robot_stack 系统技术文档
 
-> 版本：v0.3（rs_navigation 合并、运动控制 v4、低占用定位）
-> 适用：Ubuntu 22.04 + ROS 2 Humble；Livox Mid-360s；三轮差速洗地机（前置两驱动轮 + 后置万向轮）
-> 平台：x86 开发机 / Gazebo Fortress 仿真 / RK3588（8 GB / 64 GB）实车
+> 版本：v0.4（仿真模块已移除，专注实车部署；运动控制 2026-11-29 架构调整版 + 原地摆动修复）
+> 适用：Ubuntu 22.04 + ROS 2 Humble；Livox Mid-360；三轮差速研磨/清扫机器人（前置两驱动轮 + 后置万向轮）
+> 平台：x86 开发机（调试）/ RK3588（8 GB，实车机载）
 
 ---
 
@@ -11,26 +11,17 @@
 2. 软件架构与包结构
 3. 坐标系与 TF
 4. 数据流与话题总表
-5. 模块详解
-   - 5.1 传感器与驱动
-   - 5.2 FAST-LIO 里程计
-   - 5.3 lio_bridge
-   - 5.4 relocalization 全局定位
-   - 5.5 地图生成与管理
-   - 5.6 Nav2 导航配置
-   - 5.7 覆盖规划（Boustrophedon）
-   - 5.8 运动控制（轨迹 + 双闭环）
-   - 5.9 覆盖任务执行（Runner）
-   - 5.10 安全链路与调速
-   - 5.11 仿真
-6. 接口参考（服务 / 话题 / 消息）
-7. 理论基础
-8. 使用教程
-9. 测试方法
-10. 调参指南
-11. 部署到 RK3588
-12. 故障排查
-13. 已知局限与后续工作
+5. 定位模块详解（FAST-LIO → lio_bridge → relocalization）
+6. 导航 / 运动控制模块详解（coverage_node 控制循环）
+7. 覆盖规划（Boustrophedon）
+8. 安全链路与调速
+9. 接口参考
+10. 使用教程
+11. 测试方法
+12. 调参指南
+13. 部署到 RK3588
+14. 故障排查
+15. 变更记录（2026-11-29 架构调整与原地摆动修复）
 
 ---
 
@@ -41,71 +32,98 @@
 |---|---|
 | 建图 | FAST-LIO 激光惯性里程计 + 体素地图累积，一键导出 PCD / PGM / YAML |
 | 定位 | 先验点云上 KISS-Matcher 全局初值 + small_gicp 精配准；失定位 LIO 递推；低占用调度 |
-| 全覆盖清扫 | RViz 框选区域 → 弓字形规划（行末原地直角转弯）→ 高精度直线 / 原地转向执行 |
-| 点到点导航 | Nav2（SmacPlanner2D + RPP/MPPI），可用于非清扫任务 |
-| 安全 | 定位门控、collision_monitor（点云停车 / 减速区）、twist_mux 优先级、safety_guard 看门狗与硬限速 |
-| 仿真 | Gazebo Fortress 20×20 m 厂房，与实车同一套话题与算法 |
+| 全覆盖清扫 | RViz 框选区域 → 弓字形规划（行末原地直角转弯）→ 恒速直行 + 原地转向执行 |
+| 点到点导航 | Nav2（SmacPlanner2D + RPP/MPPI），可用于非清扫任务；覆盖作业中仅用于转移/绕障的全局规划 |
+| 安全 | 定位门控、collision_monitor（点云停车/减速区，当前临时关闭）、twist_mux 优先级、safety_guard 看门狗与硬限速（当前临时关闭，见第 15 节） |
 
 ### 1.2 设计原则
-- **仿真与实车只差输入格式与底盘**：话题名、TF、算法完全一致。
-- **单一数据源**：外参只在 `mount.yaml`（实车）/ URDF（仿真）定义；world 与真值地图由同一脚本生成。
-- **算法与 ROS 接线分离**：`rs_navigation/control`、`coverage`、`geometry`、`fusion` 为纯 Python，可离线单测。
-- **找根因，不掩盖**：例如 z 漂移通过启动时机与平地先验解决，而不是在下游抹平。
+- **单一数据源**：外参只在 `rs_bringup/config/mount.yaml` 定义，由 `static_transform_publisher` 发布；URDF 不再携带传感器外参（2026-11-29 移除仿真模块后，URDF 只描述车体几何）。
+- **算法与 ROS 接线分离**：`rs_navigation/control`、`coverage`、`geometry`、`fusion` 为纯 Python，可离线单测，不依赖 rclpy。
+- **电机自带速度闭环，上层不再做底层闭环**（2026-11-29 架构调整）：直行恒速阶跃给定，原地旋转恒定角速度（或 P 控制）给定，上层只做"贴线"的横向微调和到位判断，不再有 S 型/梯形轨迹规划、不再有速度环 PI、不再有摩擦前馈。
+- **找根因，不掩盖**：例如这次"原地摆动不收敛"问题，没有简单加大容差掩盖，而是追到 `_line_step` 对准分支缺执行延迟补偿的根因（详见第 15 节）。
+
+> 本版本已移除仿真（Gazebo/Ignition）相关的全部代码与配置：`rs_simulation` 包、`sim_overrides.yaml`、`mount_sim.yaml`、`mid360_sim.yaml`、URDF 里的 Gazebo 传感器插件、`system.sh`/`system.launch.py` 里的 `mode:=sim` 分支均已删除，只保留实车路径。`use_sim_time` 作为 Nav2 的标准参数接口被保留，但代码中已没有任何路径会把它设为 `true`。
 
 ---
 
 ## 2. 软件架构与包结构
 
 ### 2.1 分层
+
+```mermaid
+flowchart TB
+    subgraph task["任务层"]
+        cov["coverage_node<br/>(框选/规划/执行)"]
+        mission["mission_manager<br/>(航点任务)"]
+    end
+    subgraph plan["规划控制层"]
+        bou["Boustrophedon 规划"]
+        runner["CoverageRunner"]
+        seg["SegmentController"]
+        nav2["Nav2: planner_server /<br/>controller_server /<br/>collision_monitor(可选)"]
+    end
+    subgraph loc["定位层"]
+        lio["FAST-LIO"]
+        bridge["lio_bridge"]
+        reloc["relocalization<br/>(KISS-Matcher + small_gicp)"]
+    end
+    subgraph safe["安全层（enable_safety=true 时）"]
+        gate["定位门控"]
+        mux["twist_mux"]
+        guard["safety_guard"]
+        speedmgr["speed_manager / goal_hold"]
+    end
+    subgraph drv["驱动层"]
+        livox["livox_ros_driver2"]
+        chassis["grinder_remote /<br/>rs_drivers(chassis)"]
+    end
+
+    task --> plan --> loc
+    plan --> safe --> drv
+    loc --> drv
 ```
-┌───────────────────── 任务层 ─────────────────────┐
-│ coverage_node（框选/规划/执行）  mission_manager（航点任务）│
-├───────────────────── 规划控制层 ──────────────────┤
-│ Boustrophedon 规划 · CoverageRunner · SegmentController │
-│ Nav2：planner_server / controller_server / collision_monitor │
-├───────────────────── 定位层 ──────────────────────┤
-│ FAST-LIO → lio_bridge → relocalization（KISS-Matcher + small_gicp）│
-├───────────────────── 安全层 ──────────────────────┤
-│ 定位门控 → twist_mux → safety_guard ← speed_manager / goal_hold │
-├───────────────────── 驱动层 ──────────────────────┤
-│ livox_ros_driver2 · rs_drivers(chassis) │ Gazebo + ros_gz_bridge │
-└──────────────────────────────────────────────────┘
-```
+
+当前默认配置下 `enable_safety=false`、`enable_collision_monitor=false`（见第 15 节变更记录），`coverage_node` 的 `cmd_topic` 直接指向 `cmd_vel_out`，跳过安全层直连底盘——这是 2026-11-29 架构调整后用于现场调参的临时状态，正式上车清扫前必须改回安全链路（第 8 节有检查清单）。
 
 ### 2.2 包列表
 | 包 | 类型 | 内容 |
 |---|---|---|
-| `third_party/FAST_LIO` | C++ | 原版 hku-mars FAST-LIO（ROS2）+ 补丁（见 ROBOT_STACK_PATCHES.md） |
-| `third_party/livox_ros_driver2` | C++ | Livox 官方驱动（已切 ROS2 布局，直接 colcon） |
+| `third_party/FAST_LIO` | C++ | 原版 hku-mars FAST-LIO（ROS2）+ 补丁（见 `ROBOT_STACK_PATCHES.md`） |
+| `third_party/livox_ros_driver2` | C++ | Livox 官方驱动（ROS2 布局，直接 colcon） |
 | `rs_localization` | C++ | `lio_bridge`、`relocalization`、`local_registration.hpp`；内置 KISS-Matcher / ROBIN / PMC / small_gicp |
-| `rs_navigation` | Python | Nav2 配置与行为树；覆盖规划；运动控制；coverage_node |
+| `rs_navigation` | Python | Nav2 配置与行为树；覆盖规划；运动控制；`coverage_node` |
 | `rs_bringup` | CMake | launch、定位/安装/Livox 配置、RViz |
-| `rs_description` | CMake | URDF（车体；仿真时含雷达、IMU 与 Fortress 插件） |
-| `rs_simulation` | Python | 厂房 world、生成脚本、ros_gz_bridge 配置、`wait_for_sim_ready.py` |
-| `rs_safety` | Python | safety_guard、goal_hold、speed_manager、twist_mux 配置 |
-| `rs_drivers` | Python | 底盘驱动抽象（serial_v1 / mock），发布 `/wheel/odom` |
+| `rs_description` | CMake | URDF（车体几何；外参由 `mount.yaml` 的 static TF 发布，不再内置于 URDF） |
+| `rs_safety` | Python | `safety_guard`、`goal_hold`、`speed_manager`、`twist_mux` 配置 |
+| `rs_drivers` | Python | 底盘驱动抽象（`serial_v1` / `mock`），发布 `/wheel/odom`（当前控制链路已不使用它做反馈，见第 6 节） |
+| `grinder_remote` | Python | 实际在用的底盘驱动（Modbus RTU 串口），发布 `/wheel_rpm`、`/grinder/*`、`/chassis/state` |
 | `rs_mission` | Python | 航点任务状态机 + Nav2 执行器 |
-| `rs_interfaces` | msg/srv | MissionState、ChassisState、MissionCommand |
+| `rs_interfaces` | msg/srv | `MissionState`、`ChassisState`、`MissionCommand` |
 
-### 2.3 rs_navigation 内部结构
+### 2.3 rs_navigation 内部结构（2026-11-29 架构调整后）
 ```
 rs_navigation/
-├── control/                    纯 Python
-│   ├── profile.py              MotionProfile：S 型 / 梯形（静止→静止）
-│   ├── pid.py                  PI：积分限幅 + 条件积分防饱和
-│   ├── friction.py             FrictionFF：库仑·tanh + 粘滞
-│   └── segment_controller.py   SegmentController：直线 / 原地旋转段控制
+├── control/                    纯 Python，无 ROS 依赖，可离线单测
+│   ├── lateral.py              LateralController：直行段"贴线"横向微调（pid/lqr/mpc 可切换）
+│   └── segment_controller.py   SegmentController：
+│                                  _line_step()  恒速直行 + 横向微调 + 原地对准子状态
+│                                  _turn_step()  原地旋转（延迟预测 P 控制）
+│                                  _delayed_turn_p()  两者共用的延迟补偿核心（本次修复新增）
+│                                  _osc_stuck()       振荡卡住检测（本次修复新增）
 ├── coverage/
-│   ├── boustrophedon.py        CoveragePlanner
-│   ├── runner.py               CoverageRunner：步骤 → 动作状态机
-│   └── preview.py              离线预览（plan_preview）
-├── geometry.py                 GridView / simplify_path / find_rejoin
-├── fusion.py                   PoseFusion：全局位姿 ⊕ 轮速增量
+│   ├── boustrophedon.py        CoveragePlanner：弓字形规划
+│   ├── runner.py                CoverageRunner：步骤 → 动作状态机，失败重试/绕障/跳过
+│   └── preview.py               离线预览（plan_preview）
+├── geometry.py                  GridView / simplify_path / find_rejoin
+├── fusion.py                    PoseFusion：全局位姿 ⊕ IMU 角速度积分航向（2026-11-29 起不再用轮速）
 └── ros/
-    ├── coverage_node.py        ROS 接线 + 50 Hz 控制循环
-    ├── region_box.py           RViz 可拖拽矩形框
-    └── viz.py                  MarkerArray / Path 构造
+    ├── coverage_node.py         ROS 接线 + 50 Hz 控制循环
+    ├── twist_relay.py           安全层关闭时的最小话题转发（替代 topic_tools，避免额外系统依赖）
+    ├── region_box.py            RViz 可拖拽矩形框
+    └── viz.py                   MarkerArray / Path 构造
 ```
+
+> 已删除的旧文件（11-29 架构调整的产物，之前残留在仓库里未清理，这次一并移除）：`control/profile.py`（S 型/梯形轨迹）、`control/pid.py`（速度环 PI）、`control/friction.py`（摩擦前馈）——新架构假设电机自带速度闭环，不再需要这三者。
 
 ---
 
@@ -114,11 +132,11 @@ rs_navigation/
 ### 3.1 TF 树
 ```
 map ─(relocalization, 动态)→ odom ─(lio_bridge, 动态)→ base_footprint
-                                         └─(static)→ livox_frame ─(static)→ imu_link
+                                         └─(static, mount.yaml)→ livox_frame ─(static)→ imu_link
 ```
 | 变换 | 发布者 | 来源 |
 |---|---|---|
-| `base_footprint→livox_frame` | 实车 `mid360_mount.launch.py`；仿真 robot_state_publisher | `mount.yaml` / URDF |
+| `base_footprint→livox_frame` | `mid360_mount.launch.py`（static_transform_publisher） | `rs_bringup/config/mount.yaml` |
 | `livox_frame→imu_link` | 同上 | FAST-LIO `extrinsic_R/T` 的逆 |
 | `odom→base_footprint` | lio_bridge | FAST-LIO `/Odometry` |
 | `map→odom` | relocalization（建图时 lio_bridge 发单位阵） | 配准结果 |
@@ -143,236 +161,380 @@ p_odom  = ᵒT_c · p_camera_init          （/registered_scan 逐点变换）
 | 轮距 / 轮半径 | 0.34 m / 0.08 m（按实车标定） |
 | 万向轮 | 车尾，半径 0.035 m |
 
-非对称轮廓的后果：原地旋转扫过半径 0.375 m 的圆，覆盖规划与全局规划都要按外接圆留余量（见 5.6、5.7）。
+非对称轮廓的后果：原地旋转扫过半径 0.375 m 的圆，覆盖规划与全局规划都要按外接圆留余量（见第 7 节）。
 
 ---
 
 ## 4. 数据流与话题总表
 
 ### 4.1 主数据流
-```
-Mid-360 ─/livox/lidar,/livox/imu─▶ FAST-LIO ─/Odometry,/cloud_registered(camera_init)─▶ lio_bridge
-(仿真: Gazebo gpu_lidar ─ros_gz_bridge─▶ /livox/lidar(PointCloud2) ─▶ FAST-LIO lidar_type 5)
 
-lio_bridge ─▶ TF odom→base_footprint · /odom · /registered_scan(odom 系)
-relocalization ◀─ /registered_scan, /odom, 先验 PCD
-               ─▶ TF map→odom · /global_pose · /localization/ready · /localization/state
-
-coverage_node ◀─ /map, /global_pose, /wheel/odom, /global_costmap/costmap, /speed/current
-              ─▶ /cmd_vel_smoothed · /coverage/path · /coverage/markers · /coverage/state
-              ─▶ compute_path_to_pose（Nav2 全局规划，仅转移/绕障）
+```mermaid
+flowchart LR
+    lidar["Mid-360 雷达<br/>/livox/lidar (10Hz)"] --> lio["FAST-LIO"]
+    imu["Mid-360 IMU<br/>/livox/imu (200Hz)"] --> lio
+    lio -->|"/Odometry,<br/>/cloud_registered<br/>(camera_init系, ~10Hz)"| bridge["lio_bridge"]
+    bridge -->|"TF odom→base_footprint<br/>/odom, /registered_scan<br/>(odom系, ~10Hz)"| reloc["relocalization"]
+    reloc -->|"TF map→odom<br/>/global_pose (~10Hz，scheduled模式降到1~2Hz)<br/>/localization/ready, /localization/state"| cov["coverage_node"]
+    imu -->|"高频航向积分<br/>(替代/wheel/odom)"| cov
+    cov -->|"cmd_vel_out<br/>(默认直连，跳过安全层)"| chassis["grinder_remote<br/>(Modbus RTU)"]
+    chassis -->|"写指令10Hz<br/>轮速反馈8Hz"| motor["底盘电机<br/>(自带速度PID)"]
 ```
 
 ### 4.2 速度链
-```
-coverage_node ──────────────────────────────▶ cmd_vel_smoothed
-Nav2 controller/behavior ─▶ cmd_vel_nav ─▶ velocity_smoother ─▶ cmd_vel_smoothed
-cmd_vel_smoothed ─▶ collision_monitor ─▶ cmd_vel_localized ─▶ relocalization 门控(ready) ─▶ cmd_vel_gated
-cmd_vel_joy(100) / cmd_vel_gated(10) ─▶ twist_mux（locks: pause 255, nav_hold 50）─▶ cmd_vel_mux
-cmd_vel_mux ─▶ safety_guard（看门狗/限速/急停/雷达/定位）─▶ cmd_vel_out ─▶ 底盘 | Gazebo DiffDrive
-```
-coverage_node 绕过 velocity_smoother，原因是平滑器会扭曲 S 型曲线；collision_monitor、定位门控、safety_guard 仍全部生效。
 
-### 4.3 话题总表
+**当前默认（`enable_safety=false`，调参阶段）：**
+```
+coverage_node ──cmd_vel_out──▶ grinder_remote ──串口──▶ 底盘
+```
+
+**正式作业（`enable_safety=true` 时应恢复的完整链路）：**
+```
+coverage_node ──cmd_vel_smoothed──▶
+  [enable_collision_monitor=true] collision_monitor ──cmd_vel_localized──▶
+  [否则] twist_relay（绕过 collision_monitor）──cmd_vel_localized──▶
+relocalization 门控(ready) ──cmd_vel_gated──▶
+twist_mux(优先级：遥控100 > 导航10) ──cmd_vel_mux──▶
+safety_guard(急停/限速/看门狗) ──cmd_vel_out──▶
+grinder_remote ──串口──▶ 底盘
+```
+切回完整链路需要同时做两件事：① 启动参数加 `enable_safety:=true`（和/或 `enable_collision_monitor:=true`）；② 把 `coverage.yaml` 的 `cmd_topic` 改回 `cmd_vel_smoothed`。只改第①项、不改第②项，coverage 仍会跳过安全层直接写 `cmd_vel_out`。
+
+### 4.3 关键频率/延迟一览
+| 话题 | 期望频率 | 允许延迟 | 由谁判定超时 |
+|---|---|---|---|
+| `/livox/lidar` | 10 Hz | — | — |
+| `/livox/imu` | 200 Hz | — | — |
+| `/Odometry`、`/cloud_registered` | ~10 Hz | FAST-LIO 单帧处理应 < 0.1s | FAST-LIO 自身日志报 `falling behind` |
+| `/odom`、`/registered_scan` | ~10 Hz | lio_bridge 几乎不增加延迟（实测 <0.06s） | `safety_guard` 的 `lidar_timeout`（若 enable_safety） |
+| `/global_pose` | 10 Hz（`continuous`）或降频到 1~2 Hz（`scheduled`，默认） | 配准耗时 0.06~0.2s | coverage_node 的 `pose_timeout`（0.3s） |
+| `cmd_vel_out` | 50 Hz | — | `grinder_remote` 的 `cmd_timeout`（1.0s） |
+| `/wheel_rpm`、`/grinder/*_speed` | 8 Hz（硬件上限） | — | 仅供人工查看，不用于控制闭环 |
+
+**判断"正常"的经验法则**：`/global_pose` 用 `scheduled` 模式时本来就不是每帧都更新，低频率不代表故障，看 `/localization/state` 是否为 `TRACKING` 才是关键；串口每帧 ~20ms 是实测的硬件限制（见第 6.4 节），`poll_rate`/`write_rate` 调参前先确认预算公式。
+
+### 4.4 话题总表
 | 话题 | 类型 | 发布者 | QoS | 说明 |
 |---|---|---|---|---|
-| `/livox/lidar` | CustomMsg（实车）/ PointCloud2（仿真） | 驱动 / bridge | SensorData | 10 Hz |
-| `/livox/imu` | Imu | 驱动 / bridge | SensorData | 200 Hz |
+| `/livox/lidar` | CustomMsg | livox_ros_driver2 | SensorData | 10 Hz |
+| `/livox/imu` | Imu | livox_ros_driver2 | SensorData | 200 Hz，也是 coverage_node 高频航向积分源 |
 | `/Odometry` | Odometry | FAST-LIO | — | camera_init→body |
 | `/cloud_registered` | PointCloud2 | FAST-LIO | — | camera_init 系 |
 | `/odom` | Odometry | lio_bridge | — | odom→base_footprint |
 | `/registered_scan` | PointCloud2 | lio_bridge | SensorData | odom 系去畸变点云 |
-| `/global_pose` | PoseStamped | relocalization | — | map 系，随 /odom 频率 |
+| `/global_pose` | PoseStamped | relocalization | — | map 系 |
 | `/localization/ready` | Bool | relocalization | latched | 导航门控 |
 | `/localization/state` | String | relocalization | latched | INITIALIZING / TRACKING / DEAD_RECKONING / LOST |
-| `/global_map_cloud` | PointCloud2 | relocalization | latched | 先验地图显示 |
 | `/map` | OccupancyGrid | map_server / lio_bridge(建图) | latched | 栅格地图 |
-| `/wheel/odom` | Odometry | chassis / bridge | — | 50 Hz，速度环反馈 |
-| `/ground_truth/odom` | Odometry | bridge（仿真） | — | 仅评估 |
 | `/coverage/path` | Path | coverage_node | latched | 完整规划路线 |
 | `/coverage/markers` | MarkerArray | coverage_node | latched | 行/横移/转移/已完成/起终点/框 |
 | `/coverage/state` | String | coverage_node | latched | IDLE / PLANNED / RUNNING / PAUSED / DONE / FAILED |
 | `/coverage/active` | Bool | coverage_node | latched | goal_hold 用 |
+| `cmd_vel_out` | Twist | coverage_node（默认直连）/ safety_guard | — | 底盘最终收到的指令 |
+| `/wheel_rpm`、`/grinder/*_speed` | — | grinder_remote | — | 降频 ~2Hz/~8Hz，人工查看用，不参与闭环 |
 | `/speed/current` | String(JSON) | speed_manager | latched | `{"level","linear","angular"}` |
 | `/safety/state` | String | safety_guard | latched | OK / ESTOP / FAULT / NO_LOCALIZATION / NO_LIDAR |
-| `/chassis/state` | ChassisState | chassis | — | 电池、急停、故障 |
+| `/chassis/state` | ChassisState | grinder_remote | — | 电池、急停、故障 |
 
 ---
 
-## 5. 模块详解
+## 5. 定位模块详解（FAST-LIO → lio_bridge → relocalization）
 
-### 5.1 传感器与驱动
-- **Livox**：`livox_ros_driver2`，`xfer_format: 1`（CustomMsg），网络配置 `rs_bringup/config/mid360s_config.json`（`host_ip` 本机、`lidar_configs.ip` 雷达）。
-- **底盘**：`rs_drivers/chassis_node`，抽象类 `ChassisBackend`，实现 `open / write_wheel_speed / read`，用 `@register('name')` 注册。
-  - 订阅 `/cmd_vel_out`，差速逆解为左右轮速（含轮速饱和等比缩放），0.3 s 无指令输出 0；
-  - 轮速积分发布 `/wheel/odom`（50 Hz）与 `/chassis/state`；
-  - `serial_v1` 为示例协议，**需按实际底盘协议修改**。
+### 5.1 FAST-LIO：激光惯性里程计
 
-### 5.2 FAST-LIO 里程计
-原版 hku-mars FAST-LIO（ROS2 分支），补丁列表：
-
-| # | 补丁 | 参数 |
-|---|---|---|
-| 1 | 原生 TF 开关 | `publish.tf_en`（launch 设 false） |
-| 2 | 时间日志数组越界保护 | — |
-| 3 | 析构 `if (fp) fclose(fp)` | — |
-| 4 | `default_handler()` 跳过 NaN/Inf | 仿真 `lidar_type: 5` |
-| 5 | **平地先验**（3 行伪观测） | `ground.enable / height_sigma / tilt_sigma / init_delay` |
-| 6 | 输入队列上限 | `buffer.max_lidar / max_imu` |
-| 7 | 降采样点数上限 90000 | — |
-| 8 | 运行日志写满停止 | — |
-| 9 | 退化告警（有效点 < 10 %） | — |
-| 10 | aarch64 开启 OpenMP（3 线程） | CMake |
+- **输入**：`/livox/lidar`（10Hz）、`/livox/imu`（200Hz）
+- **输出**：`/Odometry`（camera_init→body，~10Hz）、`/cloud_registered`（camera_init 系点云）
+- **算法**：迭代误差状态卡尔曼滤波（IEKF）。状态：位置、姿态、外参、速度、陀螺/加计零偏、重力（S²）。预测用 IMU 积分；更新用每个激光点到 ikd-tree 局部平面的距离作为观测，`r = nᵀ(R·p + t) + d`，姿态用右扰动 `R·Exp(δθ)`。
+- **平地先验伪观测**（关键补丁）：启动静止时记录上方向 `u = −g/|g|`、高度 `c₀ = uᵀp`、车体系上方向 `b = R₀ᵀu`，每次更新追加高度残差 `r_h = uᵀp − c₀` 和两个倾角残差，抑制 z 方向漂移。**依赖车辆启动时真正静止 ≥ 2 秒**（`ground.init_delay`）。
+- **健康标准**：输出频率贴近输入雷达帧率（10Hz）；日志不出现 `falling behind`、退化告警；z 在静止/慢速移动时应稳定（波动 < 几厘米）。
+- **异常排查**：频率低 → 检查是否用了 `mid360_rk3588.yaml`（而不是 PC 版配置）；z 持续漂移 → 检查启动时车是否真正静止了 2 秒以上；完全没输出 → 先查 `/livox/lidar`、`/livox/imu` 本身有没有数据。
 
 配置文件：
-| 文件 | 用途 | 关键差异 |
+| 文件 | 平台 | 关键差异 |
 |---|---|---|
-| `mid360_real.yaml` | 实车 PC | `lidar_type: 1`，固定外参，体素 0.5 |
-| `mid360_sim.yaml` | 仿真 | `lidar_type: 5`，`point_filter_num: 1`，`blind: 0.3` |
-| `mid360_rk3588.yaml` | 实车 RK3588 | 体素 0.4，`cube_side_length: 200`，`det_range: 40`，`point_filter_num: 4` |
+| `mid360_real.yaml` | 实车 PC | 固定外参，体素 0.5 |
+| `mid360_rk3588.yaml` | 实车 RK3588 | 体素 0.4，`cube_side_length: 200`，`det_range: 40`，`point_filter_num: 4`（低算力裁剪） |
 
-### 5.3 lio_bridge
-- 输入：`/Odometry`（camera_init→body）、`/cloud_registered`（camera_init）
-- 输出：TF `odom→base_footprint`、`/odom`、`/registered_scan`
-- 建图模式（`mapping:=true`）：额外发布 `map→odom = I`、`/global_pose`、`/map`、`/global_map_cloud`；八叉树体素质心累积全局点云；服务 `/save_map`（PCD + PGM + YAML，目录 `maps/map_<时间戳>/`）、`/save_pcd`。
-- 栅格投影算法见 5.5。
+### 5.2 lio_bridge
 
-### 5.4 relocalization 全局定位
+- **输入**：`/Odometry`、`/cloud_registered`
+- **输出**：TF `odom→base_footprint`、`/odom`、`/registered_scan`（odom 系）
+- **健康标准**：延迟很小（实测 <0.06s），输出频率应与输入基本一致。如果 `/registered_scan` 比 `/cloud_registered` 晚很多，先怀疑是两个订阅取样时机不同步（帧间隔误差），而不是代码延迟。
+- 建图模式（`mapping:=true`）：额外发布 `map→odom = I`、`/map`、`/global_map_cloud`；服务 `/save_map`（PCD + PGM + YAML）。
 
-#### 5.4.1 状态机
+### 5.3 relocalization 全局定位
+
+#### 5.3.1 状态机
+
+```mermaid
+stateDiagram-v2
+    [*] --> INITIALIZING
+    INITIALIZING --> TRACKING: 全局配准成功<br/>(KISS-Matcher + small_gicp 验证通过)
+    TRACKING --> DEAD_RECKONING: 连续失败 ≥ max_tracking_failures(3)<br/>或超过 tracking_timeout(2.0s)
+    DEAD_RECKONING --> TRACKING: 局部重匹配成功
+    DEAD_RECKONING --> LOST: 超过 dead_reckoning.timeout(60s)<br/>或 max_distance(15m)
+    LOST --> TRACKING: 全局重定位成功
 ```
-INITIALIZING ──全局配准/提示配准成功──▶ TRACKING
-TRACKING ──连续失败 ≥ max_tracking_failures 或超过有效期──▶ DEAD_RECKONING
-DEAD_RECKONING ──局部重匹配成功──▶ TRACKING
-DEAD_RECKONING ──超过 60 s 或 15 m──▶ LOST ──全局配准──▶ TRACKING
-```
-| 状态 | map→odom | /global_pose | ready |
+
+| 状态 | map→odom | /global_pose | /localization/ready |
 |---|---|---|---|
 | INITIALIZING | 不发布 | 不发布 | false |
 | TRACKING | 当前估计 | 发布 | true |
-| DEAD_RECKONING | 保持最后有效值 | 发布（LIO 递推） | true |
-| LOST | 保持（`hold_tf_when_lost`） | 不发布 | false |
+| DEAD_RECKONING | 保持最后有效值（LIO 递推） | 发布 | true |
+| LOST | 保持（`hold_tf_when_lost: true`） | 不发布 | false |
 
-#### 5.4.2 配准流程
-- **全局初始化**：缓存 `global_scan_count` 帧拼接 → KISS-Matcher（FPFH + ROBIN 最大团 + GNC）得初值 → small_gicp 6 自由度精配准（整张地图）→ 重叠率 ≥ `min_overlap` 才接受。
-- **提示初始化**（仿真出生点、`/initialpose`、递推重匹配）：以提示为中心，yaw 偏差 `[0, ±0.35, ±0.7]` 多假设 GICP，取重叠率最高者。
-- **跟踪**：最近 `tracking_scan_count` 帧，以上次 map→odom 为初值；局部子图 + 平地 4 自由度；单次修正超过 `max_tracking_translation / rotation` 拒绝；接受时低通 `tf_smoothing`。
+#### 5.3.2 配准流程
 
-#### 5.4.3 低占用模式（`mode`）
+```mermaid
+flowchart TD
+    start(["relocalization 启动"]) --> init["INITIALIZING:<br/>缓存 global_scan_count(8) 帧拼接"]
+    init --> kiss["KISS-Matcher 全局配准<br/>(FPFH特征 + ROBIN最大团剔除外点 + GNC鲁棒求解)"]
+    kiss -->|"inliers < kiss_min_inliers(12)"| reject["拒绝，日志打印 rejected 原因<br/>等待下一批 scan 重试"]
+    reject --> kiss
+    kiss -->|"inliers ≥ 12"| gicp["small_gicp 精配准<br/>(4自由度：锁定 roll/pitch/z)"]
+    gicp -->|"重叠率 < min_overlap(0.45)"| reject
+    gicp -->|"重叠率 ≥ 0.45"| tracking["进入 TRACKING<br/>发布 map→odom, /global_pose, ready=true"]
+    tracking --> sched{"mode=scheduled?<br/>(默认)"}
+    sched -->|是| trigger["按距离(0.8m)/角度(20°)/<br/>最长间隔(3s)触发配准<br/>最高2Hz，失败0.5s重试"]
+    sched -->|continuous| cont["每 250ms 配准一次"]
+    trigger --> track_gicp["局部子图(15m半径) + 平地4DOF GICP<br/>以上次 map→odom 为初值"]
+    cont --> track_gicp
+    track_gicp -->|"单次修正超过<br/>max_tracking_translation/rotation"| fail_cnt["判定失败，累计计数"]
+    track_gicp -->|"修正量正常"| smooth["低通 tf_smoothing(0.3/0.7)<br/>更新 map→odom"]
+    smooth --> tracking
+    fail_cnt -->|"连续失败 ≥ 3<br/>或超时 2.0s"| dr["DEAD_RECKONING<br/>LIO递推 + 0.5s周期重匹配"]
+    dr -->|"重匹配成功"| tracking
+    dr -->|"超过60s或15m"| lost["LOST<br/>ready=false, 保持最后TF"]
+    lost --> kiss
+```
+
+- **全局初始化**（INITIALIZING / LOST 后重新定位）：缓存 `global_scan_count` 帧拼接 → KISS-Matcher 得初值 → small_gicp 6 自由度精配准（整张地图）→ 重叠率 ≥ `min_overlap` 才接受。
+- **提示初始化**（`/initialpose`、递推重匹配）：以提示为中心，yaw 偏差 `yaw_search`（默认 `[0, ±0.35, ±0.7]`）多假设 GICP，取重叠率最高者。
+- **跟踪**（TRACKING / DEAD_RECKONING 中）：最近 `tracking_scan_count`（3）帧，以上次 map→odom 为初值；局部子图（`submap.radius=15m`）+ 平地 4 自由度；单次修正超过 `max_tracking_translation`(0.75m) / `max_tracking_rotation`(0.26rad) 拒绝；接受时低通 `tf_smoothing`。
+
+#### 5.3.3 低占用模式（`mode`）
 | 模式 | 配准触发 | 用途 |
 |---|---|---|
-| `continuous` | 每 250 ms | 原行为，PC 调试 |
-| `scheduled`（默认） | 走过 0.8 m / 转过 20° / 静止 3 s；最高 2 Hz；失败 0.5 s 重试 | 实车、RK3588 |
-| `init_only` | 仅初始化；`/relocalization/correct` 手动 | 短任务、调试 |
+| `continuous` | 每 250 ms | PC 调试 |
+| `scheduled`（默认） | 走过 0.8 m / 转过 20° / 静止超过 3s；最高 2 Hz；失败 0.5 s 重试 | 实车、RK3588 |
+| `init_only` | 仅初始化；`/relocalization/correct` 手动触发 | 短任务、调试 |
 
-组件（`local_registration.hpp`）：
-- `RegistrationScheduler`：触发判定与失败重试；
-- `LocalSubmap`：15 m 半径子图，KD 树缓存，移动 > 3 m 才重建；
-- `align_gicp(planar)`：`RestrictDoFFactor` 锁定 roll / pitch / z。
+组件（`local_registration.hpp`）：`RegistrationScheduler`（触发判定与失败重试）、`LocalSubmap`（15m 半径子图，KD 树缓存，移动 > 3m 才重建）、`align_gicp(planar)`（`RestrictDoFFactor` 锁定 roll/pitch/z）。
 
-### 5.5 地图生成与管理
-- **在线导出**：lio_bridge `/save_map`。
-- **离线重投影**：`tools/pcd2pgm_clean.py`，与在线同一算法，支持 `--crop` 等参数。
-- **仿真真值地图**：`generate_factory.py` 同时生成 world 与地图。
+---
 
-**栅格投影算法**：
-1. 局部地面：0.5 m 粗格取第 3 低点，再取 `ground_window` 邻域最小值；
-2. 障碍：相对局部地面高度 ∈ [`min_z`, `max_z`]，每格点数 ≥ `min_points`；
-3. 去孤立：8 邻域连通块 < `min_cluster_cells` 删除；
-4. 自由区：观测到地面的格为 free，可膨胀 `free_dilation` 格；其余 unknown。
+## 6. 导航 / 运动控制模块详解（coverage_node 控制循环）
 
-### 5.6 Nav2 导航配置（`nav2_lowspeed.yaml`）
-| 组件 | 配置 |
-|---|---|
-| 全局规划 | SmacPlanner2D，`cost_travel_multiplier: 3.0` |
-| 全局代价地图 | `robot_radius: 0.40`（≥ 外接圆），膨胀 0.90 m，静态层 + 点云障碍层 |
-| 局部代价地图 | 真实轮廓，VoxelLayer 5×5 m，点云 `/registered_scan`，`sensor_frame: livox_frame` |
-| 控制器 | RPP（默认）/ MPPI（`controller:=mppi`），`use_collision_detection: false` |
-| collision_monitor | 停车多边形（车体外扩约 5 cm）、减速多边形（前方 0.5 m，40 %） |
-| goal checker | `general_goal_checker`（0.15 m）、`precise_goal_checker`（0.05 m） |
-| 行为树 | 1 Hz 重规划，恢复：清图 → 等待 → 后退 → 旋转 |
+> 本节是 2026-11-29 架构调整后改动最大、也是这次"原地摆动不收敛"问题的核心模块。架构要点：**电机自带速度 PID，上层不再做底层闭环**——直行段恒速阶跃给定，原地旋转恒定角速度（或 P 控制）给定，只做"贴线"的横向微调和到位判断；原地旋转独立成状态（"先转圈再直行"，不再是连续轨迹跟踪）。
 
-覆盖清扫中，Nav2 只用于**全局规划**（转移与绕障路径），执行由 coverage_node 的段控制器完成。
+### 6.1 位姿融合（fusion.py）
 
-### 5.7 覆盖规划（Boustrophedon）
+不再用 `/wheel/odom` 做高频位姿外推（电机控制协议优先保证 `cmd_vel` 执行，轮速反馈这条支路让不出更多串口带宽），改为只用 IMU 角速度积分航向（高频、不占串口带宽），位置仍锚定在最近一次 `/global_pose`（~10Hz）不做外推。
+
+```mermaid
+flowchart LR
+    imu["/livox/imu<br/>角速度 (50Hz 订阅)"] -->|"add_imu()"| acc["累积 yaw_acc<br/>(从上次 /global_pose 时刻起)"]
+    gp["/global_pose<br/>(~10Hz 或 scheduled 降频)"] -->|"add_global()"| fuse["融合：<br/>fused_yaw = imu_yaw + global_weight·(global_yaw - imu_yaw)<br/>(global_weight=0.15，低通，见 6.1.1)"]
+    acc --> fuse
+    fuse --> pose["pose() 返回 (x, y, fused_yaw)<br/>x,y 直接用最近 /global_pose，不外推"]
+```
+
+#### 6.1.1 `fusion_global_weight` 低通融合（2026-11-29 修复"只旋转不前进"）
+
+旧版每次收到 `/global_pose` 都无条件把累积 yaw 重置成本次配准的 yaw。`relocalization` 在 `scheduled` 模式下配准不是恒定节奏，车快速旋转时配准结果本身滞后/带噪声，于是每次新 `/global_pose` 一来，刚刚转过的角度就被"报告的 yaw"覆盖掉重新开始积分，`_turn_step` 算出来的误差在"真实转了多少"和"配准报告转了多少"之间来回跳，永远收不到 `yaw_tol` 容差内。
+
+修复：全局位姿到达时做加权融合（低通），而不是直接覆盖：
+```python
+imu_yaw = wrap(anchor_yaw + yaw_acc)                       # IMU 积分认为现在的 yaw
+fused_yaw = wrap(imu_yaw + global_weight * wrap(global_yaw - imu_yaw))
+```
+`global_weight=0.15` 表示每次全局配准只纠正 15% 偏差，主要信任 IMU 积分；旧版等效 `global_weight=1.0`。
+
+### 6.2 SegmentController 状态机
+
+每段都是"静止→静止"：`Line(a→b)` 直行段，或 `Turn(→heading)` 原地旋转段。上层 `coverage_node`/`CoverageRunner` 按 `('turn', heading)` / `('line', a, b, kind)` / `('plan', goal, heading)` 驱动。
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE: kind=None
+    IDLE --> TURN_RUNNING: start_turn(yaw_now, target)
+    IDLE --> LINE_RUNNING: start_line(a, b)
+    TURN_RUNNING --> TURN_RUNNING: update() 未到位，继续
+    LINE_RUNNING --> LINE_RUNNING: update() 未到位，继续
+    TURN_RUNNING --> DONE: |err|<yaw_tol 且实测静止<br/>持续 settle_time(0.25s)
+    LINE_RUNNING --> DONE: remain<goal_tol 且实测静止<br/>持续 settle_time(0.25s)
+    TURN_RUNNING --> BLOCKED: 单步lag 或 振荡卡住(_osc_stuck)<br/>累计超过 stall_time(4s)
+    LINE_RUNNING --> BLOCKED: 同上（drive子状态）或<br/>对准子状态振荡卡住
+    DONE --> IDLE: stop() / 上层取下一动作
+    BLOCKED --> IDLE: stop() / CoverageRunner 触发绕障重试
+```
+
+### 6.3 `_line_step`：直行段内部双子状态
+
+直行段内部还分两个子状态：**对准**（航向偏差过大时原地修航向，不前进）和 **drive**（恒速前进 + 横向微调）。这正是这次 bug 所在的分支。
+
+```mermaid
+flowchart TD
+    enter(["_line_step() 每次 update 调用"]) --> calc["计算 psi(航向误差) = yaw - heading<br/>e(横向误差，左正)<br/>remain(剩余距离)"]
+    calc --> hold{"_align_hold ≥<br/>align_min_hold(0.8s)?<br/>(防抖，2026-11-29再次修正新增)"}
+    hold -->|否，冷却期内| keep["维持当前 _aligned 状态不变"]
+    hold -->|是| check{"|psi| 与阈值比较"}
+    check -->|"|psi| > align_tol(0.35rad≈20°)<br/>且当前_aligned=True"| toalign["_aligned = False<br/>重置 _align_hold=0"]
+    check -->|"|psi| < align_release(0.20rad≈11.5°)<br/>且当前_aligned=False"| todrive["_aligned = True<br/>重置 _align_hold=0"]
+    check -->|否则| keep
+    toalign --> drive_check
+    todrive --> drive_check
+    keep --> drive_check
+    drive_check{"_aligned 且<br/>remain>goal_tol?"}
+    drive_check -->|是 drive子状态| driving["v_cmd = ±v_cmd(恒速)<br/>w_corr = LateralController.update(e, psi, v, dt)<br/>(pid/lqr/mpc 贴线微调)"]
+    drive_check -->|否 对准子状态| aligning["v_cmd = 0<br/>w_corr = _delayed_turn_p(-psi, w_meas, meas_ok, align_release)<br/>(2026-11-29本次修复：复用turn_step同款延迟补偿，<br/>注意符号取反——见6.4)"]
+    driving --> lag_check1["lag_drive = 推进速度不足 start_grace 后仍 < 期望30%"]
+    aligning --> lag_check2["lag_align = _osc_stuck(seg_t, psi, align_release)<br/>(本次修复新增，见6.5)"]
+    lag_check1 --> ret(["返回 (v_cmd, w_corr, remain, lag)"])
+    lag_check2 --> ret
+```
+
+**这次问题的根因**：修复前，`aligning` 分支用的是裸比例控制 `w_corr = clamp(-kp_psi·psi, ±w_cmd)`，没有执行延迟补偿。真实电机响应延迟 0.3~0.5s 下，指令翻转后车还要晚 0.3~0.5s 才真正响应，于是 `psi` 在 `align_tol`/`align_release` 两个阈值之间来回踏空，车反复横跳在"该不该进入 drive"的判定边界上——摆动 ±5~6°、持续近 80 秒不收敛，也不会被判堵转（旧卡住检测的漏洞，见 6.5）。
+
+### 6.4 `_delayed_turn_p`：带执行延迟预测的 P 控制（`_turn_step` 与对准子状态共用）
+
+```mermaid
+flowchart TD
+    enter(["_delayed_turn_p(err, w_meas, meas_ok, tol)"]) --> pred["e_pred = err - w_meas·turn_delay(0.4s)<br/>(按'现在刹车'一个延迟后会停在哪里预测)"]
+    pred --> doneband{"|err|<tol 且<br/>|w_meas|<stop_w_turn(0.03) ?"}
+    doneband -->|是| zero["w_cmd = 0"]
+    doneband -->|否| kpcheck{"kp_turn > 0 ?<br/>(=1.2，P模式；0=旧bang-bang仅供对比)"}
+    kpcheck -->|是| pctrl["w_cmd = clamp(kp_turn·e_pred, ±w_cmd)"]
+    pctrl --> deadzone{"|w_cmd| < w_min(0.04)<br/>且 |err|>tol ?"}
+    deadzone -->|是，死区内| lift["抬到 w_min，方向取 e_pred 符号<br/>(避免电机响应不到的死区)"]
+    deadzone -->|否| pctrl_out["直接用 w_cmd"]
+    kpcheck -->|否| bangbang["w_cmd = ±w_cmd (恒速阶跃，旧逻辑)"]
+    zero --> ret(["return w_cmd"])
+    lift --> ret
+    pctrl_out --> ret
+    bangbang --> ret
+```
+
+**误差符号约定（本次修复中实际踩过的坑）**：此函数的 `err` 语义是"目标 − 当前"（为正时应往正方向转去追目标），与 `_turn_step` 的 `err = wrap(target - yaw)` 天然吻合；但 `_line_step` 对准分支里的 `psi = wrap(yaw - heading)` 是"当前 − 目标"，符号相反，调用时必须取 `-psi` 传入，否则会转向误差增大的方向（闭环仿真复现过：不取负号时车会一直饱和转到 90°+ 收不回来）。
+
+### 6.5 `_osc_stuck`：振荡卡住检测（本次修复新增，双保险）
+
+```mermaid
+flowchart TD
+    enter(["_osc_stuck(t_now, err, tol)<br/>每次 update 调用"]) --> push["窗口追加 (t_now, |err|)<br/>丢弃超过 osc_window(2.5s) 的旧样本"]
+    push --> tolcheck{"|err| < tol ?"}
+    tolcheck -->|是，已在容差内| clear["清空窗口<br/>return False(不卡住)"]
+    tolcheck -->|否| full{"窗口已覆盖<br/>≥ osc_window×0.8 时长?"}
+    full -->|否，样本不够| notyet["return False<br/>(暂不判定)"]
+    full -->|是| progress["actual_progress = 窗口起点|err| - 当前|err|<br/>expected_progress = w_cmd × 窗口时长 × osc_min_progress(0.3)<br/>(绝对收敛量阈值，不是相对百分比！)"]
+    progress --> cmp{"actual_progress <<br/>expected_progress ?"}
+    cmp -->|是，净收敛不足| stuck["return True (判定振荡卡住)"]
+    cmp -->|否，收敛正常| ok["return False"]
+```
+
+旧卡住检测只比较"这一步 `|err|` 是否比上一步小"：车在目标附近来回摆动时，`|err|` 本来就会一会儿变大一会儿变小，偶然某一步比上一步略小就会让判断为 `False`，`frozen` 计时器被清零，`stall_time`（4秒）永远攒不满——这正是"持续在容差外摆动、却近 80 秒都不报堵转"的直接原因。
+
+**为什么用绝对收敛量、不用相对百分比**（本次修复中发现并修正的第二个坑）：如果改成"相对初始误差的收敛百分比"，179° 这种大角度目标的正常匀速转向会被误判——`w_cmd=0.2rad/s` 恒速转向，2.5s 窗口只能走 0.5rad，相对 179°≈3.12rad 的初始误差只有 16% 收敛比例，若用相对百分比阈值（30%）判断会被误判为卡住。改为绝对量（`w_cmd × 窗口时长 × osc_min_progress`，按恒速应该走完的绝对角度）后，大小目标都能正确判断。
+
+### 6.6 控制循环总览（coverage_node._control_tick，50Hz）
+
+```mermaid
+sequenceDiagram
+    participant Timer as 定时器(50Hz)
+    participant Node as coverage_node
+    participant Fusion as PoseFusion
+    participant Runner as CoverageRunner
+    participant Ctrl as SegmentController
+    participant Chassis as grinder_remote
+
+    Timer->>Node: _control_tick()
+    Node->>Fusion: pose()
+    alt 位姿过期(pose_timeout=0.3s)
+        Node->>Chassis: cmd_vel_out = 0 (原地等)
+    else 位姿有效
+        alt ctrl.kind is None (当前无段在跑)
+            Node->>Runner: next_action(yaw_now)
+            Runner-->>Node: ('turn',h) / ('line',a,b,kind) / ('plan',goal,h)
+            Node->>Ctrl: start_turn() / start_line()
+        else 有段在跑
+            Node->>Fusion: velocity (IMU角速度)
+            Node->>Ctrl: update(pose, v_meas, w_meas, dt=1/50, meas_ok)
+            Ctrl-->>Node: (v, w, status)
+            Node->>Chassis: cmd_vel_out = (v, w)
+            alt status in (DONE, BLOCKED)
+                Node->>Runner: on_result(status==DONE)
+                Note over Runner: BLOCKED时触发绕障/重试/跳过逻辑(见第7.4节)
+            end
+        end
+    end
+```
+
+---
+
+## 7. 覆盖规划（Boustrophedon）
+
+### 7.1 规划流程
 输入：栅格地图、机器人位置、矩形区域、起点角。输出：`Step` 序列（`sweep / lateral / transit / turn`）。
 
-流程：
-1. **可行域**：地图原始分辨率上腐蚀两次
-   - 行驶区：半宽 + `drive_margin`；
-   - 旋转区：外接圆半径 + `turn_margin`；
-   - 起点区：≥ `start_clearance`；
-   - 再降采样到 `plan_resolution`，与矩形区域求交，只保留与起点连通部分。
-2. **清扫方向**：`sweep_angle` 指定，或在 0–180° 搜索使行段数最少的方向。
-3. **单元分解**：扫描线区间分裂 / 合并处切分单元。
-4. **行距自适应**：每单元行数 = ⌈宽度 / 最大行距⌉ + 1，均分，首末行贴边；最大行距 = `clean_width·(1−overlap)`。
-5. **行端点**：起点、终点、直角转弯点都必须在旋转区内；转弯不可行处改为平滑转移。
-6. **单元排序**：从起点角开始，贪心选入口最近的单元；最远角所在单元最后。
-7. **首行**：首单元中第一条有起点安全点的行作为首行，贴墙行移到单元最后补扫。
+```mermaid
+flowchart TD
+    a["可行域计算：<br/>行驶区=半宽+drive_margin腐蚀<br/>旋转区=外接圆半径+turn_margin腐蚀<br/>起点区≥start_clearance"] --> b["降采样到 plan_resolution<br/>与矩形区域求交，只保留与起点连通部分"]
+    b --> c["清扫方向：sweep_angle 指定，<br/>或 0~180° 搜索使行段数最少的方向"]
+    c --> d["单元分解：扫描线区间分裂/合并处切分单元"]
+    d --> e["行距自适应：每单元行数=⌈宽度/最大行距⌉+1<br/>最大行距=clean_width·(1-overlap)"]
+    e --> f["行端点：起点/终点/直角转弯点必须在旋转区内<br/>不可行处改为平滑转移"]
+    f --> g["单元排序：从起点角贪心选入口最近单元<br/>最远角所在单元最后"]
+    g --> h["首行选取：首单元中第一条有起点安全点的行作首行<br/>贴墙行移到单元最后补扫"]
+    h --> out(["输出 Step 序列"])
+```
 
-### 5.8 运动控制（轨迹 + 双闭环）
-每段都是"静止→静止"：直线 `Line(a→b)` 或原地旋转 `Turn(→heading)`。
-
-**上层：轨迹**
-- `MotionProfile(D, v_max, a_max, j_max)`：j_max > 0 为 7 段 S 型，≤ 0 为梯形；距离不足时二分求峰值速度；`sample(t) → (s, v, a)`。
-- 前馈：`u_ff = v_ref + τ·a_ref + FrictionFF(v_ref)`。
-
-**下层：双闭环**
-- 位置环
-  - 纵向：`v_ref = v_ff + clamp(kp_s·(s_ref − s))`
-  - 横向（过阻尼）：`w = −k1·ψ − (k1/2ζ)²·e / v`
-  - 旋转：`w_ref = w_ff + clamp(kp_yaw·(θ_ref − θ))`
-- 速度环：`PI(v_ref − v_meas)`，积分限幅 + 条件积分（输出饱和且误差同向时不累积）；轮速超时退化为纯前馈。
-
-**辅助机制**
-| 机制 | 作用 |
-|---|---|
-| 时延外推 | 位姿按实测速度外推 `pose_latency` |
-| 执行器前馈 | `actuator_tau · a_ref` 抵消一阶滞后 |
-| 时间缩放 | 落后参考 > `track_err_max` 时冻结曲线时间；累计 > `stall_time` → BLOCKED |
-| 完成判定 | 曲线结束 + 误差 < 容差 + 实测静止持续 `settle_time` |
-| 融合位姿 | 全局位姿 ⊕ 轮速增量（50 Hz） |
-
-### 5.9 覆盖任务执行（CoverageRunner）
+### 7.2 覆盖任务执行（CoverageRunner）
 | Step | 展开动作 |
 |---|---|
 | sweep / lateral | `turn(heading)` → `line(a, b)` |
 | turn | `turn(heading)` |
 | transit | `plan(goal)` → Nav2 全局路径 → `simplify_path` 拉直 → 每段 `turn + line` → 末端 `turn(下一行方向)` |
 
-失败处理：
-- 清扫行 BLOCKED → `find_rejoin` 找障碍后方连续 0.8 m 空闲点 → `plan(rejoin)` 绕行 → 对正 → 继续本行剩余；
-- 转移段 BLOCKED → 从当前位置重新规划同一目标；
-- 同一步重试 `max_retries` 次后跳过；连续跳过 `max_skips` 次 → FAILED。
+### 7.3 失败处理
 
-### 5.10 安全链路与调速
-| 组件 | 功能 |
-|---|---|
-| 定位门控 | relocalization 在 `ready=false` 时拦截导航速度 |
-| collision_monitor | 直接读点云：停车区立即停，减速区 40 % |
-| twist_mux | 遥控（100）> 导航（10）；锁：`safety/pause`（255）、`nav_hold`（50） |
-| goal_hold | 无任务时锁导航；`/coverage/active=true` 时解锁 |
-| safety_guard | 0.25 s 看门狗；硬限速；急停/故障/雷达掉线/无定位停车；参数可在线改 |
-| speed_manager | 一次设置同时下发 RPP、velocity_smoother、Nav2 speed_limit、旋转速度、safety_guard、coverage |
-
-调速档位：slow 0.20 / normal 0.35 / fast 0.50 m/s；`speed:=auto` 时仿真 0.8、实车 normal。
-
-### 5.11 仿真
-| 部件 | Fortress 插件 | ROS 话题 |
-|---|---|---|
-| 差速底盘 | DiffDrive | `/cmd_vel_out` → `/model/robot/cmd_vel` |
-| 轮速 | DiffDrive | `/wheel/odom` |
-| Mid-360 | gpu_lidar 900×24，-7.22°~55.22° | `/livox/lidar`（PointCloud2） |
-| IMU | imu 200 Hz | `/livox/imu` |
-| 真值 | OdometryPublisher | `/ground_truth/odom` |
-
-启动顺序：Gazebo → `wait_for_sim_ready.py`（时钟、点云、IMU 静止 3 s）→ FAST-LIO / 定位 / Nav2 / RViz。
+```mermaid
+flowchart TD
+    seg["line 段 BLOCKED"] --> findr["find_rejoin(a, b)<br/>找障碍后方连续 rejoin_clear(0.8m) 空闲点"]
+    findr -->|找到| detour["plan(rejoin) 绕行 → 对正 → 继续本行剩余"]
+    findr -->|没找到| skip1["本步跳过(skip)"]
+    transit["transit 段 BLOCKED"] --> replan["从当前位置重新规划同一目标"]
+    anyact["任意动作失败"] --> retrycheck{"重试次数 > max_retries(2)?"}
+    retrycheck -->|是| skip2["跳过本步(skip)，skips+1"]
+    retrycheck -->|否| retry["原地重试"]
+    skip1 --> skipcheck
+    skip2 --> skipcheck
+    skipcheck{"连续跳过 > max_skips(3)?"}
+    skipcheck -->|是| failed(["整体任务 FAILED"])
+    skipcheck -->|否| cont(["继续下一步"])
+```
 
 ---
 
-## 6. 接口参考
+## 8. 安全链路与调速
 
-### 6.1 服务
+| 组件 | 功能 | 当前默认状态 |
+|---|---|---|
+| 定位门控 | relocalization 在 `ready=false` 时拦截导航速度 | 随安全层一起关闭 |
+| collision_monitor | 直接读点云：停车区立即停，减速区 40% | **关闭**（`enable_collision_monitor=false`，2026-11-28 点云延迟根因未查清，临时绕过） |
+| twist_mux | 遥控（100）> 导航（10）；锁：`safety/pause`（255）、`nav_hold`（50） | **不启动**（`enable_safety=false`） |
+| goal_hold | 无任务时锁导航；`/coverage/active=true` 时解锁 | 不启动 |
+| safety_guard | 0.25s 看门狗；硬限速；急停/故障/雷达掉线/无定位停车 | 不启动 |
+| speed_manager | 统一下发 RPP、Nav2 speed_limit、旋转速度、safety_guard、coverage 的速度档位 | 不启动 |
+
+> **上车清扫前必须检查清单**：① `enable_safety:=true`；② `enable_collision_monitor:=true`（或至少确认点云延迟根因已查清）；③ `coverage.yaml` 的 `cmd_topic` 改回 `cmd_vel_smoothed`。三项缺一，安全链路就形同虚设。
+
+调速档位：`slow` 0.20 / `normal` 0.35 / `fast` 0.50 m/s；`speed:=auto` 默认 `normal`。
+
+---
+
+## 9. 接口参考
+
+### 9.1 服务
 | 服务 | 类型 | 说明 |
 |---|---|---|
 | `/coverage/confirm_region` | Trigger | 按当前框规划 |
@@ -381,75 +543,37 @@ DEAD_RECKONING ──超过 60 s 或 15 m──▶ LOST ──全局配准──
 | `/coverage/stop` | Trigger | 停止 |
 | `/coverage/next_start_corner` | Trigger | 轮换起点角 |
 | `/coverage/clear_region` | Trigger | 清除规划 |
+| `/coverage/plan_from_pose` | Trigger | 以当前 `/global_pose` 为起点、按 `box_size` 画正方形区域直接规划（跨机无法在 RViz 拖框时的替代方案，预览图渲染到磁盘） |
 | `/relocalization/correct` | Trigger | 下个周期做一次局部配准 |
 | `/save_map` | Trigger | 导出地图（建图模式） |
 | `/mission/command` | rs_interfaces/MissionCommand | 航点任务 start / pause / resume / cancel / goto |
 
-### 6.2 自定义消息
+### 9.2 自定义消息
 ```
 MissionState:  header, state, mission_id, current_index, total, message
 ChassisState:  header, battery_percent, battery_voltage, estop_pressed, motor_fault, error_code
 MissionCommand.srv:  command, payload(JSON) → success, message
 ```
 
-### 6.3 命令行工具
+### 9.3 命令行工具
 | 工具 | 用途 |
 |---|---|
-| `tools/cov` | `plan / start / pause / resume / stop / corner / clear / state / speed <slow|normal|fast|m/s>` |
+| `tools/cov` | `plan / start / pause / resume / stop / corner / clear / state / speed <slow\|normal\|fast\|m/s>` |
 | `tools/pcd2pgm_clean.py` | PCD → 干净栅格地图 |
 | `tools/check_ros_graph.sh` | 检查重复节点、rosbag 播放器、话题发布者 |
+| `tools/diagnose.sh` | 一键诊断：节点存活、话题频率、速度链逐层输出、定位/安全/底盘状态 |
+| `tools/diag_cmd_vel_gap.sh` / `diag_lidar_lag.sh` / `diag_cmd.sh` | 单项诊断脚本 |
+| `tools/calib/serial_timing.py` | 串口 Modbus 事务耗时实测 |
 | `ros2 run rs_navigation plan_preview` | 离线覆盖规划预览 |
 
 ---
 
-## 7. 理论基础
+## 10. 使用教程
 
-### 7.1 FAST-LIO：迭代误差状态卡尔曼滤波（IEKF）
-- 状态：位置、姿态、外参、速度、陀螺/加计零偏、重力（S²）。
-- 预测：IMU 积分；更新：每个激光点到 ikd-tree 局部平面的距离作为观测，`r = nᵀ(R·p + t) + d`。
-- 姿态采用右扰动 `R·Exp(δθ)`，雅可比 `∂r/∂δθ = ([p]× Rᵀ n)ᵀ`。
-
-### 7.2 平地先验伪观测
-启动静止时记录上方向 `u = −g/|g|`、高度 `c₀ = uᵀp`、车体系上方向 `b = R₀ᵀu`。每次更新追加：
-
-| 行 | 残差 | 雅可比 |
-|---|---|---|
-| 高度 | `r_h = uᵀp − c₀` | `∂/∂p = uᵀ` |
-| 倾角 k=1,2 | `r_k = e_kᵀ R b`（e₁, e₂ ⊥ u） | `∂/∂δθ = ([b]× Rᵀ e_k)ᵀ` |
-
-按 `√R_laser / σ` 缩放，使信息量为 `1/σ²`。雅可比已数值验证（误差 4e-10）。
-
-### 7.3 GICP 与 4 自由度约束
-GICP 代价：`Σ dᵢᵀ (C_tᵢ + R C_sᵢ Rᵀ)⁻¹ dᵢ`，`dᵢ = q_i − (R p_i + t)`。
-4 自由度：在 Hessian 上对 rx、ry、tz 加大权重（`RestrictDoFFactor`，λ=1e9），等效只优化 x、y、yaw。前提是 odom 系 z 轴与重力对齐（由 7.2 保证）。
-
-### 7.4 KISS-Matcher 全局配准
-体素降采样 → Faster-PFH 特征 → 对应点 → ROBIN 图论最大团剔除外点 → GNC 鲁棒求解，无需初值。
-
-### 7.5 Boustrophedon 单元分解
-沿清扫方向扫描线，自由区间数变化（障碍出现 / 消失）时切分单元，每单元内往返覆盖，单元间连接构成整体路径。
-
-### 7.6 S 型速度曲线
-7 段：加加速 → 匀加速 → 减加速 → 匀速 → 加减速 → 匀减速 → 减减速，加加速度 ±j_max。峰值加速度 `a = min(a_max, √(v·j))`，加速段距离 `v·t_a/2`。距离不足时二分峰值速度。
-
-### 7.7 横向过阻尼控制
-小误差线性化：`ė = v·ψ`，`ψ̇ = ω`。令 `ω = −k₁ψ − k₂·e/v`，代入得 `ë = v·ψ̇ = −k₁·ė − k₂·e`，即二阶系统 `s² + k₁s + k₂ = 0`（与速度无关，增益随速度自动调度）。取 `k₂ = (k₁/2ζ)²`，ζ > 1 时为两个负实根，无振荡收敛。
-
-### 7.8 PI 防饱和
-积分限幅 `|I| ≤ I_max`；条件积分：输出饱和且误差与饱和方向一致时本周期不累积积分，避免饱和解除后超调。
-
-### 7.9 时延与执行器补偿
-- 位姿延迟 L：`x̂ = x + v·cos(θ+½ωL)·L`，`θ̂ = θ + ωL`；
-- 执行器一阶滞后 τ：`u = v_ref + τ·a_ref`，使实际速度跟上参考。
-
----
-
-## 8. 使用教程
-
-### 8.1 环境与编译
+### 10.1 环境与编译
 ```zsh
 cd ~/robot_stack                     # 路径只用英文，无空格无括号
-./scripts/setup_deps.sh              # apt 依赖、Livox-SDK2、rosdep、ros-gz、ignition-fortress
+./scripts/setup_deps.sh              # apt 依赖、Livox-SDK2、rosdep
 source /opt/ros/humble/setup.zsh
 colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release
 source install/setup.zsh
@@ -458,24 +582,10 @@ source install/setup.zsh
 ```zsh
 source ~/robot_stack/install/setup.zsh
 export ROS_DOMAIN_ID=42 ROS_LOCALHOST_ONLY=1
-export IGN_PARTITION=wen_robot IGN_IP=127.0.0.1
 alias cov=~/robot_stack/tools/cov
 ```
 
-### 8.2 仿真
-```zsh
-# 真值地图直接跑整机
-src/rs_bringup/scripts/system.sh mode:=sim \
-  pcd_path:=$PWD/maps/factory/factory.pcd x:=-2 y:=-7 yaw:=1.57 rviz:=true   # gui:=true 显示 Gazebo
-# 仿真建图
-ros2 launch rs_bringup sim_mapping.launch.py
-ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=cmd_vel_out
-ros2 service call /save_map std_srvs/srv/Trigger
-# 修改场景
-python3 src/rs_simulation/scripts/generate_factory.py
-```
-
-### 8.3 实车建图
+### 10.2 实车建图
 ```zsh
 ros2 launch rs_bringup mapping.launch.py rviz:=true
 # 遥控走完场地，尽量回到起点；人不要跟在机器人旁边
@@ -483,14 +593,19 @@ ros2 service call /save_map std_srvs/srv/Trigger          # → maps/map_<时间
 python3 tools/pcd2pgm_clean.py maps/map_xxx/map_xxx.pcd   # 地图脏时离线重投影
 ```
 
-### 8.4 实车整机
+### 10.3 实车整机启动
 ```zsh
 src/rs_bringup/scripts/system.sh pcd_path:=$PWD/maps/map_xxx/map_xxx.pcd \
   platform:=rk3588 speed:=normal rviz:=true
+# 上车清扫作业前，务必加上：
+#   enable_safety:=true enable_collision_monitor:=true
+# 并确认 coverage.yaml 的 cmd_topic 已改回 cmd_vel_smoothed
 ```
-等待 `/localization/state` = TRACKING。
+等待 `/localization/state` = `TRACKING`。
 
-### 8.5 清扫操作
+或用 `ros2 launch rs_bringup system.launch.py ...`（launch 版本，参数同名）。
+
+### 10.4 清扫操作
 1. RViz 工具栏选 **Interact**，拖动白框（角点缩放、中心平移），绿色角为起点；
 2. `cov plan` → 框变青色、显示路线；
 3. `cov corner` 换起点角（可选）；
@@ -499,7 +614,9 @@ src/rs_bringup/scripts/system.sh pcd_path:=$PWD/maps/map_xxx/map_xxx.pcd \
 
 RViz 图例：蓝 = 清扫行，红 = 行末横移，黄点 = 原地旋转点，橙虚线 = 转移，绿粗线 = 已完成，品红 = 当前执行段。
 
-### 8.6 点到点导航 / 航点任务
+> 用户偏好：不要在 RViz 3D 视图里叠加 start/stop/pause 这类操作按钮（interactive marker），这些操作走命令行（`cov` 工具）或专门的 RViz 控制面板；3D 视图里的拖框/框选交互（`region_box.py`）保留。
+
+### 10.5 点到点导航 / 航点任务
 ```zsh
 ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
   "{pose: {header: {frame_id: map}, pose: {position: {x: 6.0, y: 8.5}, orientation: {w: 1.0}}}}"
@@ -507,7 +624,7 @@ ros2 service call /mission/command rs_interfaces/srv/MissionCommand \
   "{command: goto, payload: '{\"x\": 6.0, \"y\": 8.5, \"yaw\": 0.0}'}"
 ```
 
-### 8.7 rosbag 回放
+### 10.6 rosbag 回放
 ```zsh
 ros2 launch rs_bringup navigation.launch.py pcd_path:=... start_lidar:=false use_sim_time:=true start_nav2:=false
 ros2 bag play <bag> --clock
@@ -515,69 +632,55 @@ ros2 bag play <bag> --clock
 
 ---
 
-## 9. 测试方法
+## 11. 测试方法
 
-### 9.1 离线单元测试
+### 11.1 离线单元测试
 ```zsh
 colcon test --packages-select rs_navigation rs_safety rs_mission && colcon test-result --verbose
 ```
-| 测试 | 内容 |
+| 测试文件 | 内容 |
 |---|---|
-| `test_control.py` | 曲线静止→静止；5 m 直线过冲 < 3 cm；90°/179° 转弯过冲 < 1.5°；被挡判定 BLOCKED |
+| `test_control.py` | 直行恒速收敛；原地旋转 bang-bang/P 模式收敛；堵转检测；执行延迟下的收敛（本次修复新增 4 项，见 11.2） |
 | `test_boustrophedon.py` | 行末转弯直角；行距 ≤ 最大行距；起点角正确 |
-| `test_guard_logic.py` | 加速度限幅、门控逻辑 |
-| `test_state_machine.py` | 航点任务失定位暂停/恢复、重试/失败 |
 
-### 9.2 离线基准（已完成）
-| 项 | 条件 | 结果 |
-|---|---|---|
-| 直线 5 m | τ=0.12 s，延迟 0.1 s，0.8 m/s | 过冲 < 1 mm，横向误差 < 1 mm |
-| 原地 90° / 179° | 同上 | 过冲 0.02° |
-| 整轮清扫 7.5×6 m | 同上 | 79 步全完成，6.4 min |
-| 参数失配 | 实际 0.2 s / 0.2 s | 行末过冲 4 cm，转弯 4.7° |
-| 4 vs 6 自由度 | 厂房地图 | 迭代均 7 次，精度一致 |
-| 4 自由度对 odom 倾斜 | 0.5° / 1.0° | xy 误差 1.2 / 2.1 cm |
-| 调度 vs 连续 | 10 min 清扫 | 2000 → 332 次配准 |
+### 11.2 本次修复新增的回归测试（`test_control.py`）
+| 测试 | 覆盖点 |
+|---|---|
+| `test_line_align_converges_under_actuator_delay` | `_line_step` 原地对准分支在 0.3~0.5s 真实执行延迟下能收敛，不再反复横跳 |
+| `test_osc_stuck_detects_persistent_oscillation` | 持续在容差外摆动的情况能在有限时间（< osc_window）内被识别为卡住 |
+| `test_osc_stuck_does_not_false_positive_on_large_target` | 179° 这类大角度目标的正常匀速转向不会被误判为卡住（绝对收敛量 vs 相对百分比的坑） |
+| `test_turn_and_line_align_share_delay_compensation` | `_turn_step` 与 `_line_step` 对准分支现在共用同一套延迟补偿，收敛行为一致 |
 
-### 9.3 集成测试清单（仿真 / 实车）
+全部 10 项（含原有 6 项）当前均通过。详见 `debug.md`。
+
+### 11.3 集成测试清单（实车）
 | 测试 | 方法 | 通过标准 |
 |---|---|---|
 | TF 完整性 | `ros2 run tf2_tools view_frames` | map→odom→base_footprint→livox_frame→imu_link |
 | 静止原点 | `tf2_echo odom base_footprint` | 接近单位阵 |
-| 全局重定位 | `global_init:=true`，换不同起点 | 进入 TRACKING |
-| 定位精度 | 对比 `/global_pose` 与 `/ground_truth/odom` | < 5 cm |
+| 全局重定位 | 不同起点启动 | 进入 TRACKING |
 | 失定位恢复 | 遮挡雷达数秒 | DEAD_RECKONING → TRACKING，`/global_pose` 不中断 |
-| 绑架 | Gazebo 拖动机器人 | 超限后 LOST → 全局恢复 |
 | 长时 z 稳定 | 往返 30 min | `/Odometry` z ±3 cm |
-| 行末停车 | 清扫观察 | 无冲出，原地直角转弯 |
-| 3D 避障 | 目标在工作台另一侧 | 绕开台面 |
-| 动态障碍 | 路径上放箱子 | 停车 → 绕行 → 回到本行 |
-| CPU | `top -H` | 对比 continuous / scheduled |
+| 行末停车 | 清扫观察 | 无冲出，原地直角转弯，**不应出现本次修复前的"轻微摆动不收敛"现象** |
+| CPU | `top -H` | 关注 `relocalization`、`fastlio_mapping` |
 
 ---
 
-## 10. 调参指南
+## 12. 调参指南
 
-### 10.1 实车标定顺序
-1. **轮距 / 轮半径**：`rs_drivers/config/chassis.yaml`，原地转 10 圈对比轮速里程计与实际；
-2. **`actuator_tau`**：阶跃速度指令，`/wheel/odom` 到 63 % 的时间；
-3. **`pose_latency`**：`/global_pose` 时间戳与当前时间之差的典型值；
-4. **摩擦 `fc_v / fc_w`**：缓慢增大指令直到刚好起步；
-5. **速度环 `kp_v / ki_v`**：由小到大，跟随无振荡；
-6. **横向 `k_heading / zeta`**：直线摆动加大 zeta，纠偏慢加大 k_heading。
-
-### 10.2 运动控制（`coverage.yaml` → `motion.*`，在线修改从下一段生效）
-| 现象 | 调整 |
+### 12.1 运动控制（`coverage.yaml` → `motion.*`，在线修改从下一段生效）
+| 现象 | 优先检查的参数 |
 |---|---|
-| 行末冲出 | 校准 `pose_latency`、`actuator_tau`；减小 `a_max` |
-| 转弯过冲 | 减小 `alpha_max` / `jerk_ang`；校准 `actuator_tau` |
-| 直线摆动 | 增大 `zeta`（1.3 → 1.6），减小 `k_heading` |
-| 纠偏慢 | 增大 `k_heading` |
-| 低速爬行 / 起步顿 | 增大 `fc_v / fc_w` |
-| 频繁误判被挡 | 增大 `track_err_max`、`stall_time` |
-| 启停冲击大 | 减小 `j_max`（更柔的 S 型） |
+| 直行左右摆动 | `motion.lateral_kind` 切换到 `lqr`；或降低当前控制器增益（PID 的 `kp_e`/`kp_psi`，LQR 的 `lqr_q_e`，MPC 的 `mpc_q_e`） |
+| 转弯转不到位/转太久 | `motion.yaw_tol`、`motion.w_cmd`；P 模式下调 `motion.kp_turn` |
+| **原地对准反复摆动不收敛**（本次问题的现象） | 确认用的是修复后的代码（`_line_step` 对准分支已接入 `_delayed_turn_p`）；仍摆动则调 `motion.turn_delay`（应接近实测执行延迟）、`motion.align_min_hold` |
+| 频繁误判"被挡"(`BLOCKED`) | `motion.stall_time`；振荡检测相关 `motion.osc_window`、`motion.osc_min_progress` |
+| 底盘反馈频率上不去 | 先看 12.4 节的硬件预算公式，确认不是在做徒劳的调参 |
+| `NO_LIDAR`/`NO_LOCALIZATION` 抖动 | `safety.yaml` 的 `lidar_timeout`；先确认是真延迟还是瞬时抖动 |
 
-### 10.3 覆盖规划（`plan.*`）
+`motion.*` 完整参数见 `coverage.yaml`：`v_cmd`、`w_cmd`、`kp_turn`、`turn_delay`、`w_min`、`stop_w_turn`、`yaw_tol`、`align_tol`、`align_release`、`align_min_hold`、`osc_window`、`osc_min_progress`、`stall_time`、`start_grace` 等，每项在 yaml 里都有行内注释说明来源（哪次 bag 分析得出）。
+
+### 12.2 覆盖规划（`plan.*`）
 | 需求 | 调整 |
 |---|---|
 | 行距 | `clean_width`、`overlap` |
@@ -585,26 +688,24 @@ colcon test --packages-select rs_navigation rs_safety rs_mission && colcon test-
 | 起点离墙 | `start_clearance` |
 | 方向 | `sweep_angle`（度）或 `.nan` 自动 |
 
-### 10.4 定位
+### 12.3 定位
 | 现象 | 调整 |
 |---|---|
-| 全局匹配失败 | 减小 `kiss_voxel_size`、`kiss_min_inliers`；增大 `global_scan_count`；或给 `/initialpose` |
+| 全局匹配失败（日志报 `KISS-Matcher rejected`） | 减小 `kiss_voxel_size`、`kiss_min_inliers`；增大 `global_scan_count`；或给 `/initialpose` |
 | 重叠率不足 | 减小 `min_overlap`；检查地图与场景一致性 |
-| CPU 高 | `mode: scheduled`，增大 `schedule.distance / min_interval`，`gicp_threads: 2` |
+| CPU 高 | `mode: scheduled`，增大 `schedule.distance`/`min_interval`，`gicp_threads: 2` |
 | 修正跳变 | 减小 `schedule.tf_smoothing` |
-| 长走廊退化 | 增大 `ground.height_sigma` 不变；关注 `LIO weak constraint` 告警，必要时融合轮速 |
 
-### 10.5 地图投影（`map_export.yaml` / `pcd2pgm_clean.py`）
-| 现象 | 调整 |
-|---|---|
-| 噪点 / 拖影 | `min_points 6`，`min_cluster 8` |
-| 窗外点 | `--crop` |
-| 门槛被当障碍 | `min_z 0.25` |
-| 大设备下灰色 | `ground_window 4` |
+### 12.4 串口（grinder_remote）硬件预算
+每个 Modbus 事务（无论读写）约 20ms（驱动器处理延迟，不是传输耗时，无法通过改读取方式压缩）；该驱动器不支持一帧读多寄存器，轮速反馈固定左右轮各一帧，约 40ms。预算公式：
+```
+write_rate × 0.04 + poll_rate × 0.04 < 0.8   （留 20% 余量给故障码/诊断量的独立 ~2Hz 读取）
+```
+当前 `write_rate=10, poll_rate=8` 正好对应这个预算，调这两个参数前先确认这一点。
 
 ---
 
-## 11. 部署到 RK3588
+## 13. 部署到 RK3588
 
 | 项 | 建议 |
 |---|---|
@@ -612,54 +713,84 @@ colcon test --packages-select rs_navigation rs_safety rs_mission && colcon test-
 | 编译 | `-DCMAKE_BUILD_TYPE=Release`；FAST-LIO aarch64 自动开 OpenMP 3 线程 |
 | FAST-LIO | `platform:=rk3588` → `mid360_rk3588.yaml` |
 | 定位 | `mode: scheduled`，`gicp_threads: 2`，`submap.enabled: true` |
-| 仿真 / RViz | 不在机载运行，RViz 放远端 PC（同 `ROS_DOMAIN_ID`，关闭 `ROS_LOCALHOST_ONLY`） |
+| RViz | 不在机载运行，放远端 PC（同 `ROS_DOMAIN_ID`，关闭 `ROS_LOCALHOST_ONLY`） |
 | 内存 | 先验地图体素 0.25；FAST-LIO 局部立方体 200 m |
-| CPU 绑核 | 可将 fastlio_mapping 绑 A76 大核（`taskset -c 4-7`） |
-| DDS | 建议 CycloneDDS + 加大接收缓冲（`net.core.rmem_max`） |
+| CPU 绑核 | 可将 `fastlio_mapping` 绑 A76 大核（`taskset -c 4-7`） |
 | 自启动 | systemd 服务调用 `src/rs_bringup/scripts/system.sh ...` |
 
-验收：`top -H` 记录各进程 CPU；往返 30 min z 漂移；`/localization/state` 长时间 TRACKING；无 `LIO falling behind`。
+验收：`top -H` 记录各进程 CPU；往返 30 min z 漂移；`/localization/state` 长时间 `TRACKING`；无 `LIO falling behind`；无"原地摆动不收敛"现象。
 
 ---
 
-## 12. 故障排查
+## 14. 故障排查
+
+先按"分层速度链"定位到哪一层出问题，再查对应模块详表（这部分内容更完整的版本见 `诊断.md`）：
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| 启动导航后原地摆动、最后只剩轻微摆动不执行 | **本次已修复**：`_line_step` 对准分支缺执行延迟补偿 + 旧卡住检测对持续振荡失效 | 确认用的是修复后代码；仍复现则录 bag 按 `debug.md` 的方法重新分析 |
 | `/bin/sh: "(" unexpected` | 路径含括号 | 换纯英文路径，清 build/install/log |
 | xacro `redefining global symbol` | 属性名与 Python 内置冲突 | 改名 |
-| `executable ... not found` | 脚本无执行权限 | 已改为 python3 调用；重新编译 |
-| Node `AttributeError: __enter__` | 属性名覆盖 Node 内部属性 | 避免 handle/clients 等名字 |
-| `Logger severity cannot be changed` | 同一调用点不同日志级别 | 拆成两个调用 |
-| `Transform data too old` | use_sim_time 未生效 / LIO 落后 | 检查 `ros2 param get <node> use_sim_time`；清残留进程 |
-| `Sensor origin out of map bounds` | LIO z 漂移 | 确认启动等待生效；检查 IMU 静止读数 |
-| Gazebo 两辆车 | 残留服务端 / 局域网冲突 | 杀 ruby/ign 进程；设 `IGN_PARTITION` |
-| 突然出现旧地图 | 残留 `ros2 bag play` / 局域网 | `check_ros_graph.sh`；隔离 DOMAIN |
+| `executable ... not found` | 脚本无执行权限 | 用 python3 调用；重新编译 |
+| `Transform data too old` | LIO 落后 / 节点残留 | 清残留进程；检查 FAST-LIO 是否 `falling behind` |
+| `Sensor origin out of map bounds` | LIO z 漂移 | 确认启动静止等待生效；检查 IMU 静止读数 |
 | `Waiting for valid global alignment` | 全局匹配失败 | 看 `rejected` 日志；给 `/initialpose` |
-| Nav2 面板 Localization inactive | 生命周期管理器命名 | 已改 `lifecycle_manager_localization` |
-| 去起点转圈不走 | goal checker 未指定 | 行为树已指定 |
-| collision ahead 卡住 | 贴墙 / RPP 自检 | 已关 RPP 自检，增大余量 |
-| 行末超调 | 延迟 / 滞后参数失配 | 按 10.1 标定 |
-| `/wheel/odom` 无数据 | 桥接未通 / 驱动未启动 | `ros2 topic hz /wheel/odom`；速度环会退化为前馈 |
+| 转向/直行一直不收敛 | 现场重调 `motion.lateral.*` 或 `motion.kp_turn`/`turn_delay` 对应增益 | 见第 12.1 节 |
+| `cmd_vel 超时 Xs`（grinder_remote 看门狗） | 先排除"上游真的没发"（查 `cmd_vel_out` 频率），再怀疑执行器被某回调阻塞 | 串口写入在独立线程（`_write_loop`），不阻塞 ROS 执行器 |
+| 故障码非零但车能正常走 | `fault_mask` 残留码误报 | 检查该驱动器型号的已知误报清单 |
+| `collision_monitor` 报点云延迟 1~2s | 2026-11-28 尚未查清根因 | 当前临时关闭（见第 8 节），重新启用前先用诊断脚本复测确认 |
 
 日志查看：
 ```zsh
 ros2 launch ... 2>&1 | tee ~/run_$(date +%H%M).log
 grep -E "ERROR|WARN" ~/run_xxxx.log
 ros2 run rqt_console rqt_console
-ls -t ~/.ros/log | head
+tools/diagnose.sh
 ```
 
 ---
 
-## 13. 已知局限与后续工作
-| 项 | 说明 | 方向 |
-|---|---|---|
-| 仿真去畸变 | 帧内时间偏移 = 0，无法验证逐点去畸变 | Fortress 自定义传感器插件读取 mid360.csv |
-| Livox 非重复扫描 | 仿真为规则网格 | 同上 |
-| LIO 无回环 | 大场地长距离累积误差依赖重定位 | 分区建图或引入回环 |
-| 轮速 / GNSS 融合 | `/wheel/odom` 已发布，未进 LIO | EKF 或 LIO 紧耦合轮速 |
-| 沿边清扫 | 墙边约 0.3 m 未覆盖 | 增加沿边模式 |
-| 底盘协议 | `serial_v1` 为示例 | 按实际协议实现 |
-| 离线测试覆盖 | ROS 构造与接线问题只能实机暴露 | 增加 launch_testing 冒烟测试 |
-| RK3588 实测 | 低占用数据为离线估算 | 上车记录 CPU / 内存基线 |
+## 15. 变更记录（2026-11-29 架构调整与原地摆动修复）
+
+### 15.1 架构调整（研磨机电机自带速度 PID，不再做纵向/底层闭环）
+- 删除 `control/profile.py`（S 型/梯形轨迹）、`control/pid.py`（速度环 PI）、`control/friction.py`（摩擦前馈）；
+- 新建 `control/lateral.py`（直行段贴线横向微调，pid/lqr/mpc 可切换）；
+- 重写 `control/segment_controller.py`：直行恒速阶跃，原地旋转独立成状态（"先转圈再直行"）；
+- 重写 `fusion.py`：不再用 `/wheel/odom`，改用 IMU 角速度积分航向 + 最近一次 `/global_pose`；
+- `coverage.yaml` 的 `cmd_topic` 默认改为 `cmd_vel_out`，暂时跳过安全层（调参用，上车前必须改回）。
+
+### 15.2 原地摆动不收敛问题修复（见 `debug.md` 完整过程）
+根因：11-29 架构调整后针对"原地摇摆"做过一轮修复（`_turn_step` 引入 `kp_turn`+`turn_delay` 延迟预测），但 `_line_step` 内部的"原地对准"子分支用的是裸比例控制，没有同步接入延迟补偿，在真实执行延迟下重犯同样的毛病。
+
+代码改动（`control/segment_controller.py`）：
+1. 新增 `_delayed_turn_p()`，`_turn_step` 与 `_line_step` 对准分支共用；
+2. 新增 `align_min_hold` 参数，给 `_aligned` 状态切换加最小保持时间防抖；
+3. 新增 `_osc_stuck()` 振荡卡住检测（滑动窗口 + 绝对收敛量阈值），作为堵转判定的双保险。
+
+新增参数（`coverage.yaml` → `motion.*`）：`align_min_hold=0.8`、`osc_window=2.5`、`osc_min_progress=0.3`。
+
+### 15.3 仿真模块移除（准备部署）
+为专注实车部署，移除了全部仿真（Gazebo/Ignition）相关代码与配置：
+
+**删除的文件/目录**：
+- `src/rs_simulation/`（整个包：Gazebo 世界、`ros_gz_bridge` 配置、仿真专用脚本）
+- `src/rs_bringup/launch/sim_mapping.launch.py`
+- `src/rs_bringup/config/mount_sim.yaml`
+- `src/third_party/FAST_LIO/config/mid360_sim.yaml`
+- `src/rs_navigation/config/sim_overrides.yaml`
+- `src/rs_navigation/rs_navigation/control/{pid,profile,friction}.py`（架构调整后已废弃但未清理的死代码，顺手一并移除）
+
+**修改的文件**：
+- `src/rs_bringup/package.xml`：去掉 `rs_simulation` 依赖
+- `src/rs_bringup/scripts/system.sh`、`src/rs_bringup/launch/system.launch.py`：去掉 `mode:=real|sim` 分支，固定走实车路径，去掉 `gui`/`sim_settle_time`/`x`/`y`/`yaw`/`global_init` 等仿真专属参数
+- `src/rs_description/launch/description.launch.py`、`src/rs_description/urdf/diff_mid360.urdf.xacro`：去掉 `sim` launch 参数和整个 Gazebo 传感器插件 `xacro:if` 块
+- `src/rs_navigation/launch/nav2.launch.py`：去掉 `sim_overrides.yaml` 加载分支（`use_sim_time` 作为 Nav2 标准参数接口保留，默认 `false`）
+- `scripts/robot.sh`：去掉对已不存在的 `sim` launch 参数的调用
+- `scripts/setup_deps.sh`：去掉 `ros-humble-ros-gz`/`ignition-fortress` 依赖安装
+- `src/rs_bringup/rviz/slam.rviz`：显示名称更新（不再提及 Gazebo）
+
+**不受影响**：`use_sim_time` 作为 ROS2/Nav2 生态标准参数接口被保留（删除它会让 launch 文件偏离 Nav2 标准用法），但代码中已没有任何路径会把它设为 `true`。
+
+---
+
+> 本文档对应代码仓库当前状态（2026-11-29，仿真清理 + 原地摆动修复后）。更早版本的技术文档（含仿真部署教程、S 型轨迹/PI 速度环说明）已随这次改写废弃，不再准确反映代码实际行为。

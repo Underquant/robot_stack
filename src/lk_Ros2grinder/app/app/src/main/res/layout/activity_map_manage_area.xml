@@ -1,0 +1,231 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="?attr/sb_bg_primary">
+
+    <include layout="@layout/include_top_bar" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/divider_height"
+        android:background="?attr/sb_divider" />
+
+    <!-- 信息栏 -->
+    <com.subei.ros2grindmaster.widget.common.SbBox
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="@dimen/spacing_md"
+        android:layout_marginTop="@dimen/spacing_xs"
+        app:contentPadding="@dimen/spacing_md"
+            app:boxLevel="L1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/tvMapInfo"
+                style="@style/TextAppearance.SB.BodySmall"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/map_manage_area_1"
+                android:textColor="?attr/sb_text_primary" />
+
+            <TextView
+                android:id="@+id/tvAreaCount"
+                style="@style/TextAppearance.SB.LabelSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/map_manage_area_2"
+                android:textColor="?attr/sb_accent_cyan"
+                android:layout_marginEnd="@dimen/spacing_sm" />
+
+            <Button
+                android:id="@+id/btnRefreshArea"
+                style="@style/Widget.SB.Button.Outlined"
+                android:layout_width="wrap_content"
+                android:layout_height="@dimen/button_height_md"
+                android:text="@string/map_manage_area_3"
+                android:minWidth="0dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                app:strokeWidth="@dimen/border_bold"
+                app:strokeColor="?attr/sb_accent_cyan"
+                android:textColor="?attr/sb_accent_cyan" />
+        </LinearLayout>
+    </com.subei.ros2grindmaster.widget.common.SbBox>
+
+    <!-- 地图区 -->
+    <com.subei.ros2grindmaster.widget.common.SbBox
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginHorizontal="@dimen/spacing_md"
+        android:layout_marginTop="@dimen/spacing_xs"
+        android:layout_marginBottom="@dimen/spacing_xs"
+        android:clipChildren="true"
+        app:cardBackgroundColor="?attr/sb_map_bg"
+        app:cardPreventCornerOverlap="false"
+            app:boxLevel="L1">
+
+        <RelativeLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipChildren="true">
+
+            <com.subei.ros2grindmaster.widget.sbMapCommon.container.SbMapHostContainer
+                android:id="@+id/areaMapView"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+        </RelativeLayout>
+    </com.subei.ros2grindmaster.widget.common.SbBox>
+
+    <!-- 底部操作栏 -->
+    <com.subei.ros2grindmaster.widget.common.SbBox
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="@dimen/spacing_md"
+        android:layout_marginBottom="@dimen/spacing_sm"
+        app:contentPadding="@dimen/spacing_md"
+            app:boxLevel="L1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <!-- 主操作按钮行（绘制/调整时整行隐藏） -->
+            <LinearLayout
+                android:id="@+id/mainButtonRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <Button
+                    android:id="@+id/btnDrawArea"
+                    style="@style/Widget.SB.Button.Outlined"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/button_height"
+                    android:layout_weight="1"
+                    android:text="@string/map_manage_area_4"
+                    android:layout_marginEnd="@dimen/spacing_xs"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    app:strokeWidth="@dimen/border_bold"
+                    app:strokeColor="?attr/sb_accent_green"
+                    android:textColor="?attr/sb_accent_green" />
+
+                <Button
+                    android:id="@+id/btnDrawRect"
+                    style="@style/Widget.SB.Button.Outlined"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/button_height"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/spacing_xs"
+                    android:layout_marginEnd="@dimen/spacing_xs"
+                    android:text="@string/map_manage_area_5"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    app:strokeWidth="@dimen/border_bold"
+                    app:strokeColor="?attr/sb_accent_cyan"
+                    android:textColor="?attr/sb_accent_cyan" />
+
+                <Button
+                    android:id="@+id/btnDeleteArea"
+                    style="@style/Widget.SB.Button.Outlined"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/button_height"
+                    android:layout_weight="1"
+                    android:text="@string/map_manage_area_6"
+                    android:layout_marginStart="@dimen/spacing_xs"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    app:strokeWidth="@dimen/border_bold"
+                    app:strokeColor="?attr/sb_accent_orange"
+                    android:textColor="?attr/sb_accent_orange" />
+
+            </LinearLayout>
+
+            <!-- 绘制状态栏：仅绘制时显示 -->
+            <LinearLayout
+                android:id="@+id/areaDrawingBar"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/button_height"
+                android:layout_marginTop="@dimen/spacing_xs"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:background="?attr/sb_surface"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvAreaDrawingHint"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:text="@string/map_manage_area_7"
+                    style="@style/TextAppearance.SB.BodySmall"
+                    android:textColor="?attr/sb_accent_orange" />
+
+                <TextView
+                    android:id="@+id/tvAreaPointCount"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="0"
+                    style="@style/TextAppearance.SB.BodySmall"
+                    android:textColor="?attr/sb_text_primary"
+                    android:layout_marginEnd="@dimen/spacing_sm" />
+
+                <Button
+                    android:id="@+id/btnAreaUndo"
+                    style="@style/Widget.SB.Button.Text"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/button_height_sm"
+                    android:text="@string/map_erase_9"
+                    android:textColor="?attr/sb_text_secondary"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp" />
+
+                <Button
+                    android:id="@+id/btnAreaCancel"
+                    style="@style/Widget.SB.Button.Text"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/button_height_sm"
+                    android:text="@string/map_manage_area_8"
+                    android:textColor="?attr/sb_accent_red"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp" />
+
+                <Button
+                    android:id="@+id/btnAreaFinish"
+                    style="@style/Widget.SB.Button.Outlined"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/button_height_sm"
+                    android:text="@string/map_manage_area_9"
+                    android:paddingHorizontal="@dimen/spacing_lg"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    app:strokeWidth="@dimen/border_bold"
+                    app:strokeColor="?attr/sb_accent_green"
+                    android:textColor="?attr/sb_accent_green" />
+
+            </LinearLayout>
+
+        </LinearLayout>
+    </com.subei.ros2grindmaster.widget.common.SbBox>
+
+</LinearLayout>

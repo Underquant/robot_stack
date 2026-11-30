@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 统一摇杆面板（JoystickPanelView 内部布局）
+     遥控页与建图页共用：摇杆（上方正方形区域）+ 急停（下方条带右下角，与摇杆不重叠）。
+     锁定开关在遥控页标题行、收起按钮在建图页外层卡片右上角，都与本面板无关。
+     摇杆通过 marginBottom 让开底部条带，避免圆盘被急停压住 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <com.subei.ros2grindmaster.widget.custom.RobotJoystickView
+        android:id="@+id/jpJoystick"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginBottom="@dimen/joystick_strip_height"
+        android:background="@android:color/transparent" />
+
+    <!-- 急停（自适应右下角：锚在底部条带右端，与摇杆圆盘互不重叠） -->
+    <LinearLayout
+        android:id="@+id/jpEmergencyStop"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:background="@drawable/bg_emergency_stop"
+        android:clickable="true"
+        android:elevation="@dimen/sz_4dp"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingHorizontal="@dimen/spacing_md"
+        android:paddingVertical="@dimen/spacing_sm">
+
+        <ImageView
+            android:layout_width="@dimen/icon_sm"
+            android:layout_height="@dimen/icon_sm"
+            android:layout_marginEnd="@dimen/spacing_xs"
+            android:contentDescription="@string/joystick_panel_1"
+            android:src="@drawable/ic_stop_bold"
+            app:tint="?attr/sb_text_on_primary" />
+
+        <TextView
+            style="@style/TextAppearance.SB.TitleSmall"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/joystick_panel_1"
+            android:textColor="?attr/sb_text_on_primary" />
+
+    </LinearLayout>
+
+</FrameLayout>

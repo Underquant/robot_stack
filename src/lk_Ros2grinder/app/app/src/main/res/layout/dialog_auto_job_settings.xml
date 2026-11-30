@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingBottom="@dimen/spacing_xs">
+
+    <TextView
+        style="@style/TextAppearance.SB.Caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="@dimen/spacing_md"
+        android:text="@string/auto_job_settings_hint"
+        android:textColor="?attr/sb_text_dim" />
+
+    <LinearLayout
+        android:id="@+id/rowJobRegion"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/touch_target_min"
+        android:background="@drawable/bg_chip"
+        android:clickable="true"
+        android:focusable="true"
+        android:foreground="?attr/selectableItemBackground"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="@dimen/spacing_lg">
+
+        <TextView
+            style="@style/TextAppearance.SB.Body"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/auto_7"
+            android:textColor="?attr/sb_text_secondary" />
+
+        <TextView
+            android:id="@+id/tvJobRegionValue"
+            style="@style/TextAppearance.SB.Metric.S"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/spacing_md"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:gravity="end"
+            android:maxLines="1"
+            android:textColor="?attr/sb_accent_cyan"
+            tools:text="全部地图" />
+
+        <TextView
+            style="@style/TextAppearance.SB.Caption"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/spacing_sm"
+            android:text="›"
+            android:textColor="?attr/sb_text_secondary" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/rowPathVariant"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/touch_target_min"
+        android:layout_marginTop="@dimen/spacing_sm"
+        android:background="@drawable/bg_chip"
+        android:clickable="true"
+        android:focusable="true"
+        android:foreground="?attr/selectableItemBackground"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="@dimen/spacing_lg">
+
+        <TextView
+            style="@style/TextAppearance.SB.Body"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/auto_9"
+            android:textColor="?attr/sb_text_secondary" />
+
+        <TextView
+            android:id="@+id/tvPathVariantValue"
+            style="@style/TextAppearance.SB.Metric.S"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/spacing_md"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:gravity="end"
+            android:maxLines="1"
+            android:textColor="?attr/sb_accent_cyan"
+            tools:text="方案1" />
+
+        <TextView
+            style="@style/TextAppearance.SB.Caption"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/spacing_sm"
+            android:text="›"
+            android:textColor="?attr/sb_text_secondary" />
+    </LinearLayout>
+</LinearLayout>

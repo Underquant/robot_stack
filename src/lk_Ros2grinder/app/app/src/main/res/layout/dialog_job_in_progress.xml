@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 作业进行中提示对话框 — 平板重连时若机器人已在作业中，提示并询问是否进入自动界面 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:background="@drawable/bg_dialog_card"
+    android:backgroundTint="?attr/sb_surface"
+    android:padding="@dimen/spacing_xxl">
+
+    <!-- 图标头（图标/标题/副标题由 JobInProgressDialog 填入，样式见 dialog_icon_header.xml） -->
+    <include
+        layout="@layout/dialog_icon_header"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_lg"
+        android:orientation="horizontal"
+        android:background="@drawable/card_container_bg"
+        android:padding="@dimen/spacing_lg">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center">
+
+            <TextView
+                android:id="@+id/tvJobInProgressStatus"
+                style="@style/TextAppearance.SB.Body"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="--"
+                android:textColor="?attr/sb_text_primary" />
+
+            <TextView
+                style="@style/TextAppearance.SB.BodySmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_xs"
+                android:text="@string/job_in_progress_1"
+                android:textColor="?attr/sb_text_secondary" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="@dimen/divider_thickness"
+            android:layout_height="match_parent"
+            android:layout_marginHorizontal="@dimen/spacing_lg"
+            android:background="?attr/sb_divider" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center">
+
+            <TextView
+                android:id="@+id/tvJobInProgressProgress"
+                style="@style/TextAppearance.SB.Body"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="--"
+                android:textColor="?attr/sb_text_primary" />
+
+            <TextView
+                style="@style/TextAppearance.SB.BodySmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_xs"
+                android:text="@string/job_in_progress_2"
+                android:textColor="?attr/sb_text_secondary" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <TextView
+        style="@style/TextAppearance.SB.BodySmall"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_lg"
+        android:gravity="center"
+        android:text="@string/job_in_progress_3"
+        android:textColor="?attr/sb_text_secondary" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_xl"
+        android:orientation="horizontal"
+        android:gravity="center"
+        android:weightSum="2">
+
+        <TextView
+            android:id="@+id/btnJobInProgressLater"
+            style="@style/TextAppearance.SB.Button"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/button_height"
+            android:layout_weight="1"
+            android:layout_marginEnd="@dimen/spacing_sm"
+            android:gravity="center"
+            android:text="@string/job_in_progress_4"
+            android:textColor="?attr/sb_text_secondary"
+            android:background="@drawable/pill_bg" />
+
+        <TextView
+            android:id="@+id/btnJobInProgressEnter"
+            style="@style/TextAppearance.SB.Button"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/button_height"
+            android:layout_weight="1"
+            android:layout_marginStart="@dimen/spacing_sm"
+            android:gravity="center"
+            android:text="@string/job_in_progress_5"
+            android:textColor="?attr/sb_text_on_primary"
+            android:background="@drawable/btn_login_bg" />
+    </LinearLayout>
+
+</LinearLayout>

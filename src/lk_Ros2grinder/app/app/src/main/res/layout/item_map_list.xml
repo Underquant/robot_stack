@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:padding="@dimen/spacing_sm"
+    android:gravity="center_vertical"
+    android:background="@drawable/bg_map_list_item">
+
+    <!-- 地图缩略图占位 -->
+    <FrameLayout
+        android:layout_width="@dimen/sz_48dp"
+        android:layout_height="@dimen/sz_48dp"
+        android:background="@drawable/bg_map_thumb_placeholder"
+        android:layout_marginEnd="@dimen/spacing_sm">
+
+        <ImageView
+            android:contentDescription="@null"
+            android:layout_width="@dimen/icon_md"
+            android:layout_height="@dimen/icon_md"
+            android:layout_gravity="center"
+            android:src="@drawable/ic_map_placeholder"
+            android:alpha="0.5" />
+    </FrameLayout>
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/tvMapName"
+                style="@style/TextAppearance.SB.TitleSmall"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/robot_map_boundary_2"
+                android:textColor="?attr/sb_text_primary"
+                android:maxLines="1"
+                android:ellipsize="end" />
+
+            <!-- 当前地图徽标：仅当前使用中的地图显示 -->
+            <TextView
+                android:id="@+id/tvMapCurrentBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/spacing_xxs"
+                android:gravity="center"
+                android:paddingHorizontal="@dimen/spacing_sm"
+                android:paddingVertical="@dimen/spacing_xxs"
+                android:text="@string/map_list_1"
+                android:textColor="?attr/sb_text_on_primary"
+                style="@style/TextAppearance.SB.MeterLabel"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvMapInfo"
+            style="@style/TextAppearance.SB.Caption"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_xxs"
+            android:text="@string/map_list_2"
+            android:textColor="?attr/sb_text_dim" />
+
+        <TextView
+            android:id="@+id/tvMapMetrics"
+            style="@style/TextAppearance.SB.Caption"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_xxs"
+            android:text="@string/map_list_3"
+            android:textColor="?attr/sb_text_dim"
+            android:maxLines="1"
+            android:ellipsize="end" />
+    </LinearLayout>
+
+    <!-- 选中指示 -->
+    <View
+        android:id="@+id/indicator"
+        android:layout_width="@dimen/sidebar_indicator_width"
+        android:layout_height="@dimen/sz_40dp"
+        android:background="?attr/sb_accent_cyan"
+        android:visibility="gone" />
+</LinearLayout>

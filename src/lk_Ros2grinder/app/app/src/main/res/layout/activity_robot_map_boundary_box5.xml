@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.subei.ros2grindmaster.widget.common.SbBox
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent" app:contentPadding="@dimen/spacing_lg" app:boxLevel="L1">
+
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="@dimen/spacing_lg">
+
+                        <View
+                            android:layout_width="@dimen/section_bar_width"
+                            android:layout_height="@dimen/section_bar_height"
+                            android:background="?attr/sb_accent_orange" />
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_sm"
+                            android:layout_weight="1"
+                            style="@style/TextAppearance.SB.TitleSmall"
+                            android:text="@string/robot_map_boundary_11"
+                            android:textColor="?attr/sb_text_primary" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:background="?attr/sb_bg_tertiary"
+                        android:padding="@dimen/spacing_md">
+
+                                            <com.subei.ros2grindmaster.widget.common.MetricRowView
+                        android:id="@+id/tvPositionRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                    android:layout_marginBottom="@dimen/spacing_sm"
+                        app:mrv_label="@string/robot_map_boundary_12"
+                        app:mrv_value="-"
+                        app:mrv_labelStyle="@style/TextAppearance.SB.LabelSmall"
+                        app:mrv_valueStyle="@style/TextAppearance.SB.BodySmall"
+                        app:mrv_labelFixedWidth="@dimen/sz_60dp" />
+
+                                            <com.subei.ros2grindmaster.widget.common.MetricRowView
+                        android:id="@+id/tvOrientationRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:mrv_label="@string/robot_map_boundary_13"
+                        app:mrv_value="-"
+                        app:mrv_labelStyle="@style/TextAppearance.SB.LabelSmall"
+                        app:mrv_valueStyle="@style/TextAppearance.SB.BodySmall"
+                        app:mrv_labelFixedWidth="@dimen/sz_60dp" />
+                    </LinearLayout>
+                </LinearLayout>
+</com.subei.ros2grindmaster.widget.common.SbBox>

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  通用 LED 状态点颜色定义（基础值 = 暖灰深色主题）
+
+  6 套主题通过各 values-主题/colors.xml 覆盖：
+  - values-warmdark/colors.xml    (默认 / Warm Dark)
+  - values-warmlight/colors.xml   (Warm Light)
+  - values-slatedark/colors.xml   (Slate Dark)
+  - values-slatelight/colors.xml  (Slate Light)
+  - values-cardondark/colors.xml  (🆕 Carbon Dark)
+  - values-carbonlight/colors.xml (🆕 Carbon Light)
+  - values-amberdark/colors.xml   (🆕 Amber Dark)
+  - values-amberlight/colors.xml  (🆕 Amber Light)
+
+  ⚠️ 重要：这是 values-warmdark 的 fallback，
+  新建主题后必须同步创建对应的 values-主题/colors.xml！
+-->
+<resources>
+    <!-- LED 主色 -->
+    <color name="led_amber">#F58A2C</color>
+    <color name="led_amber_alpha">#66F58A2C</color>
+    <color name="led_red">#E84848</color>
+    <color name="led_red_alpha">#66E84848</color>
+    <color name="led_orange">#FF9A3C</color>
+    <color name="led_orange_alpha">#66FF9A3C</color>
+    <color name="led_cyan">#00A8E8</color>
+    <color name="led_cyan_alpha">#6600A8E8</color>
+    <color name="led_grey">#525864</color>
+    <color name="led_grey_alpha">#33525864</color>
+    <color name="led_green">#3FBF8A</color>
+    <color name="led_green_alpha">#663FBF8A</color>
+</resources>

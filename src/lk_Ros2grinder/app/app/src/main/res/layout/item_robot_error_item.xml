@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingHorizontal="@dimen/spacing_md"
+    android:paddingVertical="@dimen/spacing_md">
+
+    <!-- 第一行："等级标签 + 错误"  ?激活状"+ 报警时长) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <!-- 左侧：等级标"+ 错误"-->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/tvErrorLevel"
+                style="@style/TextAppearance.SB.LabelSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="?attr/sb_accent_orange"
+                android:background="?attr/sb_accent_orange_alpha"
+                android:paddingHorizontal="@dimen/spacing_sm"
+                android:paddingVertical="@dimen/spacing_xs"
+                android:layout_marginEnd="@dimen/spacing_sm" />
+
+            <TextView
+                android:id="@+id/tvErrorCode"
+                style="@style/TextAppearance.SB.Metric.S"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="?attr/sb_accent_red"
+                android:background="@drawable/bg_error_code_badge"
+                android:paddingHorizontal="@dimen/spacing_sm"
+                android:paddingVertical="@dimen/spacing_xs" />
+        </LinearLayout>
+
+        <!-- 右侧：激活状态 -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <View
+                android:id="@+id/vActive"
+                android:layout_width="@dimen/spacing_sm"
+                android:layout_height="@dimen/spacing_sm"
+                android:background="@drawable/indicator_dot_red"
+                android:layout_marginEnd="@dimen/spacing_xs" />
+
+            <TextView
+                android:id="@+id/tvActiveLabel"
+                style="@style/TextAppearance.SB.LabelSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="?attr/sb_text_secondary"
+                android:text="@string/robot_error_item_1" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 第二行：错误名称 + 报警时长 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginTop="@dimen/spacing_sm">
+
+        <TextView
+            android:id="@+id/tvErrorName"
+            style="@style/TextAppearance.SB.Label"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textColor="?attr/sb_text_primary"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <!-- 报警时长 -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="?attr/sb_bg_tertiary"
+            android:paddingHorizontal="@dimen/spacing_sm"
+            android:paddingVertical="@dimen/spacing_xs"
+            android:layout_marginStart="@dimen/spacing_sm">
+
+            <TextView
+                android:id="@+id/tvErrorTime"
+                style="@style/TextAppearance.SB.Metric.S"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="?attr/sb_text_dim" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 第三行：错误消息描述 -->
+    <TextView
+        android:id="@+id/tvErrorMessage"
+        style="@style/TextAppearance.SB.BodySmall"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textColor="?attr/sb_text_secondary"
+        android:layout_marginTop="@dimen/spacing_xs"
+        android:maxLines="2"
+        android:ellipsize="end"
+        android:lineSpacingExtra="@dimen/line_spacing_extra_sm" />
+</LinearLayout>

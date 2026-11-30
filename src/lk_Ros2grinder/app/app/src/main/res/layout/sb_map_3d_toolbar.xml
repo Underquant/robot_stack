@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_vertical"
+        android:orientation="vertical"
+        android:gravity="center_horizontal"
+        android:paddingVertical="@dimen/spacing_sm"
+        android:background="@drawable/sb_map_toolbar_btn"
+        android:elevation="@dimen/elevation_level2">
+
+        <ImageButton
+            android:id="@+id/btn_zoom_in"
+            android:layout_width="@dimen/touch_target_min"
+            android:layout_height="@dimen/touch_target_min"
+            android:padding="@dimen/spacing_md"
+            android:src="@drawable/sb_map_ic_zoom_in"
+            android:background="@drawable/sb_map_btn_ripple"
+            app:tint="?attr/sb_surface_on"
+            android:scaleType="fitCenter"
+            android:contentDescription="@string/map_erase_6" />
+
+        <ImageButton
+            android:id="@+id/btn_zoom_out"
+            android:layout_width="@dimen/touch_target_min"
+            android:layout_height="@dimen/touch_target_min"
+            android:padding="@dimen/spacing_md"
+            android:src="@drawable/sb_map_ic_zoom_out"
+            android:background="@drawable/sb_map_btn_ripple"
+            app:tint="?attr/sb_surface_on"
+            android:scaleType="fitCenter"
+            android:contentDescription="@string/map_erase_7" />
+
+        <View
+            android:layout_width="@dimen/map_toolbar_divider_width"
+            android:layout_height="@dimen/divider_height"
+            android:layout_marginVertical="@dimen/spacing_xs"
+            android:background="?attr/sb_outline_variant" />
+
+        <TextView
+            android:id="@+id/btn_follow"
+            style="@style/TextAppearance.SB.LabelSmall"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/touch_target_min"
+            android:gravity="center"
+            android:paddingHorizontal="@dimen/spacing_xxs"
+            android:text="@string/sb_map_3d_toolbar_1"
+            android:textColor="?attr/sb_surface_on"
+            android:background="@drawable/sb_map_btn_ripple"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="@string/sb_map_3d_toolbar_2" />
+
+        <TextView
+            android:id="@+id/btn_orientation"
+            style="@style/TextAppearance.SB.LabelSmall"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/touch_target_min"
+            android:gravity="center"
+            android:paddingHorizontal="@dimen/spacing_xxs"
+            android:text="@string/sb_map_3d_toolbar_3"
+            android:textColor="?attr/sb_surface_on"
+            android:background="@drawable/sb_map_btn_ripple"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="@string/sb_map_3d_toolbar_4" />
+
+        <TextView
+            android:id="@+id/btn_perspective"
+            style="@style/TextAppearance.SB.LabelSmall"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/touch_target_min"
+            android:gravity="center"
+            android:paddingHorizontal="@dimen/spacing_xxs"
+            android:text="3D"
+            android:textColor="?attr/sb_surface_on"
+            android:background="@drawable/sb_map_btn_ripple"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="@string/sb_map_3d_toolbar_5" />
+
+        <View
+            android:layout_width="@dimen/map_toolbar_divider_width"
+            android:layout_height="@dimen/divider_height"
+            android:layout_marginVertical="@dimen/spacing_xs"
+            android:background="?attr/sb_outline_variant" />
+
+        <ImageButton
+            android:id="@+id/btn_lock"
+            android:layout_width="@dimen/touch_target_min"
+            android:layout_height="@dimen/touch_target_min"
+            android:padding="@dimen/spacing_md"
+            android:src="@drawable/sb_map_ic_lock"
+            android:background="@drawable/sb_map_btn_ripple"
+            app:tint="?attr/sb_surface_on"
+            android:scaleType="fitCenter"
+            android:contentDescription="@string/sb_map_3d_toolbar_6" />
+    </LinearLayout>
+</FrameLayout>

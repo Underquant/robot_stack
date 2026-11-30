@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 急停按钮：简洁实心红，圆角，ripple 反馈 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="?attr/sb_on_overlay">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="?attr/sb_error" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+</ripple>

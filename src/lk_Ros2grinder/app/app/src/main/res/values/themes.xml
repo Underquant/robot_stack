@@ -1,0 +1,960 @@
+<resources>
+
+    <!-- ================================================================
+         基础主题（使用 WarmDark 作为默认值，被子主题覆盖）
+         ================================================================ -->
+    <style name="Theme.ROS2Controller" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- Material Colors -->
+        <item name="colorPrimary">#F58A2C</item>
+        <item name="colorOnPrimary">#1A1208</item>
+        <item name="android:windowTranslucentStatus">false</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <!-- 窗口级全屏：状态栏从窗口创建那一刻就是隐藏的，不依赖各页面 onCreate 里的运行时 hide()。
+             关键是它也作用于「独立 Window」的弹框 —— Dialog / AlertDialog 都继承当前 Activity 主题，
+             而弹框一旦出现，系统会把状态栏放回来（截图顶部那条"1:38"就是这么来的），
+             只靠 Activity 侧的 hide() 管不到它们。运行时 hide(systemBars) 仍保留，用于隐藏导航栏。 -->
+        <item name="android:windowFullscreen">true</item>
+        <!-- 默认值（WarmDark 风格） -->
+        <item name="sb_bg_primary">#16181D</item>
+        <item name="sb_bg_secondary">#1E2127</item>
+        <item name="sb_bg_tertiary">#262A31</item>
+        <item name="sb_card_bg">#21252C</item>
+        <item name="sb_card_border">#3A414A</item>
+        <item name="sb_text_primary">#EFF2F6</item>
+        <item name="sb_metric_value">#EFF2F6</item>
+        <item name="sb_text_on_primary">#1A1208</item>
+        <item name="sb_text_secondary">#A3AAB4</item>
+        <item name="sb_text_tertiary">#8E97A3</item>
+        <item name="sb_text_dim">#747C88</item>
+        <item name="sb_text_muted">#5E6670</item>
+        <item name="sb_text_muted_alpha">#185E6670</item>
+        <item name="sb_text_disabled">#474E58</item>
+
+        <item name="sb_nav_bg">#1E2127</item>
+        <item name="sb_nav_active">#F58A2C</item>
+        <item name="sb_nav_inactive">#5E6670</item>
+
+        <item name="sb_divider">#1AEFF2F6</item>
+
+        <!-- 品牌主色：工业琥珀橙 -->
+        <item name="sb_accent_cyan">#F58A2C</item>
+        <item name="sb_accent_cyan_dim">#C9721F</item>
+        <item name="sb_accent_cyan_alpha">#1AF58A2C</item>
+        <item name="sb_accent_green">#4CC38A</item>
+        <item name="sb_accent_green_dim">#39986A</item>
+        <item name="sb_accent_green_alpha">#1A4CC38A</item>
+        <item name="sb_accent_purple">#9AA6F2</item>
+        <item name="sb_accent_purple_alpha">#1A9AA6F2</item>
+        <!-- 危险 / 错误：保持红色，急停与故障专用 -->
+        <item name="sb_accent_red">#E05555</item>
+        <item name="sb_accent_red_dim">#B84444</item>
+        <item name="sb_accent_red_alpha">#1AE05555</item>
+        <item name="sb_accent_orange">#F58A2C</item>
+        <item name="sb_accent_orange_alpha">#1AF58A2C</item>
+
+        <item name="sb_map_bg">#262A31</item>
+        <item name="sb_chip_bg">#1AEFF2F6</item>
+        <item name="sb_overlay_bg">#80000000</item>
+        <item name="sb_slider_track">#1AEFF2F6</item>
+        <item name="sb_login_stroke_normal">#474E58</item>
+        <item name="sb_status_card_bg">#262A31</item>
+        <item name="sb_on_overlay">#FFFFFF</item>
+        <item name="sb_ripple">#33FFFFFF</item>
+
+        <item name="sb_surface">#21252C</item>
+        <item name="sb_surface_variant">#262A31</item>
+        <item name="sb_surface_on">#EFF2F6</item>
+        <item name="sb_surface_variant_on">#A3AAB4</item>
+
+        <item name="sb_outline">#474E58</item>
+        <item name="sb_outline_variant">#3A414A</item>
+
+        <item name="sb_tertiary">#9AA6F2</item>
+        <item name="sb_tertiary_on">#11141A</item>
+        <item name="sb_tertiary_container">#232A47</item>
+        <item name="sb_tertiary_container_on">#AEBAF8</item>
+
+        <item name="sb_success">#4CC38A</item>
+        <item name="sb_success_container">#133026</item>
+        <item name="sb_success_on_container">#6AD9A0</item>
+        <item name="sb_warning">#D9C253</item>
+        <item name="sb_warning_container">#2B2617</item>
+        <item name="sb_warning_on_container">#E8D26A</item>
+        <item name="sb_info">#56A8E0</item>
+        <item name="sb_info_container">#10222E</item>
+        <item name="sb_info_on_container">#79B8EC</item>
+        <item name="sb_error">#E05555</item>
+        <item name="sb_error_container">#2C181A</item>
+        <item name="sb_error_on_container">#F27E7E</item>
+        <item name="sb_disabled">#474E58</item>
+        <item name="sb_disabled_container">#1E2127</item>
+        <item name="sb_shadow_color">#33000000</item>
+
+        <item name="sb_motion_easing">@android:interpolator/fast_out_slow_in</item>
+        <item name="sb_font_family">sans-serif</item>
+        <item name="sb_border_style">solid</item>
+
+        <!-- 研磨机横屏：顶栏 / 侧边栏 默认值（WarmDark 风格） -->
+        <item name="sb_title_bar_bg">#21252C</item>
+        <item name="sb_title_bar_text">#EFF2F6</item>
+
+        <item name="sb_sidebar_bg">#11141A</item>
+        <item name="sb_sidebar_indicator">#F58A2C</item>
+        <item name="sb_sidebar_item_bg_active">#1E2127</item>
+        <item name="sb_sidebar_item_bg_inactive">#00000000</item>
+        <item name="sb_sidebar_item_text_active">#EFF2F6</item>
+        <item name="sb_sidebar_item_text_inactive">#A3AAB4</item>
+        <item name="sb_sidebar_item_icon_active">#F58A2C</item>
+        <item name="sb_sidebar_item_icon_inactive">#5E6670</item>
+        <item name="sb_sidebar_logo_bg">#11141A</item>
+        <item name="sb_sidebar_logo_icon">#F58A2C</item>
+        <item name="sb_sidebar_logo_text">#EFF2F6</item>
+    </style>
+
+    <!-- Dialog overlay -->
+    <style name="ThemeOverlay_App_Dialog" parent="ThemeOverlay.Material3.Dialog">
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
+
+    <!-- ──────────────────────────────────────────────
+         暖灰主题 - 深色 (Default)
+         ────────────────────────────────────────────── -->
+    <style name="Theme.ROS2Controller.WarmDark">
+        <!-- Material Colors — 品牌主色统一为工业琥珀橙（工业控制台基调），
+             危险红保留为 colorError / ?attr/sb_error 独立语义，不与品牌色混用 -->
+        <item name="colorPrimary">#F58A2C</item>
+        <item name="colorOnPrimary">#1A1208</item>
+        <item name="colorSecondary">#4CC38A</item>
+        <item name="android:windowBackground">#16181D</item>
+        <item name="colorControlNormal">#474E58</item>
+
+        <item name="sb_bg_primary">#16181D</item>
+        <item name="sb_bg_secondary">#1E2127</item>
+        <item name="sb_bg_tertiary">#262A31</item>
+        <item name="sb_card_bg">#21252C</item>
+        <item name="sb_card_border">#3A414A</item>
+        <item name="sb_text_primary">#EFF2F6</item>
+        <item name="sb_metric_value">#EFF2F6</item>
+        <item name="sb_text_on_primary">#1A1208</item>
+        <item name="sb_text_secondary">#A3AAB4</item>
+        <item name="sb_text_tertiary">#8E97A3</item>
+        <item name="sb_text_dim">#747C88</item>
+        <item name="sb_text_muted">#5E6670</item>
+        <item name="sb_text_muted_alpha">#185E6670</item>
+        <item name="sb_text_disabled">#474E58</item>
+
+        <item name="sb_nav_bg">#1E2127</item>
+        <item name="sb_nav_active">#F58A2C</item>
+        <item name="sb_nav_inactive">#5E6670</item>
+        <item name="sb_divider">#1AEFF2F6</item>
+
+        <!-- 品牌主色：工业琥珀橙（控制台基调，非警示） -->
+        <item name="sb_accent_cyan">#F58A2C</item>
+        <item name="sb_accent_cyan_dim">#C9721F</item>
+        <item name="sb_accent_cyan_alpha">#1AF58A2C</item>
+        <!-- 状态语义色（运行 / 警告 / 信息 / 危险 / 离线） -->
+        <item name="sb_accent_green">#4CC38A</item>
+        <item name="sb_accent_green_dim">#39986A</item>
+        <item name="sb_accent_green_alpha">#1A4CC38A</item>
+        <item name="sb_accent_purple">#9AA6F2</item>
+        <item name="sb_accent_purple_alpha">#1A9AA6F2</item>
+        <!-- 危险 / 错误：保持红色，与品牌色分离，急停 / 报错专用 -->
+        <item name="sb_accent_red">#E05555</item>
+        <item name="sb_accent_red_dim">#B84444</item>
+        <item name="sb_accent_red_alpha">#1AE05555</item>
+        <item name="sb_accent_orange">#F58A2C</item>
+        <item name="sb_accent_orange_alpha">#1AF58A2C</item>
+
+        <item name="sb_map_bg">#262A31</item>
+        <item name="sb_chip_bg">#1AEFF2F6</item>
+        <item name="sb_overlay_bg">#80000000</item>
+        <item name="sb_slider_track">#1AEFF2F6</item>
+        <item name="sb_login_stroke_normal">#474E58</item>
+        <item name="sb_status_card_bg">#262A31</item>
+        <item name="sb_on_overlay">#FFFFFF</item>
+        <item name="sb_ripple">#33FFFFFF</item>
+
+        <item name="sb_surface">#21252C</item>
+        <item name="sb_surface_variant">#262A31</item>
+        <item name="sb_surface_on">#EFF2F6</item>
+        <item name="sb_surface_variant_on">#A3AAB4</item>
+        <item name="sb_outline">#474E58</item>
+        <item name="sb_outline_variant">#3A414A</item>
+
+        <item name="sb_tertiary">#9AA6F2</item>
+        <item name="sb_tertiary_on">#11141A</item>
+        <item name="sb_tertiary_container">#232A47</item>
+        <item name="sb_tertiary_container_on">#AEBAF8</item>
+
+        <item name="sb_success">#4CC38A</item>
+        <item name="sb_success_container">#133026</item>
+        <item name="sb_success_on_container">#6AD9A0</item>
+        <item name="sb_warning">#D9C253</item>
+        <item name="sb_warning_container">#2B2617</item>
+        <item name="sb_warning_on_container">#E8D26A</item>
+        <item name="sb_info">#56A8E0</item>
+        <item name="sb_info_container">#10222E</item>
+        <item name="sb_info_on_container">#79B8EC</item>
+        <item name="sb_error">#E05555</item>
+        <item name="sb_error_container">#2C181A</item>
+        <item name="sb_error_on_container">#F27E7E</item>
+        <item name="sb_disabled">#474E58</item>
+        <item name="sb_disabled_container">#1E2127</item>
+
+        <item name="sb_shadow_color">#33000000</item>
+
+        <!-- 组件样式引用 -->
+        <item name="sb_button_style_filled">@style/Widget.SB.Button.Filled</item>
+        <item name="sb_button_style_outlined">@style/Widget.SB.Button.Outlined</item>
+
+        <!-- 研磨机横屏：顶栏 / 侧边栏（WarmDark） -->
+        <item name="sb_title_bar_bg">#21252C</item>
+        <item name="sb_title_bar_text">#EFF2F6</item>
+        <item name="sb_sidebar_bg">#11141A</item>
+        <item name="sb_sidebar_indicator">#F58A2C</item>
+        <item name="sb_sidebar_item_bg_active">#1E2127</item>
+        <item name="sb_sidebar_item_bg_inactive">#00000000</item>
+        <item name="sb_sidebar_item_text_active">#EFF2F6</item>
+        <item name="sb_sidebar_item_text_inactive">#A3AAB4</item>
+        <item name="sb_sidebar_item_icon_active">#F58A2C</item>
+        <item name="sb_sidebar_item_icon_inactive">#5E6670</item>
+        <item name="sb_sidebar_logo_bg">#11141A</item>
+        <item name="sb_sidebar_logo_icon">#F58A2C</item>
+        <item name="sb_sidebar_logo_text">#EFF2F6</item>
+    </style>
+
+    <!-- ──────────────────────────────────────────────
+         暖灰主题 - 浅色
+         ────────────────────────────────────────────── -->
+    <style name="Theme.ROS2Controller.WarmLight">
+        <!-- 工业琥珀橙（深版，浅色背景上需更深才能保 4.5:1 对比度） -->
+        <item name="colorPrimary">#D9741E</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">#2E9359</item>
+        <item name="android:windowBackground">#EDEFF3</item>
+        <item name="colorControlNormal">#98A0AC</item>
+        <item name="sb_bg_primary">#EDEFF3</item>
+        <item name="sb_bg_secondary">#E3E6EB</item>
+        <item name="sb_bg_tertiary">#D9DCE2</item>
+        <item name="sb_card_bg">#FFFFFF</item>
+        <item name="sb_card_border">#B7BDC7</item>
+        <item name="sb_text_primary">#14161B</item>
+        <item name="sb_metric_value">#14161B</item>
+        <item name="sb_text_on_primary">#FFFFFF</item>
+        <!-- 对比度修复：次级文本从 #434A55/#575F6C 提高到 #3A4250/#485162，
+             在 #FFFFFF 卡片背景上对比度 ≥ 4.5:1（WCAG AA） -->
+        <item name="sb_text_secondary">#3A4250</item>
+        <item name="sb_text_tertiary">#485162</item>
+        <item name="sb_text_dim">#5C6573</item>
+        <item name="sb_text_muted">#7B8290</item>
+        <item name="sb_text_muted_alpha">#187B8290</item>
+        <item name="sb_text_disabled">#B0B6C2</item>
+
+        <item name="sb_nav_bg">#E3E6EB</item>
+        <item name="sb_nav_active">#D9741E</item>
+        <item name="sb_nav_inactive">#5C6573</item>
+        <item name="sb_divider">#30434A55</item>
+
+        <!-- 品牌主色：工业琥珀橙 -->
+        <item name="sb_accent_cyan">#D9741E</item>
+        <item name="sb_accent_cyan_dim">#B05A12</item>
+        <item name="sb_accent_cyan_alpha">#30D9741E</item>
+        <item name="sb_accent_green">#2E9359</item>
+        <item name="sb_accent_green_dim">#23744A</item>
+        <item name="sb_accent_green_alpha">#1A2E9359</item>
+        <item name="sb_accent_purple">#6E7FD8</item>
+        <item name="sb_accent_purple_alpha">#1A6E7FD8</item>
+        <!-- 危险 / 错误：保持红色 -->
+        <item name="sb_accent_red">#CC3B3B</item>
+        <item name="sb_accent_red_dim">#A93232</item>
+        <item name="sb_accent_red_alpha">#1ACC3B3B</item>
+        <item name="sb_accent_orange">#D9741E</item>
+        <item name="sb_accent_orange_alpha">#1AD9741E</item>
+
+        <item name="sb_map_bg">#D9DCE2</item>
+        <item name="sb_chip_bg">#1A14161B</item>
+        <item name="sb_overlay_bg">#80000000</item>
+        <item name="sb_slider_track">#1A14161B</item>
+        <item name="sb_login_stroke_normal">#98A0AC</item>
+        <item name="sb_status_card_bg">#D9DCE2</item>
+        <item name="sb_on_overlay">#FFFFFF</item>
+        <item name="sb_ripple">#33FFFFFF</item>
+
+        <item name="sb_surface">#FFFFFF</item>
+        <item name="sb_surface_variant">#F2F4F7</item>
+        <item name="sb_surface_on">#14161B</item>
+        <item name="sb_surface_variant_on">#434A55</item>
+        <item name="sb_outline">#98A0AC</item>
+        <item name="sb_outline_variant">#B7BDC7</item>
+
+        <item name="sb_tertiary">#6E7FD8</item>
+        <item name="sb_tertiary_on">#FFFFFF</item>
+        <item name="sb_tertiary_container">#E4E8FA</item>
+        <item name="sb_tertiary_container_on">#3A4CC0</item>
+
+        <item name="sb_success">#2E9359</item>
+        <item name="sb_success_container">#E2F4EA</item>
+        <item name="sb_success_on_container">#23744A</item>
+        <item name="sb_warning">#A08A28</item>
+        <item name="sb_warning_container">#F6F0D6</item>
+        <item name="sb_warning_on_container">#7C6818</item>
+        <item name="sb_info">#3D74C4</item>
+        <item name="sb_info_container">#E2EDFA</item>
+        <item name="sb_info_on_container">#2D5C9E</item>
+        <item name="sb_error">#CC3B3B</item>
+        <item name="sb_error_container">#FBEAEA</item>
+        <item name="sb_error_on_container">#A82E2E</item>
+        <item name="sb_disabled">#98A0AC</item>
+        <item name="sb_disabled_container">#E7EAEF</item>
+
+        <item name="sb_shadow_color">#1A000000</item>
+
+        <!-- 组件样式引用 -->
+        <item name="sb_button_style_filled">@style/Widget.SB.Button.Filled</item>
+        <item name="sb_button_style_outlined">@style/Widget.SB.Button.Outlined</item>
+
+        <!-- 研磨机横屏：顶栏 / 侧边栏（WarmLight） -->
+        <item name="sb_title_bar_bg">#FFFFFF</item>
+        <item name="sb_title_bar_text">#14161B</item>
+        <item name="sb_sidebar_bg">#E3E6EB</item>
+        <item name="sb_sidebar_indicator">#D9741E</item>
+        <item name="sb_sidebar_item_bg_active">#D9DCE2</item>
+        <item name="sb_sidebar_item_bg_inactive">#00000000</item>
+        <item name="sb_sidebar_item_text_active">#14161B</item>
+        <item name="sb_sidebar_item_text_inactive">#3A4250</item>
+        <item name="sb_sidebar_item_icon_active">#D9741E</item>
+        <item name="sb_sidebar_item_icon_inactive">#7B8290</item>
+        <item name="sb_sidebar_logo_bg">#E3E6EB</item>
+        <item name="sb_sidebar_logo_icon">#D9741E</item>
+        <item name="sb_sidebar_logo_text">#14161B</item>
+    </style>
+
+    <!-- ──────────────────────────────────────────────
+         深蓝主题 - 深色
+         ────────────────────────────────────────────── -->
+    <style name="Theme.ROS2Controller.SlateDark">
+        <item name="colorPrimary">#4D9FFF</item>
+        <item name="colorOnPrimary">#0A1220</item>
+        <item name="colorSecondary">#3FBF8A</item>
+        <item name="android:windowBackground">#0D1320</item>
+        <item name="colorControlNormal">#2C3A58</item>
+        <item name="sb_bg_primary">#0D1320</item>
+        <item name="sb_bg_secondary">#141C2C</item>
+        <item name="sb_bg_tertiary">#1B2540</item>
+        <item name="sb_card_bg">#172033</item>
+        <item name="sb_card_border">#2C3A58</item>
+        <item name="sb_text_primary">#E5ECF8</item>
+        <item name="sb_metric_value">#E5ECF8</item>
+        <item name="sb_text_on_primary">#0A1220</item>
+        <!-- 对比度修复：tertiary 从 #74839F 提高到 #8493B0（在 #172033 卡背景 ≥ 4.5:1） -->
+        <item name="sb_text_secondary">#A4B0CC</item>
+        <item name="sb_text_tertiary">#8493B0</item>
+        <item name="sb_text_dim">#6E7D9C</item>
+        <item name="sb_text_muted">#566485</item>
+        <item name="sb_text_muted_alpha">#18566485</item>
+        <item name="sb_text_disabled">#3A486B</item>
+
+        <item name="sb_nav_bg">#141C2C</item>
+        <item name="sb_nav_active">#4D9FFF</item>
+        <item name="sb_nav_inactive">#46546F</item>
+        <item name="sb_divider">#1AE5ECF8</item>
+
+        <item name="sb_accent_cyan">#4D9FFF</item>
+        <item name="sb_accent_cyan_dim">#3B75D6</item>
+        <item name="sb_accent_cyan_alpha">#1A4D9FFF</item>
+        <item name="sb_accent_green">#3FBF8A</item>
+        <item name="sb_accent_green_dim">#2E9A6A</item>
+        <item name="sb_accent_green_alpha">#1A3FBF8A</item>
+        <item name="sb_accent_purple">#7B90F0</item>
+        <item name="sb_accent_purple_alpha">#1A7B90F0</item>
+        <item name="sb_accent_red">#E86A6A</item>
+        <item name="sb_accent_red_dim">#C05555</item>
+        <item name="sb_accent_red_alpha">#1AE86A6A</item>
+        <item name="sb_accent_orange">#DCA04C</item>
+        <item name="sb_accent_orange_alpha">#1ADCA04C</item>
+
+        <item name="sb_map_bg">#1B2540</item>
+        <item name="sb_chip_bg">#1AE5ECF8</item>
+        <item name="sb_overlay_bg">#80000000</item>
+        <item name="sb_slider_track">#1AE5ECF8</item>
+        <item name="sb_login_stroke_normal">#2C3A58</item>
+        <item name="sb_status_card_bg">#1B2540</item>
+        <item name="sb_on_overlay">#FFFFFF</item>
+        <item name="sb_ripple">#33FFFFFF</item>
+
+        <item name="sb_surface">#172033</item>
+        <item name="sb_surface_variant">#1B2540</item>
+        <item name="sb_surface_on">#E5ECF8</item>
+        <item name="sb_surface_variant_on">#8E9DBB</item>
+        <item name="sb_outline">#2C3A58</item>
+        <item name="sb_outline_variant">#22304E</item>
+
+        <item name="sb_tertiary">#7B90F0</item>
+        <item name="sb_tertiary_on">#0A1220</item>
+        <item name="sb_tertiary_container">#1B2A50</item>
+        <item name="sb_tertiary_container_on">#98A8F8</item>
+
+        <item name="sb_success">#3FBF8A</item>
+        <item name="sb_success_container">#122E22</item>
+        <item name="sb_success_on_container">#5EDCA6</item>
+        <item name="sb_warning">#D4BC54</item>
+        <item name="sb_warning_container">#2A2814</item>
+        <item name="sb_warning_on_container">#E6CC64</item>
+        <item name="sb_info">#4D9FFF</item>
+        <item name="sb_info_container">#10284C</item>
+        <item name="sb_info_on_container">#78B4FF</item>
+        <item name="sb_error">#E86A6A</item>
+        <item name="sb_error_container">#2C1820</item>
+        <item name="sb_error_on_container">#F09090</item>
+        <item name="sb_disabled">#2C3A58</item>
+        <item name="sb_disabled_container">#1A2236</item>
+
+        <item name="sb_shadow_color">#33000000</item>
+
+        <!-- 组件样式引用 -->
+        <item name="sb_button_style_filled">@style/Widget.SB.Button.Filled</item>
+        <item name="sb_button_style_outlined">@style/Widget.SB.Button.Outlined</item>
+
+        <!-- 研磨机横屏：顶栏 / 侧边栏（SlateDark） -->
+        <item name="sb_title_bar_bg">#172033</item>
+        <item name="sb_title_bar_text">#E5ECF8</item>
+        <item name="sb_sidebar_bg">#0B111C</item>
+        <item name="sb_sidebar_indicator">#4D9FFF</item>
+        <item name="sb_sidebar_item_bg_active">#141C2C</item>
+        <item name="sb_sidebar_item_bg_inactive">#00000000</item>
+        <item name="sb_sidebar_item_text_active">#E5ECF8</item>
+        <item name="sb_sidebar_item_text_inactive">#8E9DBB</item>
+        <item name="sb_sidebar_item_icon_active">#4D9FFF</item>
+        <item name="sb_sidebar_item_icon_inactive">#46546F</item>
+        <item name="sb_sidebar_logo_bg">#0B111C</item>
+        <item name="sb_sidebar_logo_icon">#4D9FFF</item>
+        <item name="sb_sidebar_logo_text">#E5ECF8</item>
+    </style>
+
+    <!-- ──────────────────────────────────────────────
+         深蓝主题 - 浅色
+         ────────────────────────────────────────────── -->
+    <style name="Theme.ROS2Controller.SlateLight">
+        <item name="colorPrimary">#2F6FDB</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">#2E9A6A</item>
+        <item name="android:windowBackground">#EDF1F8</item>
+        <item name="colorControlNormal">#8C98B8</item>
+        <item name="sb_bg_primary">#EDF1F8</item>
+        <item name="sb_bg_secondary">#E2E8F4</item>
+        <item name="sb_bg_tertiary">#D8E0EF</item>
+        <item name="sb_card_bg">#FFFFFF</item>
+        <item name="sb_card_border">#B7C2D8</item>
+        <item name="sb_text_primary">#131B2B</item>
+        <item name="sb_metric_value">#131B2B</item>
+        <item name="sb_text_on_primary">#FFFFFF</item>
+        <!-- 对比度修复：secondary 从 #3D4A66 提到 #34405B（在 #FFFFFF 上 ≥ 4.5:1） -->
+        <item name="sb_text_secondary">#34405B</item>
+        <item name="sb_text_tertiary">#43527A</item>
+        <item name="sb_text_dim">#5C6890</item>
+        <item name="sb_text_muted">#7A87A8</item>
+        <item name="sb_text_muted_alpha">#187A87A8</item>
+        <item name="sb_text_disabled">#B0B8CC</item>
+
+        <item name="sb_nav_bg">#E2E8F4</item>
+        <item name="sb_nav_active">#2F6FDB</item>
+        <item name="sb_nav_inactive">#5E6B92</item>
+        <item name="sb_divider">#303D4A66</item>
+
+        <item name="sb_accent_cyan">#2F6FDB</item>
+        <item name="sb_accent_cyan_dim">#2358B8</item>
+        <item name="sb_accent_cyan_alpha">#302F6FDB</item>
+        <item name="sb_accent_green">#2E9A6A</item>
+        <item name="sb_accent_green_dim">#237A50</item>
+        <item name="sb_accent_green_alpha">#1A2E9A6A</item>
+        <item name="sb_accent_purple">#667AE0</item>
+        <item name="sb_accent_purple_alpha">#1A667AE0</item>
+        <item name="sb_accent_red">#CC4648</item>
+        <item name="sb_accent_red_dim">#A5383A</item>
+        <item name="sb_accent_red_alpha">#1ACC4648</item>
+        <item name="sb_accent_orange">#C07C38</item>
+        <item name="sb_accent_orange_alpha">#1AC07C38</item>
+
+        <item name="sb_map_bg">#D8E0EF</item>
+        <item name="sb_chip_bg">#1A131B2B</item>
+        <item name="sb_overlay_bg">#80000000</item>
+        <item name="sb_slider_track">#1A131B2B</item>
+        <item name="sb_login_stroke_normal">#8C98B8</item>
+        <item name="sb_status_card_bg">#D8E0EF</item>
+        <item name="sb_on_overlay">#FFFFFF</item>
+        <item name="sb_ripple">#33FFFFFF</item>
+
+        <item name="sb_surface">#FFFFFF</item>
+        <item name="sb_surface_variant">#E8EDF8</item>
+        <item name="sb_surface_on">#131B2B</item>
+        <item name="sb_surface_variant_on">#3D4A66</item>
+        <item name="sb_outline">#8C98B8</item>
+        <item name="sb_outline_variant">#B7C2D8</item>
+
+        <item name="sb_tertiary">#667AE0</item>
+        <item name="sb_tertiary_on">#FFFFFF</item>
+        <item name="sb_tertiary_container">#DEE4FA</item>
+        <item name="sb_tertiary_container_on">#3A4EC0</item>
+
+        <item name="sb_success">#2E9A6A</item>
+        <item name="sb_success_container">#DCF4E8</item>
+        <item name="sb_success_on_container">#237A50</item>
+        <item name="sb_warning">#A08A28</item>
+        <item name="sb_warning_container">#F6F0D6</item>
+        <item name="sb_warning_on_container">#7C6818</item>
+        <item name="sb_info">#2F6FDB</item>
+        <item name="sb_info_container">#DAE8FC</item>
+        <item name="sb_info_on_container">#2358B8</item>
+        <item name="sb_error">#CC4648</item>
+        <item name="sb_error_container">#FCE6E8</item>
+        <item name="sb_error_on_container">#A93032</item>
+        <item name="sb_disabled">#8C98B8</item>
+        <item name="sb_disabled_container">#E2E8F6</item>
+
+        <item name="sb_shadow_color">#1A000000</item>
+
+        <!-- 组件样式引用 -->
+        <item name="sb_button_style_filled">@style/Widget.SB.Button.Filled</item>
+        <item name="sb_button_style_outlined">@style/Widget.SB.Button.Outlined</item>
+
+        <!-- 研磨机横屏：顶栏 / 侧边栏（SlateLight） -->
+        <item name="sb_title_bar_bg">#FFFFFF</item>
+        <item name="sb_title_bar_text">#131B2B</item>
+        <item name="sb_sidebar_bg">#E2E8F4</item>
+        <item name="sb_sidebar_indicator">#2F6FDB</item>
+        <item name="sb_sidebar_item_bg_active">#D8E0EF</item>
+        <item name="sb_sidebar_item_bg_inactive">#00000000</item>
+        <item name="sb_sidebar_item_text_active">#131B2B</item>
+        <item name="sb_sidebar_item_text_inactive">#3D4A66</item>
+        <item name="sb_sidebar_item_icon_active">#2F6FDB</item>
+        <item name="sb_sidebar_item_icon_inactive">#8C98B8</item>
+        <item name="sb_sidebar_logo_bg">#E2E8F4</item>
+        <item name="sb_sidebar_logo_icon">#2F6FDB</item>
+        <item name="sb_sidebar_logo_text">#131B2B</item>
+    </style>
+
+    <!-- ================================================================
+         启动页主题（暖灰深色作为默认）
+         ================================================================ -->
+    <style name="Theme.ROS2Controller.Splash" parent="Theme.ROS2Controller.WarmDark">
+        <item name="android:windowBackground">#16181D</item>
+    </style>
+
+
+    <!-- ════════════════════════════════════════════════════════════════
+         新增主题 1：Carbon（炭黑极简）
+         设计语言：西门子 / ABB 工业经典，纯黑/白底 + 电光蓝主色
+         ════════════════════════════════════════════════════════════════ -->
+
+    <!-- ──────────────────────────────────────────────
+         Carbon Dark（炭黑深色）
+         ────────────────────────────────────────────── -->
+    <style name="Theme.ROS2Controller.CarbonDark">
+        <item name="colorPrimary">#00A8E8</item>
+        <item name="colorOnPrimary">#000A12</item>
+        <item name="colorSecondary">#3FBF8A</item>
+        <item name="android:windowBackground">#0A0B0D</item>
+        <item name="colorControlNormal">#3A3F4A</item>
+
+        <item name="sb_bg_primary">#0A0B0D</item>
+        <item name="sb_bg_secondary">#12141A</item>
+        <item name="sb_bg_tertiary">#1A1D24</item>
+        <item name="sb_card_bg">#16191F</item>
+        <item name="sb_card_border">#2A2F38</item>
+        <item name="sb_text_primary">#F2F4F7</item>
+        <item name="sb_metric_value">#F2F4F7</item>
+        <item name="sb_text_on_primary">#000A12</item>
+        <item name="sb_text_secondary">#A8B0BD</item>
+        <item name="sb_text_tertiary">#8E96A4</item>
+        <item name="sb_text_dim">#6B7280</item>
+        <item name="sb_text_muted">#525864</item>
+        <item name="sb_text_muted_alpha">#18525864</item>
+        <item name="sb_text_disabled">#3A3F4A</item>
+
+        <item name="sb_nav_bg">#12141A</item>
+        <item name="sb_nav_active">#00A8E8</item>
+        <item name="sb_nav_inactive">#525864</item>
+        <item name="sb_divider">#1AF2F4F7</item>
+
+        <!-- 品牌主色：电光蓝 -->
+        <item name="sb_accent_cyan">#00A8E8</item>
+        <item name="sb_accent_cyan_dim">#0090C8</item>
+        <item name="sb_accent_cyan_alpha">#1A00A8E8</item>
+        <item name="sb_accent_green">#3FBF8A</item>
+        <item name="sb_accent_green_dim">#2EA06F</item>
+        <item name="sb_accent_green_alpha">#1A3FBF8A</item>
+        <item name="sb_accent_purple">#8A9AF0</item>
+        <item name="sb_accent_purple_alpha">#1A8A9AF0</item>
+        <item name="sb_accent_red">#E84848</item>
+        <item name="sb_accent_red_dim">#B83838</item>
+        <item name="sb_accent_red_alpha">#1AE84848</item>
+        <item name="sb_accent_orange">#FF9A3C</item>
+        <item name="sb_accent_orange_alpha">#1AFF9A3C</item>
+
+        <item name="sb_map_bg">#1A1D24</item>
+        <item name="sb_chip_bg">#1AF2F4F7</item>
+        <item name="sb_overlay_bg">#A6000000</item>
+        <item name="sb_slider_track">#1AF2F4F7</item>
+        <item name="sb_login_stroke_normal">#3A3F4A</item>
+        <item name="sb_status_card_bg">#1A1D24</item>
+        <item name="sb_on_overlay">#FFFFFF</item>
+        <item name="sb_ripple">#33FFFFFF</item>
+
+        <item name="sb_surface">#16191F</item>
+        <item name="sb_surface_variant">#1A1D24</item>
+        <item name="sb_surface_on">#F2F4F7</item>
+        <item name="sb_surface_variant_on">#A8B0BD</item>
+        <item name="sb_outline">#3A3F4A</item>
+        <item name="sb_outline_variant">#2A2F38</item>
+
+        <item name="sb_tertiary">#8A9AF0</item>
+        <item name="sb_tertiary_on">#000A12</item>
+        <item name="sb_tertiary_container">#1F2748</item>
+        <item name="sb_tertiary_container_on">#9AA8F5</item>
+
+        <item name="sb_success">#3FBF8A</item>
+        <item name="sb_success_container">#0E2620</item>
+        <item name="sb_success_on_container">#5EDCA6</item>
+        <item name="sb_warning">#D4BC54</item>
+        <item name="sb_warning_container">#262214</item>
+        <item name="sb_warning_on_container">#E6CC64</item>
+        <item name="sb_info">#00A8E8</item>
+        <item name="sb_info_container">#0A2238</item>
+        <item name="sb_info_on_container">#5BC8F5</item>
+        <item name="sb_error">#E84848</item>
+        <item name="sb_error_container">#2A1414</item>
+        <item name="sb_error_on_container">#F07070</item>
+        <item name="sb_disabled">#3A3F4A</item>
+        <item name="sb_disabled_container">#16191F</item>
+
+        <item name="sb_shadow_color">#66000000</item>
+
+        <item name="sb_button_style_filled">@style/Widget.SB.Button.Filled</item>
+        <item name="sb_button_style_outlined">@style/Widget.SB.Button.Outlined</item>
+
+        <!-- 研磨机横屏：顶栏 / 侧边栏（CarbonDark） -->
+        <item name="sb_title_bar_bg">#16191F</item>
+        <item name="sb_title_bar_text">#F2F4F7</item>
+        <item name="sb_sidebar_bg">#06070A</item>
+        <item name="sb_sidebar_indicator">#00A8E8</item>
+        <item name="sb_sidebar_item_bg_active">#12141A</item>
+        <item name="sb_sidebar_item_bg_inactive">#00000000</item>
+        <item name="sb_sidebar_item_text_active">#F2F4F7</item>
+        <item name="sb_sidebar_item_text_inactive">#A8B0BD</item>
+        <item name="sb_sidebar_item_icon_active">#00A8E8</item>
+        <item name="sb_sidebar_item_icon_inactive">#525864</item>
+        <item name="sb_sidebar_logo_bg">#06070A</item>
+        <item name="sb_sidebar_logo_icon">#00A8E8</item>
+        <item name="sb_sidebar_logo_text">#F2F4F7</item>
+    </style>
+
+    <!-- ──────────────────────────────────────────────
+         Carbon Light（极简白浅色）
+         ────────────────────────────────────────────── -->
+    <style name="Theme.ROS2Controller.CarbonLight">
+        <item name="colorPrimary">#0078B8</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">#1F8A60</item>
+        <item name="android:windowBackground">#F4F4F4</item>
+        <item name="colorControlNormal">#8E96A4</item>
+
+        <item name="sb_bg_primary">#F4F4F4</item>
+        <item name="sb_bg_secondary">#E9EBEF</item>
+        <item name="sb_bg_tertiary">#DEE1E7</item>
+        <item name="sb_card_bg">#FFFFFF</item>
+        <item name="sb_card_border">#C8CCD3</item>
+        <item name="sb_text_primary">#0A0B0D</item>
+        <item name="sb_metric_value">#0A0B0D</item>
+        <item name="sb_text_on_primary">#FFFFFF</item>
+        <item name="sb_text_secondary">#3A4250</item>
+        <item name="sb_text_tertiary">#485162</item>
+        <item name="sb_text_dim">#5C6573</item>
+        <item name="sb_text_muted">#7B8290</item>
+        <item name="sb_text_muted_alpha">#187B8290</item>
+        <item name="sb_text_disabled">#B0B6C2</item>
+
+        <item name="sb_nav_bg">#E9EBEF</item>
+        <item name="sb_nav_active">#0078B8</item>
+        <item name="sb_nav_inactive">#5C6573</item>
+        <item name="sb_divider">#303A4250</item>
+
+        <item name="sb_accent_cyan">#0078B8</item>
+        <item name="sb_accent_cyan_dim">#00609A</item>
+        <item name="sb_accent_cyan_alpha">#300078B8</item>
+        <item name="sb_accent_green">#1F8A60</item>
+        <item name="sb_accent_green_dim">#18704A</item>
+        <item name="sb_accent_green_alpha">#1A1F8A60</item>
+        <item name="sb_accent_purple">#5A6FD8</item>
+        <item name="sb_accent_purple_alpha">#1A5A6FD8</item>
+        <item name="sb_accent_red">#C83838</item>
+        <item name="sb_accent_red_dim">#A02828</item>
+        <item name="sb_accent_red_alpha">#1AC83838</item>
+        <item name="sb_accent_orange">#C07C20</item>
+        <item name="sb_accent_orange_alpha">#1AC07C20</item>
+
+        <item name="sb_map_bg">#DEE1E7</item>
+        <item name="sb_chip_bg">#1A0A0B0D</item>
+        <item name="sb_overlay_bg">#80000000</item>
+        <item name="sb_slider_track">#1A0A0B0D</item>
+        <item name="sb_login_stroke_normal">#8E96A4</item>
+        <item name="sb_status_card_bg">#DEE1E7</item>
+        <item name="sb_on_overlay">#FFFFFF</item>
+        <item name="sb_ripple">#33000000</item>
+
+        <item name="sb_surface">#FFFFFF</item>
+        <item name="sb_surface_variant">#F8F9FB</item>
+        <item name="sb_surface_on">#0A0B0D</item>
+        <item name="sb_surface_variant_on">#3A4250</item>
+        <item name="sb_outline">#8E96A4</item>
+        <item name="sb_outline_variant">#C8CCD3</item>
+
+        <item name="sb_tertiary">#5A6FD8</item>
+        <item name="sb_tertiary_on">#FFFFFF</item>
+        <item name="sb_tertiary_container">#E2E6FA</item>
+        <item name="sb_tertiary_container_on">#3848B8</item>
+
+        <item name="sb_success">#1F8A60</item>
+        <item name="sb_success_container">#DCF4E8</item>
+        <item name="sb_success_on_container">#18704A</item>
+        <item name="sb_warning">#9A8220</item>
+        <item name="sb_warning_container">#F6F0D6</item>
+        <item name="sb_warning_on_container">#7C6818</item>
+        <item name="sb_info">#0078B8</item>
+        <item name="sb_info_container">#D8E8F8</item>
+        <item name="sb_info_on_container">#005A8A</item>
+        <item name="sb_error">#C83838</item>
+        <item name="sb_error_container">#FBEAEA</item>
+        <item name="sb_error_on_container">#A02828</item>
+        <item name="sb_disabled">#8E96A4</item>
+        <item name="sb_disabled_container">#E9EBEF</item>
+
+        <item name="sb_shadow_color">#1A000000</item>
+
+        <item name="sb_button_style_filled">@style/Widget.SB.Button.Filled</item>
+        <item name="sb_button_style_outlined">@style/Widget.SB.Button.Outlined</item>
+
+        <!-- 研磨机横屏：顶栏 / 侧边栏（CarbonLight） -->
+        <item name="sb_title_bar_bg">#FFFFFF</item>
+        <item name="sb_title_bar_text">#0A0B0D</item>
+        <item name="sb_sidebar_bg">#E9EBEF</item>
+        <item name="sb_sidebar_indicator">#0078B8</item>
+        <item name="sb_sidebar_item_bg_active">#DEE1E7</item>
+        <item name="sb_sidebar_item_bg_inactive">#00000000</item>
+        <item name="sb_sidebar_item_text_active">#0A0B0D</item>
+        <item name="sb_sidebar_item_text_inactive">#3A4250</item>
+        <item name="sb_sidebar_item_icon_active">#0078B8</item>
+        <item name="sb_sidebar_item_icon_inactive">#8E96A4</item>
+        <item name="sb_sidebar_logo_bg">#E9EBEF</item>
+        <item name="sb_sidebar_logo_icon">#0078B8</item>
+        <item name="sb_sidebar_logo_text">#0A0B0D</item>
+    </style>
+
+
+    <!-- ════════════════════════════════════════════════════════════════
+         新增主题 2：Amber（CRT 琥珀终端）
+         设计语言：复古工业 / 军用 CRT，主色琥珀橙黄，所有文字微偏琥珀
+         ════════════════════════════════════════════════════════════════ -->
+
+    <!-- ──────────────────────────────────────────────
+         Amber Dark（CRT 终端深色）
+         ────────────────────────────────────────────── -->
+    <style name="Theme.ROS2Controller.AmberDark">
+        <item name="colorPrimary">#FF8C00</item>
+        <item name="colorOnPrimary">#0F0C08</item>
+        <item name="colorSecondary">#D4A030</item>
+        <item name="android:windowBackground">#0F0C08</item>
+        <item name="colorControlNormal">#5A4E3A</item>
+
+        <item name="sb_bg_primary">#0F0C08</item>
+        <item name="sb_bg_secondary">#1A1612</item>
+        <item name="sb_bg_tertiary">#241F18</item>
+        <item name="sb_card_bg">#1C1812</item>
+        <item name="sb_card_border">#3D3528</item>
+        <item name="sb_text_primary">#F2ECE0</item>
+        <item name="sb_metric_value">#F2ECE0</item>
+        <item name="sb_text_on_primary">#0F0C08</item>
+        <item name="sb_text_secondary">#BFB29B</item>
+        <item name="sb_text_tertiary">#A0937E</item>
+        <item name="sb_text_dim">#7E6E54</item>
+        <item name="sb_text_muted">#5A4E3A</item>
+        <item name="sb_text_muted_alpha">#185A4E3A</item>
+        <item name="sb_text_disabled">#3D3528</item>
+
+        <item name="sb_nav_bg">#1A1612</item>
+        <item name="sb_nav_active">#FF8C00</item>
+        <item name="sb_nav_inactive">#5A4E3A</item>
+        <item name="sb_divider">#1AFFD9A0</item>
+
+        <!-- 品牌主色：CRT 深琥珀 -->
+        <item name="sb_accent_cyan">#FF8C00</item>
+        <item name="sb_accent_cyan_dim">#D87800</item>
+        <item name="sb_accent_cyan_alpha">#1AFF8C00</item>
+        <item name="sb_accent_green">#8FBE5C</item>
+        <item name="sb_accent_green_dim">#6E9A46</item>
+        <item name="sb_accent_green_alpha">#1A8FBE5C</item>
+        <item name="sb_accent_purple">#C49A6E</item>
+        <item name="sb_accent_purple_alpha">#1AC49A6E</item>
+        <item name="sb_accent_red">#FF4D4D</item>
+        <item name="sb_accent_red_dim">#CC3B3B</item>
+        <item name="sb_accent_red_alpha">#1AFF4D4D</item>
+        <item name="sb_accent_orange">#FF8C00</item>
+        <item name="sb_accent_orange_alpha">#1AFF8C00</item>
+
+        <item name="sb_map_bg">#241F18</item>
+        <item name="sb_chip_bg">#1AFFD9A0</item>
+        <item name="sb_overlay_bg">#A60F0C08</item>
+        <item name="sb_slider_track">#1AFFD9A0</item>
+        <item name="sb_login_stroke_normal">#5A4E3A</item>
+        <item name="sb_status_card_bg">#241F18</item>
+        <item name="sb_on_overlay">#F2ECE0</item>
+        <item name="sb_ripple">#33FFD9A0</item>
+
+        <item name="sb_surface">#1C1812</item>
+        <item name="sb_surface_variant">#241F18</item>
+        <item name="sb_surface_on">#F2ECE0</item>
+        <item name="sb_surface_variant_on">#BFB29B</item>
+        <item name="sb_outline">#5A4E3A</item>
+        <item name="sb_outline_variant">#3D3528</item>
+
+        <item name="sb_tertiary">#C49A6E</item>
+        <item name="sb_tertiary_on">#0F0C08</item>
+        <item name="sb_tertiary_container">#3A2D1A</item>
+        <item name="sb_tertiary_container_on">#E0B58A</item>
+
+        <item name="sb_success">#8FBE5C</item>
+        <item name="sb_success_container">#2A2412</item>
+        <item name="sb_success_on_container">#B2D98A</item>
+        <item name="sb_warning">#FF8C00</item>
+        <item name="sb_warning_container">#2A1F0A</item>
+        <item name="sb_warning_on_container">#FFB060</item>
+        <item name="sb_info">#D4A030</item>
+        <item name="sb_info_container">#2A2010</item>
+        <item name="sb_info_on_container">#E8C060</item>
+        <item name="sb_error">#FF4D4D</item>
+        <item name="sb_error_container">#2A1810</item>
+        <item name="sb_error_on_container">#FF7B7B</item>
+        <item name="sb_disabled">#5A4E3A</item>
+        <item name="sb_disabled_container">#1A1612</item>
+
+        <item name="sb_shadow_color">#66000000</item>
+
+        <item name="sb_button_style_filled">@style/Widget.SB.Button.Filled</item>
+        <item name="sb_button_style_outlined">@style/Widget.SB.Button.Outlined</item>
+
+        <!-- 研磨机横屏：顶栏 / 侧边栏（AmberDark） -->
+        <item name="sb_title_bar_bg">#1C1812</item>
+        <item name="sb_title_bar_text">#F2ECE0</item>
+        <item name="sb_sidebar_bg">#080604</item>
+        <item name="sb_sidebar_indicator">#FF8C00</item>
+        <item name="sb_sidebar_item_bg_active">#1A1612</item>
+        <item name="sb_sidebar_item_bg_inactive">#00000000</item>
+        <item name="sb_sidebar_item_text_active">#F2ECE0</item>
+        <item name="sb_sidebar_item_text_inactive">#BFB29B</item>
+        <item name="sb_sidebar_item_icon_active">#FF8C00</item>
+        <item name="sb_sidebar_item_icon_inactive">#5A4E3A</item>
+        <item name="sb_sidebar_logo_bg">#080604</item>
+        <item name="sb_sidebar_logo_icon">#FF8C00</item>
+        <item name="sb_sidebar_logo_text">#F2ECE0</item>
+    </style>
+
+    <!-- ──────────────────────────────────────────────
+         Amber Light（米黄/牛皮纸浅色）
+         ────────────────────────────────────────────── -->
+    <style name="Theme.ROS2Controller.AmberLight">
+        <item name="colorPrimary">#B86800</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">#8A7820</item>
+        <item name="android:windowBackground">#F5EFE3</item>
+        <item name="colorControlNormal">#A89878</item>
+
+        <item name="sb_bg_primary">#F5EFE3</item>
+        <item name="sb_bg_secondary">#EAE2D0</item>
+        <item name="sb_bg_tertiary">#DFD5BC</item>
+        <item name="sb_card_bg">#FFFAF0</item>
+        <item name="sb_card_border">#C8B898</item>
+        <item name="sb_text_primary">#1F1408</item>
+        <item name="sb_metric_value">#1F1408</item>
+        <item name="sb_text_on_primary">#FFFFFF</item>
+        <item name="sb_text_secondary">#3A2A14</item>
+        <item name="sb_text_tertiary">#4A3A20</item>
+        <item name="sb_text_dim">#5C4A2E</item>
+        <item name="sb_text_muted">#7E6840</item>
+        <item name="sb_text_muted_alpha">#187E6840</item>
+        <item name="sb_text_disabled">#B8A878</item>
+
+        <item name="sb_nav_bg">#EAE2D0</item>
+        <item name="sb_nav_active">#B86800</item>
+        <item name="sb_nav_inactive">#5C4A2E</item>
+        <item name="sb_divider">#303A2A14</item>
+
+        <item name="sb_accent_cyan">#B86800</item>
+        <item name="sb_accent_cyan_dim">#945200</item>
+        <item name="sb_accent_cyan_alpha">#30B86800</item>
+        <item name="sb_accent_green">#5A7820</item>
+        <item name="sb_accent_green_dim">#425818</item>
+        <item name="sb_accent_green_alpha">#1A5A7820</item>
+        <item name="sb_accent_purple">#8A6840</item>
+        <item name="sb_accent_purple_alpha">#1A8A6840</item>
+        <item name="sb_accent_red">#C23A3A</item>
+        <item name="sb_accent_red_dim">#9E2E2E</item>
+        <item name="sb_accent_red_alpha">#1AC23A3A</item>
+        <item name="sb_accent_orange">#B86800</item>
+        <item name="sb_accent_orange_alpha">#1AB86800</item>
+
+        <item name="sb_map_bg">#DFD5BC</item>
+        <item name="sb_chip_bg">#1A1F1408</item>
+        <item name="sb_overlay_bg">#80000000</item>
+        <item name="sb_slider_track">#1A1F1408</item>
+        <item name="sb_login_stroke_normal">#A89878</item>
+        <item name="sb_status_card_bg">#DFD5BC</item>
+        <item name="sb_on_overlay">#FFFFFF</item>
+        <item name="sb_ripple">#33B86800</item>
+
+        <item name="sb_surface">#FFFAF0</item>
+        <item name="sb_surface_variant">#F8F0E0</item>
+        <item name="sb_surface_on">#1F1408</item>
+        <item name="sb_surface_variant_on">#3A2A14</item>
+        <item name="sb_outline">#A89878</item>
+        <item name="sb_outline_variant">#C8B898</item>
+
+        <item name="sb_tertiary">#8A6840</item>
+        <item name="sb_tertiary_on">#FFFFFF</item>
+        <item name="sb_tertiary_container">#EFE0C8</item>
+        <item name="sb_tertiary_container_on">#5C4018</item>
+
+        <item name="sb_success">#5A7820</item>
+        <item name="sb_success_container">#E8EAD0</item>
+        <item name="sb_success_on_container">#425818</item>
+        <item name="sb_warning">#945200</item>
+        <item name="sb_warning_container">#F6E4C8</item>
+        <item name="sb_warning_on_container">#6E3C00</item>
+        <item name="sb_info">#8A6818</item>
+        <item name="sb_info_container">#F0E2C0</item>
+        <item name="sb_info_on_container">#5A4810</item>
+        <item name="sb_error">#C23A3A</item>
+        <item name="sb_error_container">#F8E0D0</item>
+        <item name="sb_error_on_container">#9E2424</item>
+        <item name="sb_disabled">#A89878</item>
+        <item name="sb_disabled_container">#EAE2D0</item>
+
+        <item name="sb_shadow_color">#1A000000</item>
+
+        <item name="sb_button_style_filled">@style/Widget.SB.Button.Filled</item>
+        <item name="sb_button_style_outlined">@style/Widget.SB.Button.Outlined</item>
+
+        <!-- 研磨机横屏：顶栏 / 侧边栏（AmberLight） -->
+        <item name="sb_title_bar_bg">#FFFAF0</item>
+        <item name="sb_title_bar_text">#1F1408</item>
+        <item name="sb_sidebar_bg">#EAE2D0</item>
+        <item name="sb_sidebar_indicator">#B86800</item>
+        <item name="sb_sidebar_item_bg_active">#DFD5BC</item>
+        <item name="sb_sidebar_item_bg_inactive">#00000000</item>
+        <item name="sb_sidebar_item_text_active">#1F1408</item>
+        <item name="sb_sidebar_item_text_inactive">#3A2A14</item>
+        <item name="sb_sidebar_item_icon_active">#B86800</item>
+        <item name="sb_sidebar_item_icon_inactive">#A89878</item>
+        <item name="sb_sidebar_logo_bg">#EAE2D0</item>
+        <item name="sb_sidebar_logo_icon">#B86800</item>
+        <item name="sb_sidebar_logo_text">#1F1408</item>
+    </style>
+</resources>

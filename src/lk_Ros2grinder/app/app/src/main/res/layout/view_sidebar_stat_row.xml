@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SbSidebarStatRow 的内部布局（根为 merge，由自定义 View inflate 进自身）
+  结构：左标签 + 右数值（数值右对齐，随实时数据刷新）
+
+  数值统一用 ?attr/sb_metric_value（读数色）而不是强调色：
+  强调色留给「可点/选中」，读数走中性色，整屏才不会彩成一片导致报警色不突出。
+-->
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <TextView
+        android:id="@+id/stat_row_label"
+        style="@style/TextAppearance.SB.Caption"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textColor="?attr/sb_text_secondary"
+        tools:text="@string/sidebar_speed" />
+
+    <TextView
+        android:id="@+id/stat_row_value"
+        style="@style/TextAppearance.SB.Metric.S"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:gravity="end"
+        android:singleLine="true"
+        android:text="@string/value_placeholder"
+        android:textColor="?attr/sb_metric_value" />
+</merge>

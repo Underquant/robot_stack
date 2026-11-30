@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 网络连接：可用 WiFi 列表的单项（整行点击连接） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:id="@+id/rowNetwork"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="@dimen/spacing_sm"
+        android:paddingVertical="@dimen/spacing_md">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvSsid"
+                style="@style/TextAppearance.SB.Body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="?attr/sb_text_primary"
+                tools:text="禾伦_5G" />
+
+            <TextView
+                android:id="@+id/tvNetworkMeta"
+                style="@style/TextAppearance.SB.Caption"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_xxs"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="?attr/sb_text_dim"
+                tools:text="已连接 · WPA2 · 信号 78" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvNetworkAction"
+            style="@style/TextAppearance.SB.Label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/spacing_md"
+            android:maxLines="1"
+            android:text="@string/wifi_settings_16"
+            android:textColor="?attr/sb_accent_cyan" />
+    </LinearLayout>
+
+    <View
+        android:id="@+id/dividerBottom"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/divider_height"
+        android:background="?attr/sb_divider" />
+</LinearLayout>

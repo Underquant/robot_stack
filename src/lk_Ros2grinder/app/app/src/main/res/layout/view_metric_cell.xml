@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SbMetricCell 的内部布局（根为 merge，由自定义 View inflate 进自身）
+
+  结构：左侧强调竖条 + 内容区（标签在上、数值行在下）
+  数值行可挂载：主值 / 主值单位 / 副值 / 副值单位，未配置的槽位 GONE。
+
+  取代原先散落在 control_col_left 里的 5 层复制粘贴写法：
+  SbBox > LinearLayout(horizontal) > [View 3dp, LinearLayout(vertical)] > [Caption, Metric]
+  现在调用点只剩一行 <SbMetricCell app:smc_label="..." />。
+
+  颜色走主题属性（?attr/sb_*），尺寸走 @dimen，不出现硬编码 dp。
+-->
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <LinearLayout
+        android:id="@+id/mc_root"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="horizontal">
+
+        <!-- 左侧强调竖条（smc_accentBar=false 时 GONE） -->
+        <View
+            android:id="@+id/mc_accent_bar"
+            android:layout_width="@dimen/accent_bar_width"
+            android:layout_height="match_parent"
+            android:background="?attr/sb_accent_cyan" />
+
+        <LinearLayout
+            android:id="@+id/mc_content"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingHorizontal="@dimen/spacing_xs">
+
+            <TextView
+                android:id="@+id/mc_label"
+                style="@style/TextAppearance.SB.Caption"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="?attr/sb_text_secondary"
+                tools:text="@string/control_1" />
+
+            <LinearLayout
+                android:id="@+id/mc_value_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_xs"
+                android:gravity="center_horizontal"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/mc_value"
+                    style="@style/TextAppearance.SB.Metric.M"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:gravity="center_horizontal"
+                    android:maxLines="1"
+                    android:text="@string/value_placeholder"
+                    android:textColor="?attr/sb_accent_cyan" />
+
+                <TextView
+                    android:id="@+id/mc_unit"
+                    style="@style/TextAppearance.SB.MetricUnit"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="@dimen/spacing_xxs"
+                    android:textColor="?attr/sb_text_secondary"
+                    android:visibility="gone"
+                    tools:text="N"
+                    tools:visibility="visible" />
+
+                <TextView
+                    android:id="@+id/mc_value2"
+                    style="@style/TextAppearance.SB.Metric.S"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:gravity="center_horizontal"
+                    android:maxLines="1"
+                    android:text="@string/value_placeholder"
+                    android:textColor="?attr/sb_accent_cyan"
+                    android:visibility="gone"
+                    tools:visibility="visible" />
+
+                <TextView
+                    android:id="@+id/mc_unit2"
+                    style="@style/TextAppearance.SB.MetricUnit"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="@dimen/spacing_xxs"
+                    android:textColor="?attr/sb_text_secondary"
+                    android:visibility="gone"
+                    tools:text="A"
+                    tools:visibility="visible" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</merge>

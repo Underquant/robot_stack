@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Tab 激活指示器 - 工业控制台 2.0
+
+  视觉结构（3 层）：
+  1. 外发光光晕（顶部 8dp，alpha 60% → 0%）：LED 灯下溢光
+  2. 主体胶囊（实心主色，顶部 4dp 圆角 + 底部直角）：胶囊形状
+  3. 顶部高光（1dp 白色 alpha 40%）：玻璃感
+
+  工业控制台 Tab 指示器是"操作反馈"的关键元素：
+  - 圆角顶角（与底栏圆角呼应，形成"从下浮起"的层次）
+  - LED 光晕（与状态点 LED 体系统一）
+  - 玻璃高光（与急停按钮统一）
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 1. 外发光光晕 -->
+    <item
+        android:left="-3dp"
+        android:right="-3dp"
+        android:top="-4dp"
+        android:bottom="0dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:type="radial"
+                android:gradientRadius="16dp"
+                android:centerX="0.5"
+                android:centerY="0.2"
+                android:startColor="#66F58A2C"
+                android:endColor="#00F58A2C" />
+            <corners
+                android:topLeftRadius="8dp"
+                android:topRightRadius="8dp" />
+        </shape>
+    </item>
+
+    <!-- 2. 主体胶囊 -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="?attr/sb_accent_cyan" />
+            <corners
+                android:topLeftRadius="4dp"
+                android:topRightRadius="4dp" />
+        </shape>
+    </item>
+
+    <!-- 3. 顶部高光 -->
+    <item android:bottom="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="90"
+                android:startColor="#66FFFFFF"
+                android:endColor="#00FFFFFF" />
+            <corners
+                android:topLeftRadius="3dp"
+                android:topRightRadius="3dp" />
+        </shape>
+    </item>
+
+</layer-list>

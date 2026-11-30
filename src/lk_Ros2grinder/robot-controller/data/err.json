@@ -1,0 +1,8 @@
+[
+  {
+    "code": "E_ROSCRASH",
+    "level": "fault",
+    "message": "主控进程异常·子线程未捕获异常: UnicodeDecodeError: 'utf-8' codec can't decode byte 0x90 in position 1: invalid start byte | 位置 <frozen codecs>:322 decode | v2.2.7 | 设备 909855591131795 | 已运行 0s",
+    "timestamp": 1793901211.7522612
+  }
+]

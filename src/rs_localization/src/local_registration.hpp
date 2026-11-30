@@ -5,7 +5,6 @@
 //   align_gicp             small_gicp GICP；planar=true 时只优化 x / y / yaw（方案 2：平地 4 自由度）
 #include <cmath>
 #include <memory>
-
 #include <Eigen/Geometry>
 #include <small_gicp/ann/kdtree.hpp>
 #include <small_gicp/ann/kdtree_omp.hpp>

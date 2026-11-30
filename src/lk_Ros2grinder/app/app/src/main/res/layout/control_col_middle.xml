@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+
+
+            <!-- 卡片1：研磨机示意（高度占比 4：让位给下方摇杆，摇杆更大更好按） -->
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="4"
+            app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:orientation="vertical"
+                    android:padding="@dimen/spacing_md">
+
+                    <!-- 卡片标题 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <View
+                            android:layout_width="@dimen/section_bar_width"
+                            android:layout_height="@dimen/section_bar_height"
+                            android:background="?attr/sb_accent_cyan" />
+
+                        <TextView
+                            style="@style/TextAppearance.SB.TitleSmall"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_sm"
+                            android:text="@string/control_13"
+                            android:textColor="?attr/sb_text_primary" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/divider_height"
+                        android:layout_marginTop="@dimen/spacing_sm"
+                        android:background="?attr/sb_divider" />
+
+                    <!-- 研磨机图片 -->
+                    <ImageView
+                        android:id="@+id/imgGrinder"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:layout_marginTop="@dimen/spacing_xs"
+                        android:adjustViewBounds="true"
+                        android:contentDescription="@string/control_14"
+                        android:padding="0dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/img_grinder" />
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+
+            <!-- 卡片2：手动控制（摇杆 + 急停，高度占比 6：摇杆是高频操作件，给更大空间） -->
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="6"
+                android:layout_marginTop="@dimen/spacing_sm"
+            app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:orientation="vertical"
+                    android:padding="@dimen/spacing_md">
+
+                    <!-- 标题行：手动控制 + 锁定切换（右上角） -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <View
+                            android:layout_width="@dimen/section_bar_width"
+                            android:layout_height="@dimen/section_bar_height"
+                            android:background="?attr/sb_accent_cyan" />
+
+                        <TextView
+                            style="@style/TextAppearance.SB.TitleSmall"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="@dimen/spacing_sm"
+                            android:text="@string/control_15"
+                            android:textColor="?attr/sb_text_primary" />
+
+                        <!-- 锁定切换 -->
+                        <LinearLayout
+                            android:id="@+id/btnJoystickLock"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_chip_selector"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingHorizontal="@dimen/spacing_md"
+                            android:paddingVertical="@dimen/spacing_xs">
+
+                            <ImageView
+                                android:id="@+id/ivLockIcon"
+                                android:layout_width="@dimen/icon_xs"
+                                android:layout_height="@dimen/icon_xs"
+                                android:layout_marginEnd="@dimen/spacing_xs"
+                                android:contentDescription="@string/control_16"
+                                android:src="@drawable/ic_lock"
+                                app:tint="?attr/sb_text_secondary" />
+
+                            <TextView
+                                android:id="@+id/tvLockText"
+                                style="@style/TextAppearance.SB.Caption"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/control_17"
+                                android:textColor="?attr/sb_text_secondary" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/divider_height"
+                        android:layout_marginTop="@dimen/spacing_sm"
+                        android:background="?attr/sb_divider" />
+
+                    <!-- 摇杆区（统一摇杆面板：摇杆 + 急停，与建图页同一组件） -->
+                    <com.subei.ros2grindmaster.widget.custom.JoystickPanelView
+                        android:id="@+id/joystickPanel"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:layout_marginTop="@dimen/spacing_sm"
+                        android:background="@drawable/bg_panel_inset"
+                        android:padding="@dimen/spacing_sm" />
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+</LinearLayout>

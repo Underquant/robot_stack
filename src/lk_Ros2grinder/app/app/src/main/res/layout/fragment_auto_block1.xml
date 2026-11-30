@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.subei.ros2grindmaster.widget.common.SbBox
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:minHeight="@dimen/auto_step_bar_min_height" app:boxLevel="L1">
+
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:padding="@dimen/spacing_sm">
+
+            <!-- Step 1（点击选择当前地图） -->
+            <LinearLayout
+                android:id="@+id/step1"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1.4"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground">
+
+                <TextView
+                    style="@style/TextAppearance.SB.Metric.S"
+                    android:layout_width="@dimen/auto_step_circle_size"
+                    android:layout_height="@dimen/auto_step_circle_size"
+                    android:gravity="center"
+                    android:includeFontPadding="false"
+                    android:text="1"
+                    android:textColor="?attr/sb_text_on_primary"
+                    android:background="@drawable/bg_step_active" />
+
+                <TextView
+                    android:id="@+id/tvStep1Label"
+                    style="@style/TextAppearance.SB.Caption"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:maxLines="2"
+                    android:ellipsize="end"
+                    android:text="@string/auto_1"
+                    android:textColor="?attr/sb_accent_cyan" />
+
+                <ImageView
+                    android:contentDescription="@string/auto_2"
+                    android:layout_width="@dimen/auto_step_arrow_size"
+                    android:layout_height="@dimen/auto_step_arrow_size"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:src="@drawable/ic_arrow_right"
+                    app:tint="?attr/sb_text_dim" />
+            </LinearLayout>
+
+            <!-- Step 2（点击先选作业区域，再选路径方案） -->
+            <LinearLayout
+                android:id="@+id/step2"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground">
+
+                <TextView
+                    style="@style/TextAppearance.SB.Metric.S"
+                    android:layout_width="@dimen/auto_step_circle_size"
+                    android:layout_height="@dimen/auto_step_circle_size"
+                    android:gravity="center"
+                    android:includeFontPadding="false"
+                    android:text="2"
+                    android:textColor="?attr/sb_text_secondary"
+                    android:background="@drawable/bg_step_inactive" />
+
+                <TextView
+                    android:id="@+id/tvStep2Label"
+                    style="@style/TextAppearance.SB.Caption"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:maxLines="2"
+                    android:ellipsize="end"
+                    android:text="@string/auto_3"
+                    android:textColor="?attr/sb_text_secondary" />
+
+                <ImageView
+                    android:contentDescription="@string/auto_2"
+                    android:layout_width="@dimen/auto_step_arrow_size"
+                    android:layout_height="@dimen/auto_step_arrow_size"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:src="@drawable/ic_arrow_right"
+                    app:tint="?attr/sb_text_dim" />
+            </LinearLayout>
+
+            <!-- Step 3（点击打开集中运行设置） -->
+            <LinearLayout
+                android:id="@+id/step3"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground">
+
+                <TextView
+                    style="@style/TextAppearance.SB.Metric.S"
+                    android:layout_width="@dimen/auto_step_circle_size"
+                    android:layout_height="@dimen/auto_step_circle_size"
+                    android:gravity="center"
+                    android:includeFontPadding="false"
+                    android:text="3"
+                    android:textColor="?attr/sb_text_secondary"
+                    android:background="@drawable/bg_step_inactive" />
+
+                <TextView
+                    android:id="@+id/tvStep3Label"
+                    style="@style/TextAppearance.SB.Caption"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:maxLines="2"
+                    android:ellipsize="end"
+                    android:text="@string/auto_4"
+                    android:textColor="?attr/sb_text_secondary" />
+
+                <ImageView
+                    android:contentDescription="@string/auto_2"
+                    android:layout_width="@dimen/auto_step_arrow_size"
+                    android:layout_height="@dimen/auto_step_arrow_size"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:src="@drawable/ic_arrow_right"
+                    app:tint="?attr/sb_text_dim" />
+            </LinearLayout>
+
+            <!-- Step 4 -->
+            <LinearLayout
+                android:id="@+id/step4"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    style="@style/TextAppearance.SB.Metric.S"
+                    android:layout_width="@dimen/auto_step_circle_size"
+                    android:layout_height="@dimen/auto_step_circle_size"
+                    android:gravity="center"
+                    android:includeFontPadding="false"
+                    android:text="4"
+                    android:textColor="?attr/sb_text_secondary"
+                    android:background="@drawable/bg_step_inactive" />
+
+                <TextView
+                    android:id="@+id/tvStep4Label"
+                    style="@style/TextAppearance.SB.Caption"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:maxLines="2"
+                    android:ellipsize="end"
+                    android:text="@string/auto_5"
+                    android:textColor="?attr/sb_text_secondary" />
+            </LinearLayout>
+        </LinearLayout>
+</com.subei.ros2grindmaster.widget.common.SbBox>

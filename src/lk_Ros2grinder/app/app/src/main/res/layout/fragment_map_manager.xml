@@ -1,0 +1,294 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="@dimen/spacing_md">
+
+    <!-- ══════════════════════════════════════════════
+         顶部工具条：Tab切换 | 地图状态 | 地图操作
+         ══════════════════════════════════════════════ -->
+    <com.subei.ros2grindmaster.widget.common.SbBox
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="@dimen/spacing_md"
+            app:boxLevel="L1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:padding="@dimen/spacing_sm">
+
+            <!-- 地图总数量 -->
+            <TextView
+                android:id="@+id/tvMapCount"
+                style="@style/TextAppearance.SB.BodySmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/spacing_xs"
+                android:text="@string/map_manager_1"
+                android:textColor="?attr/sb_text_secondary" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="@dimen/divider_height"
+                android:layout_weight="1" />
+
+            <!-- 地图操作按钮组 -->
+            <TextView
+                android:id="@+id/btnCreateMap"
+                style="@style/TextAppearance.SB.Button"
+                android:layout_width="wrap_content"
+                android:layout_height="@dimen/button_height"
+                android:layout_marginStart="@dimen/spacing_sm"
+                android:background="@drawable/bg_button_primary"
+                android:gravity="center"
+                android:paddingHorizontal="@dimen/spacing_xl"
+                android:text="@string/map_manager_2"
+                android:textColor="?attr/sb_text_on_primary" />
+
+            <!-- 管理按钮：跳转到地图管理页（卡片式入口：建图/标点/区域/编辑） -->
+            <TextView
+                android:id="@+id/btnManageMap"
+                style="@style/TextAppearance.SB.Button"
+                android:layout_width="wrap_content"
+                android:layout_height="@dimen/button_height"
+                android:layout_marginStart="@dimen/spacing_sm"
+                android:background="@drawable/bg_button_secondary"
+                android:gravity="center"
+                android:paddingHorizontal="@dimen/spacing_xl"
+                android:text="@string/map_manager_3"
+                android:textColor="?attr/sb_text_primary" />
+        </LinearLayout>
+    </com.subei.ros2grindmaster.widget.common.SbBox>
+
+
+    <!-- ══════════════════════════════════════════════
+         主体：左侧地图列表面板 | 中央大地图（设计图：列表在左侧）
+         ══════════════════════════════════════════════ -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="horizontal">
+
+        <!-- ═══ 左侧固定面板：地图列表 + 详情 ═══ -->
+        <com.subei.ros2grindmaster.widget.common.SbBox
+            android:layout_width="@dimen/sz_260dp"
+            android:layout_height="match_parent"
+            android:layout_marginEnd="@dimen/spacing_sm"
+            app:boxLevel="L1">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:padding="@dimen/spacing_sm">
+
+                <TextView
+                    style="@style/TextAppearance.SB.TitleSmall"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/map_manager_4"
+                    android:textColor="?attr/sb_text_primary"
+                    android:layout_marginBottom="@dimen/spacing_sm" />
+
+                <!-- 地图列表 -->
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvMapList"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipToPadding="false"
+                    android:dividerPadding="0dp"
+                    android:scrollbarStyle="outsideOverlay" />
+            </LinearLayout>
+        </com.subei.ros2grindmaster.widget.common.SbBox>
+
+        <!-- ═══ 中央大地图区 ═══ -->
+        <com.subei.ros2grindmaster.widget.common.SbBox
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            app:boxLevel="L1">
+
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <com.subei.ros2grindmaster.widget.sbMapCommon.container.SbMapHostContainer
+                    android:id="@+id/mapContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:layout_margin="@dimen/spacing_sm" />
+
+                <!-- 导航进度浮层：导航中(nav.active)在此显示进度并可取消。
+                     取消后机器人回到空闲(idle)，满足固件升级的前置条件 -->
+                <LinearLayout
+                    android:id="@+id/llNavProgressBar"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|center_horizontal"
+                    android:layout_marginTop="@dimen/spacing_md"
+                    android:background="@drawable/bg_map_overlay_btn"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="@dimen/spacing_md"
+                    android:paddingVertical="@dimen/spacing_sm"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/tvNavProgressLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="@dimen/spacing_sm"
+                        android:text="@string/map_manager_5"
+                        android:textColor="?attr/sb_accent_green"
+                        style="@style/TextAppearance.SB.BodySmall" />
+
+                    <ProgressBar
+                        android:id="@+id/pbNavProgress"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="@dimen/sz_160dp"
+                        android:layout_height="wrap_content"
+                        android:max="100"
+                        android:progress="0"
+                        android:progressBackgroundTint="?attr/sb_on_overlay"
+                        android:progressTint="?attr/sb_accent_cyan" />
+
+                    <TextView
+                        android:id="@+id/tvNavProgressPercent"
+                        android:layout_width="@dimen/sz_44dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="@dimen/spacing_sm"
+                        android:gravity="end"
+                        android:text="0%"
+                        android:textColor="?attr/sb_on_overlay"
+                        style="@style/TextAppearance.SB.Metric.S" />
+
+                    <TextView
+                        android:id="@+id/btnNavCancel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="@dimen/sz_28dp"
+                        android:layout_marginStart="@dimen/spacing_md"
+                        android:background="@drawable/bg_button_danger"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="@dimen/spacing_sm"
+                        android:text="@string/map_manager_6"
+                        android:textColor="?attr/sb_on_overlay"
+                        style="@style/TextAppearance.SB.BodySmall" />
+                </LinearLayout>
+
+                <!-- 作业区域绘制浮层（点路径选「绘制区域」时显示，按钮集成在地图画布上）
+                     底距 56dp：抬到地图底栏（放大/缩小/适应/正北）之上，避免两者叠压 -->
+                <LinearLayout
+                    android:id="@+id/llRegionDrawBar"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/auto_btn_height"
+                    android:layout_gravity="bottom|center_horizontal"
+                    android:layout_marginBottom="@dimen/map_bottom_bar_clearance"
+                    android:background="@drawable/bg_map_overlay_btn"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="@dimen/spacing_sm"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/tvRegionDrawHint"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="@dimen/spacing_xs"
+                        android:text="@string/map_manage_area_7"
+                        android:textColor="?attr/sb_accent_orange"
+                        style="@style/TextAppearance.SB.Caption" />
+
+                    <TextView
+                        android:id="@+id/tvRegionDrawCount"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="@dimen/spacing_sm"
+                        android:text="@string/auto_19"
+                        android:textColor="?attr/sb_on_overlay"
+                        style="@style/TextAppearance.SB.Caption" />
+
+                    <View
+                        android:layout_width="@dimen/divider_thickness"
+                        android:layout_height="@dimen/icon_xs"
+                        android:layout_marginEnd="@dimen/spacing_xs"
+                        android:alpha="0.33"
+                        android:background="?attr/sb_on_overlay" />
+
+                    <TextView
+                        android:id="@+id/btnRegionDrawMode"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:minWidth="@dimen/button_min_width_sm"
+                        android:paddingHorizontal="@dimen/spacing_xs"
+                        android:text="@string/map_manager_7"
+                        android:textColor="?attr/sb_accent_cyan"
+                        style="@style/TextAppearance.SB.BodySmall" />
+
+                    <View
+                        android:layout_width="@dimen/divider_thickness"
+                        android:layout_height="@dimen/icon_xs"
+                        android:layout_marginHorizontal="@dimen/spacing_xs"
+                        android:alpha="0.33"
+                        android:background="?attr/sb_on_overlay" />
+
+                    <TextView
+                        android:id="@+id/btnRegionDrawUndo"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:minWidth="@dimen/button_min_width_sm"
+                        android:paddingHorizontal="@dimen/spacing_xs"
+                        android:text="@string/map_erase_9"
+                        android:textColor="?attr/sb_on_overlay"
+                        style="@style/TextAppearance.SB.BodySmall" />
+
+                    <TextView
+                        android:id="@+id/btnRegionDrawCancel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:layout_marginStart="@dimen/spacing_xs"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:minWidth="@dimen/button_min_width_sm"
+                        android:paddingHorizontal="@dimen/spacing_xs"
+                        android:text="@string/map_manage_area_8"
+                        android:textColor="?attr/sb_accent_red"
+                        style="@style/TextAppearance.SB.BodySmall" />
+
+                    <TextView
+                        android:id="@+id/btnRegionDrawFinish"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:layout_marginStart="@dimen/spacing_xs"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:minWidth="@dimen/button_min_width_sm"
+                        android:paddingHorizontal="@dimen/spacing_xs"
+                        android:text="@string/map_manage_area_9"
+                        android:textColor="?attr/sb_accent_green"
+                        style="@style/TextAppearance.SB.ValueStrong" />
+                </LinearLayout>
+            </FrameLayout>
+        </com.subei.ros2grindmaster.widget.common.SbBox>
+    </LinearLayout>
+
+</LinearLayout>

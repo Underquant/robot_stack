@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 数字键盘按键背景：次级按钮底 + 主题色水波纹 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="?attr/sb_accent_cyan_alpha">
+    <item android:drawable="@drawable/bg_button_secondary" />
+</ripple>

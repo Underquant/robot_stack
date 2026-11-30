@@ -1,0 +1,382 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 设备配置页 —— 机器型号 / 雷达类型 / 雷达网口 / 控制板串口 / 波特率 集中配置 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="?attr/sb_bg_primary">
+
+    <!-- 顶部导航栏 -->
+    <include layout="@layout/include_top_bar" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/divider_height"
+        android:background="?attr/sb_divider" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="@dimen/spacing_md">
+
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+            app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="@dimen/spacing_lg">
+
+                    <!-- 机器型号（单选：1头 / 2头 / 3头） -->
+                    <LinearLayout
+                        android:id="@+id/rowRobotType"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingVertical="@dimen/spacing_md">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                style="@style/TextAppearance.SB.Title"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/device_config_1"
+                                android:textColor="?attr/sb_text_primary" />
+
+                            <TextView
+                                style="@style/TextAppearance.SB.Caption"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="@dimen/spacing_xxs"
+                                android:text="@string/device_config_2"
+                                android:textColor="?attr/sb_text_dim" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvRobotType"
+                            style="@style/TextAppearance.SB.Body"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:maxWidth="@dimen/sz_160dp"
+                            android:textColor="?attr/sb_accent_cyan"
+                            tools:text="三头" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_xs"
+                            android:text="›"
+                            android:textColor="?attr/sb_text_secondary"
+                            android:textSize="@dimen/text_arrow_size"
+                            tools:ignore="HardcodedText" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/divider_height"
+                        android:background="?attr/sb_divider" />
+
+                    <!-- 雷达类型（单选：型号表） -->
+                    <LinearLayout
+                        android:id="@+id/rowLidarType"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingVertical="@dimen/spacing_md">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                style="@style/TextAppearance.SB.Title"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/device_config_3"
+                                android:textColor="?attr/sb_text_primary" />
+
+                            <TextView
+                                style="@style/TextAppearance.SB.Caption"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="@dimen/spacing_xxs"
+                                android:text="@string/device_config_4"
+                                android:textColor="?attr/sb_text_dim" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvLidarType"
+                            style="@style/TextAppearance.SB.Body"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:maxWidth="@dimen/sz_160dp"
+                            android:textColor="?attr/sb_accent_cyan"
+                            tools:text="mid360s" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_xs"
+                            android:text="›"
+                            android:textColor="?attr/sb_text_secondary"
+                            android:textSize="@dimen/text_arrow_size"
+                            tools:ignore="HardcodedText" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/divider_height"
+                        android:background="?attr/sb_divider" />
+
+                    <!-- 雷达网口（单选：自动识别 / 现有有线网口） -->
+                    <LinearLayout
+                        android:id="@+id/rowLidarNetIface"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingVertical="@dimen/spacing_md">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                style="@style/TextAppearance.SB.Title"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/device_config_5"
+                                android:textColor="?attr/sb_text_primary" />
+
+                            <TextView
+                                style="@style/TextAppearance.SB.Caption"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="@dimen/spacing_xxs"
+                                android:text="@string/device_config_6"
+                                android:textColor="?attr/sb_text_dim" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvLidarNetIface"
+                            style="@style/TextAppearance.SB.Body"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:maxWidth="@dimen/sz_160dp"
+                            android:textColor="?attr/sb_accent_cyan"
+                            tools:text="eth0" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_xs"
+                            android:text="›"
+                            android:textColor="?attr/sb_text_secondary"
+                            android:textSize="@dimen/text_arrow_size"
+                            tools:ignore="HardcodedText" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/divider_height"
+                        android:background="?attr/sb_divider" />
+
+                    <!-- 控制板串口号（可直接输入，点行内空白/箭头从检测到的串口里选） -->
+                    <LinearLayout
+                        android:id="@+id/rowSerialPort"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingVertical="@dimen/spacing_md">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                style="@style/TextAppearance.SB.Title"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/device_config_7"
+                                android:textColor="?attr/sb_text_primary" />
+
+                            <TextView
+                                style="@style/TextAppearance.SB.Caption"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="@dimen/spacing_xxs"
+                                android:text="@string/device_config_8"
+                                android:textColor="?attr/sb_text_dim" />
+                        </LinearLayout>
+
+                        <EditText
+                            android:id="@+id/etSerialPort"
+                            style="@style/TextAppearance.SB.Body"
+                            android:layout_width="@dimen/sz_150dp"
+                            android:layout_height="@dimen/textfield_height"
+                            android:background="?attr/sb_bg_tertiary"
+                            android:gravity="center_vertical|end"
+                            android:hint="/dev/ttyS3"
+                            android:inputType="text"
+                            android:maxLength="64"
+                            android:paddingHorizontal="@dimen/spacing_md"
+                            android:singleLine="true"
+                            android:textColor="?attr/sb_text_primary"
+                            android:textColorHint="?attr/sb_text_muted" />
+
+                        <TextView
+                            android:id="@+id/tvSerialPortArrow"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_xs"
+                            android:text="›"
+                            android:textColor="?attr/sb_text_secondary"
+                            android:textSize="@dimen/text_arrow_size"
+                            tools:ignore="HardcodedText" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/divider_height"
+                        android:background="?attr/sb_divider" />
+
+                    <!-- 波特率（单选） -->
+                    <LinearLayout
+                        android:id="@+id/rowBaud"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingVertical="@dimen/spacing_md">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                style="@style/TextAppearance.SB.Title"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/device_config_9"
+                                android:textColor="?attr/sb_text_primary" />
+
+                            <TextView
+                                style="@style/TextAppearance.SB.Caption"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="@dimen/spacing_xxs"
+                                android:text="@string/device_config_10"
+                                android:textColor="?attr/sb_text_dim" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvBaud"
+                            style="@style/TextAppearance.SB.Body"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:textColor="?attr/sb_accent_cyan"
+                            tools:text="19200" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_xs"
+                            android:text="›"
+                            android:textColor="?attr/sb_text_secondary"
+                            android:textSize="@dimen/text_arrow_size"
+                            tools:ignore="HardcodedText" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+
+            <!-- 一行提示：保存即下发并重启相关节点 -->
+            <TextView
+                android:id="@+id/tvDeviceConfigHint"
+                style="@style/TextAppearance.SB.Caption"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_md"
+                android:text="@string/device_config_11"
+                android:textColor="?attr/sb_text_dim" />
+
+            <!-- 操作行：保存 + 重启主控 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_lg"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnSave"
+                    style="@style/TextAppearance.SB.Button"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/button_height"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_button_primary"
+                    android:gravity="center"
+                    android:text="@string/device_config_12"
+                    android:textColor="?attr/sb_text_on_primary" />
+
+                <TextView
+                    android:id="@+id/btnRestart"
+                    style="@style/TextAppearance.SB.Button"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/button_height"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/spacing_md"
+                    android:background="@drawable/bg_button_secondary"
+                    android:gravity="center"
+                    android:text="@string/device_config_13"
+                    android:textColor="?attr/sb_text_primary" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvDeviceConfigVersion"
+                style="@style/TextAppearance.SB.Caption"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_md"
+                android:gravity="center"
+                android:textColor="?attr/sb_text_muted"
+                tools:text="主控版本 2.0.220" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

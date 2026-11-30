@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 「下降」与「上升」同用绿色：两个都是方向性动作，语义对等；
+     原先用 sb_accent_orange（品牌强调色）会让人误以为"下降"是主操作或告警 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="?attr/sb_ripple">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="?attr/sb_accent_green" />
+            <corners android:radius="@dimen/radius_md" />
+        </shape>
+    </item>
+</ripple>

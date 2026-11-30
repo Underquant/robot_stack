@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "name": "controller-config",
+      "template": "config/config.yaml",
+      "target": "{install_dir}/config/config.yaml",
+      "mode": "yaml",
+      "required": true,
+      "backup": true,
+      "file_mode": "0644"
+    },
+    {
+      "name": "systemd-env",
+      "template": "deploy/env.template",
+      "target": "/etc/robot-controller/env",
+      "mode": "env",
+      "required": false,
+      "backup": true,
+      "file_mode": "0600"
+    }
+  ]
+}

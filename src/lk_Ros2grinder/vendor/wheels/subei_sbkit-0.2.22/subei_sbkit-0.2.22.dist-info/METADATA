@@ -1,0 +1,29 @@
+Metadata-Version: 2.4
+Name: subei-sbkit
+Version: 0.2.22
+Summary: Reusable Python runtime for robot controllers
+License: MIT
+Requires-Python: >=3.10
+Requires-Dist: PyYAML>=6.0
+Provides-Extra: web
+Requires-Dist: fastapi>=0.162.0; extra == "web"
+Requires-Dist: uvicorn>=0.54.0; extra == "web"
+Requires-Dist: PyJWT>=2.8; extra == "web"
+Requires-Dist: websockets>=10.0; extra == "web"
+Provides-Extra: iot
+Requires-Dist: paho-mqtt>=1.6.1; extra == "iot"
+Provides-Extra: ai
+Requires-Dist: openai>=1.0; extra == "ai"
+Provides-Extra: calibration
+Requires-Dist: numpy>=1.21; extra == "calibration"
+Provides-Extra: calibration-images
+Requires-Dist: numpy>=1.21; extra == "calibration-images"
+Requires-Dist: opencv-python-headless>=4.8; extra == "calibration-images"
+Provides-Extra: vision
+Requires-Dist: numpy>=1.21; extra == "vision"
+Requires-Dist: opencv-python-headless>=4.8; extra == "vision"
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0; extra == "dev"
+Requires-Dist: pytest-cov>=5.0; extra == "dev"
+Requires-Dist: httpx>=0.27; extra == "dev"
+Requires-Dist: pip-audit>=2.0; extra == "dev"

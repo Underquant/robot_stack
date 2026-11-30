@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  工业 LED 状态点（红）：径向渐变光晕 + 实心主体 + 顶部高光
+  用于"故障/危险/急停"等负向状态
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval">
+            <gradient
+                android:type="radial"
+                android:gradientRadius="8dp"
+                android:centerX="0.5"
+                android:centerY="0.5"
+                android:startColor="@color/led_red_alpha"
+                android:endColor="@android:color/transparent" />
+            <size android:width="12dp" android:height="12dp" />
+        </shape>
+    </item>
+    <item
+        android:left="2dp"
+        android:top="2dp"
+        android:right="2dp"
+        android:bottom="2dp">
+        <shape android:shape="oval">
+            <solid android:color="@color/led_red" />
+        </shape>
+    </item>
+    <item
+        android:left="3.5dp"
+        android:top="2.8dp"
+        android:right="3.5dp"
+        android:bottom="6.5dp">
+        <shape android:shape="oval">
+            <solid android:color="#CCFFFFFF" />
+        </shape>
+    </item>
+</layer-list>

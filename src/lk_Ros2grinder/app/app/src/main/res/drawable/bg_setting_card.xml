@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 设置页入口卡片：圆角 + 主题描边，与全项目卡片风格统一 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="?attr/sb_card_bg" />
+    <corners android:radius="@dimen/radius_md" />
+    <stroke
+        android:width="@dimen/border_normal"
+        android:color="?attr/sb_card_border" />
+</shape>

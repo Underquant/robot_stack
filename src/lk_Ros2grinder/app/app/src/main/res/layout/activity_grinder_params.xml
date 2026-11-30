@@ -1,0 +1,226 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/sb_bg_primary">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <!-- 顶栏 + 右上角操作（恢复默认 / 保存）；两者都作用于当前分区 -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <include
+                android:id="@+id/includeTopBar"
+                layout="@layout/include_top_bar" />
+
+            <!-- 操作按钮叠在顶栏右侧：必须 bottom 对齐 —— 顶栏根布局带 fitsSystemWindows，
+                 整个 wrapper 高度 = 状态栏内边距 + 标题栏；end 单写会让垂直重力落到默认 top，
+                 按钮就会跑到标题栏上方去（与标题错位）。高度取 title_bar_height 即与标题同行。 -->
+            <LinearLayout
+                android:id="@+id/topBarActions"
+                android:layout_width="wrap_content"
+                android:layout_height="@dimen/title_bar_height"
+                android:layout_gravity="end|bottom"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingEnd="@dimen/spacing_md">
+
+                <!-- 未启用参数（车机无消费者、仅本地存档的占位项）默认隐藏，打开后置灰补回列表 -->
+                <TextView
+                    android:id="@+id/tvShowUseless"
+                    style="@style/TextAppearance.SB.Caption"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="@dimen/spacing_xs"
+                    android:text="@string/grinder_params_1"
+                    android:textColor="?attr/sb_text_dim" />
+
+                <com.subei.ros2grindmaster.widget.common.SbSwitchView
+                    android:id="@+id/swShowUseless"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="@dimen/spacing_md" />
+
+                <Button
+                    android:id="@+id/btnReset"
+                    style="?attr/sb_button_style_outlined"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/button_height_sm"
+                    android:minWidth="0dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:paddingStart="@dimen/spacing_md"
+                    android:paddingEnd="@dimen/spacing_md"
+                    android:text="@string/grinder_params_2"
+                    android:textAppearance="@style/TextAppearance.SB.BodySmall" />
+
+                <Button
+                    android:id="@+id/btnSave"
+                    style="?attr/sb_button_style_filled"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/button_height_sm"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:minWidth="0dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:paddingStart="@dimen/spacing_md"
+                    android:paddingEnd="@dimen/spacing_md"
+                    android:text="@string/device_config_12"
+                    android:textAppearance="@style/TextAppearance.SB.BodySmall" />
+            </LinearLayout>
+        </FrameLayout>
+
+        <!-- 主体：左树 + 右表单 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:orientation="horizontal">
+
+            <!-- 左侧分区面板（宽度由 applyTreeWidth() 按屏宽自适应） -->
+            <LinearLayout
+                android:id="@+id/treePanel"
+                android:layout_width="@dimen/tree_panel_width"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:background="?attr/sb_card_bg">
+
+                <TextView
+                    android:id="@+id/tvTreeRoot"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingStart="@dimen/spacing_lg"
+                    android:paddingEnd="@dimen/spacing_lg"
+                    android:paddingTop="@dimen/spacing_md"
+                    android:paddingBottom="@dimen/spacing_md"
+                    android:text="@string/grinder_params_3"
+                    android:textColor="?attr/sb_text_primary"
+                    android:textAppearance="@style/TextAppearance.SB.TitleSmall" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/divider_height"
+                    android:background="?attr/sb_divider" />
+
+                <ScrollView
+                    android:id="@+id/treeScroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:fillViewport="true"
+                    android:scrollbars="vertical">
+
+                    <LinearLayout
+                        android:id="@+id/treeContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingBottom="@dimen/spacing_sm" />
+                </ScrollView>
+            </LinearLayout>
+
+            <!-- 右侧分组表单 -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingStart="@dimen/spacing_lg"
+                    android:paddingEnd="@dimen/spacing_lg"
+                    android:paddingTop="@dimen/spacing_md"
+                    android:paddingBottom="@dimen/spacing_md">
+
+                    <!-- 一级分区名（二级分组在下面表单里分段展示） -->
+                    <TextView
+                        android:id="@+id/tvSectionTitle"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="@string/grinder_params_4"
+                        android:textColor="?attr/sb_text_primary"
+                        android:textAppearance="@style/TextAppearance.SB.TitleSmall" />
+
+                    <TextView
+                        android:id="@+id/tvGroupHint"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="@dimen/spacing_md"
+                        style="@style/TextAppearance.SB.Caption"
+                        android:textColor="?attr/sb_text_dim"
+                        tools:text="共 17 项 · 可修改 2 项" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/divider_height"
+                    android:background="?attr/sb_divider" />
+
+                <ScrollView
+                    android:id="@+id/formScroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:fillViewport="true"
+                    android:scrollbars="vertical">
+
+                    <LinearLayout
+                        android:id="@+id/formContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingStart="@dimen/spacing_lg"
+                        android:paddingEnd="@dimen/spacing_lg"
+                        android:paddingTop="@dimen/spacing_md"
+                        android:paddingBottom="@dimen/spacing_lg" />
+                </ScrollView>
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Loading 遮罩 -->
+    <FrameLayout
+        android:id="@+id/loadingOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="?attr/sb_overlay_bg"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="@dimen/spacing_xxl">
+
+            <ProgressBar
+                android:layout_width="@dimen/loading_spinner_size"
+                android:layout_height="@dimen/loading_spinner_size"
+                android:indeterminateTint="?attr/sb_accent_cyan" />
+
+            <TextView
+                android:id="@+id/tvLoading"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_md"
+                android:text="@string/grinder_params_5"
+                android:textColor="?attr/sb_text_on_primary"
+                android:textAppearance="@style/TextAppearance.SB.Label" />
+        </LinearLayout>
+    </FrameLayout>
+</FrameLayout>

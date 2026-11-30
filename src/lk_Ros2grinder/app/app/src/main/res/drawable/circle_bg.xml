@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  对话框圆底图标背景 — 15% 主题色淡染圆
+  之前用 <shape> 内嵌 <alpha> 标签 —— 该写法无效（alpha 只能作独立 drawable 元素），
+  实际渲染成实心色圆，观感过重。改用 sb_accent_cyan_alpha 主题令牌（15% 透明度）。
+-->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape android:shape="oval">
+            <solid android:color="?attr/sb_accent_cyan_alpha" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="?attr/sb_accent_cyan_alpha" />
+        </shape>
+    </item>
+</selector>

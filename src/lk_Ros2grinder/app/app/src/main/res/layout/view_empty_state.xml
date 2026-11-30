@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SbEmptyStateView 内容布局（由 SbEmptyStateView inflate）
+  垂直居中：图标 / 加载环 + 标题 + 副标题 + 操作按钮
+  各子 View 显隐由 Kotlin 控制（3 态互斥）
+-->
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <FrameLayout
+        android:id="@+id/esIconContainer"
+        android:layout_width="@dimen/sz_80dp"
+        android:layout_height="@dimen/sz_80dp"
+        android:background="@drawable/bg_empty_state_icon"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+        <ImageView
+            android:id="@+id/esIcon"
+            android:layout_width="@dimen/sz_40dp"
+            android:layout_height="@dimen/sz_40dp"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_empty_task"
+            app:tint="?attr/sb_text_secondary" />
+    </FrameLayout>
+
+    <ProgressBar
+        android:id="@+id/esProgress"
+        android:layout_width="@dimen/sz_40dp"
+        android:layout_height="@dimen/sz_40dp"
+        android:layout_marginBottom="@dimen/spacing_md"
+        android:indeterminate="true"
+        android:indeterminateDrawable="@drawable/loading_ring"
+        android:indeterminateTint="?attr/sb_accent_cyan"
+        android:visibility="gone"
+        tools:visibility="gone" />
+
+    <TextView
+        android:id="@+id/esTitle"
+        style="@style/TextAppearance.SB.TitleSmall"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_md"
+        android:gravity="center"
+        android:textColor="?attr/sb_text_primary"
+        tools:text="暂无数据" />
+
+    <TextView
+        android:id="@+id/esSubtitle"
+        style="@style/TextAppearance.SB.BodySmall"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_xs"
+        android:gravity="center"
+        android:maxWidth="@dimen/sz_280dp"
+        android:textColor="?attr/sb_text_secondary"
+        tools:text="下拉刷新试试" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/esAction"
+        style="@style/Widget.Material3.Button.TonalButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_md"
+        android:minWidth="@dimen/sz_120dp"
+        android:visibility="gone"
+        tools:text="重试"
+        tools:visibility="visible" />
+</merge>

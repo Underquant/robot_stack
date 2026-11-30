@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  自动监控页（对照需求文档模块三 + 设计图 03 自动.png）
+  横屏分区（左：控制+参数+作业监控，右：地图）：
+
+    尺寸口径（本页唯一的"字号 / 控件尺寸"约定，改这一页请照此办理）：
+      · 字号两档：说明/标签 Caption 11sp，数值 TextAppearance.SB.Value 13sp，
+        卡片标题 TitleSmall 14sp，主按钮 Button 15sp —— 同页不再出现 11/13/14 混排
+      · 左列行高固定 @dimen/auto_row_height(30dp)，卡片一律 wrap_content：
+        行内控件（步进按钮 26dp、chip 30dp）都落在行高内；不再用「0dp + weight」
+        均分卡片高度（旧写法在 ScrollView 里会把末行参数压出卡片、导致旋转速度不可见）
+      · 参数滑杆固定用加减号样式（app:ssl_style="stepper"）：拖动条要多占 24dp 高度，
+        一屏塞不下 11 行；名称与单位同一行（SbSliderView 内已统一）
+
+    ┌──────────────────────────────────────────────────────────┐
+    │ 步骤指示条 (1设置当前地图→2选择路径→3对图设置→4作业监控)        │
+    ├──────────────┬───────────────────────────────────────────┤
+    │ 左列(1.85)   │ 右列(weight=5)                            │
+    │ Box1 任务    │ ┌─ 地图显示区（占右列整高）───────────────┐ │
+    │ 工作宽度     │ │  mapContainer + 原点警告                │ │
+    │ 车体宽度     │ │                                        │ │
+    │ 作业区域     │ │                                        │ │
+    │ 路径方案     │ │                                        │ │
+    │ 启停按钮     │ │                                        │ │
+    │ 停障开关     │ └────────────────────────────────────────┘ │
+    │ Box2 速度滑杆│                                            │
+    │ 作业监控卡   │                                            │
+    └──────────────┴───────────────────────────────────────────┘
+    注1：导航操作（选点导航/标点导航/标原点）已统一移至「地图」界面
+    注2：开始段/结束段 收敛到「开始作业」确认弹框（点「开始」时集中调好再开始）；
+        工作宽度 / 车体宽度 留在左侧任务区（置于「作业区域」上方） —— 它们决定行距、
+        边界内缩与避障安全半径，
+        必须在「选路径」之前定下来，放进开始弹框会让路径与参数对不上
+    注3：作业监控卡只显示研磨电流/研磨功率，自右列地图下方移至左列底部；
+         作业状态/进度/面积/剩余不在卡内显示（状态与进度仍由顶部步骤条 Step 4 复述），
+         右列由地图独占整高
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:paddingTop="@dimen/spacing_md"
+    android:paddingHorizontal="@dimen/spacing_md"
+    android:paddingBottom="@dimen/spacing_md">
+
+    <!-- ══════════════════════════════════════════════
+         步骤指示器（水平箭头连接）
+         高度自适应：weight=1 与主体 weight=10 按比例分配屏高，
+         高屏时整栏随之增高（内容垂直居中）；minHeight 在矮屏兜底防裁切
+         ══════════════════════════════════════════════ -->
+            <include android:id="@+id/incBlock1" layout="@layout/fragment_auto_block1" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:layout_marginBottom="@dimen/spacing_sm" />
+
+    <!-- ══════════════════════════════════════════════
+         主体：左 任务+速度+作业监控 | 右 地图
+         weight=10：与顶部步骤条(weight=1)按 10:1 分配屏高
+         ══════════════════════════════════════════════ -->
+            <include android:id="@+id/incBlock2" layout="@layout/fragment_auto_block2" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="10" />
+</LinearLayout>

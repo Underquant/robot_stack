@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  导航操作卡片（原 RobotNavTaskStatusView 简化版 — 去除任务概念）
+  结构：标题行(地图名/原点状态) → 状态行(导航状态/进度) → 目标行 → 按钮行
+-->
+<com.subei.ros2grindmaster.widget.common.SbBox
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+            app:boxLevel="L1">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="@dimen/spacing_md"
+        android:paddingVertical="@dimen/spacing_sm">
+
+        <!-- 标题行：当前地图（点击选择地图）+ 原点状态 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/tvTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="@string/robot_nav_task_status_1"
+                android:textAppearance="@style/TextAppearance.SB.TitleSmall"
+                android:textColor="?attr/sb_accent_cyan" />
+
+            <TextView
+                android:id="@+id/tvOriginStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:text="@string/robot_nav_task_status_2"
+                android:textAppearance="@style/TextAppearance.SB.LabelSmall"
+                android:textColor="?attr/sb_accent_red" />
+        </LinearLayout>
+
+        <!-- 状态行：导航状态 + 进度 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_xs"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/tvStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:text="@string/robot_nav_task_status_3"
+                android:textAppearance="@style/TextAppearance.SB.LabelSmall"
+                android:textColor="?attr/sb_text_primary" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="@dimen/divider_thickness"
+                android:layout_weight="1"
+                android:layout_marginHorizontal="@dimen/spacing_sm" />
+
+            <TextView
+                android:id="@+id/tvGoal"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="@string/robot_nav_task_status_4"
+                android:textAppearance="@style/TextAppearance.SB.Caption"
+                android:textColor="?attr/sb_text_secondary" />
+
+            <TextView
+                android:id="@+id/tvProgress"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/spacing_sm"
+                android:maxLines="1"
+                android:text="--"
+                android:textAppearance="@style/TextAppearance.SB.LabelSmall"
+                android:textColor="?attr/sb_accent_cyan" />
+        </LinearLayout>
+
+        <!-- 按钮行：选点导航 | 标点 | 原点 | 取消 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_sm"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btnNavGoal"
+                android:layout_width="0dp"
+                android:layout_height="@dimen/chip_height"
+                android:layout_weight="1"
+                android:layout_marginEnd="@dimen/spacing_xs"
+                android:background="@drawable/bg_button_primary"
+                android:gravity="center"
+                android:text="@string/robot_nav_task_status_5"
+                android:textAppearance="@style/TextAppearance.SB.LabelSmall"
+                android:textColor="?attr/sb_text_on_primary" />
+
+            <TextView
+                android:id="@+id/btnMarkPoint"
+                android:layout_width="0dp"
+                android:layout_height="@dimen/chip_height"
+                android:layout_weight="1"
+                android:layout_marginHorizontal="@dimen/spacing_xs"
+                android:background="@drawable/bg_chip"
+                android:gravity="center"
+                android:text="@string/robot_nav_task_status_6"
+                android:textAppearance="@style/TextAppearance.SB.LabelSmall"
+                android:textColor="?attr/sb_text_primary" />
+
+            <TextView
+                android:id="@+id/btnOrigin"
+                android:layout_width="0dp"
+                android:layout_height="@dimen/chip_height"
+                android:layout_weight="1"
+                android:layout_marginHorizontal="@dimen/spacing_xs"
+                android:background="@drawable/bg_chip"
+                android:gravity="center"
+                android:text="@string/map_pick_5"
+                android:textAppearance="@style/TextAppearance.SB.LabelSmall"
+                android:textColor="?attr/sb_text_primary" />
+
+            <TextView
+                android:id="@+id/btnCancel"
+                android:layout_width="0dp"
+                android:layout_height="@dimen/chip_height"
+                android:layout_weight="1"
+                android:layout_marginStart="@dimen/spacing_xs"
+                android:background="@drawable/bg_chip"
+                android:gravity="center"
+                android:text="@string/map_manage_area_8"
+                android:textAppearance="@style/TextAppearance.SB.LabelSmall"
+                android:textColor="?attr/sb_text_primary" />
+        </LinearLayout>
+    </LinearLayout>
+</com.subei.ros2grindmaster.widget.common.SbBox>

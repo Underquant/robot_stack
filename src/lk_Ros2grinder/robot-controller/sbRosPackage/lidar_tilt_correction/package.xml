@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>lidar_tilt_correction</name>
+  <version>1.0.0</version>
+  <description>LiDAR 倾斜矫正 — IMU 俯仰/横滚补偿 (C++ 版, 替换 hl_ws 第三方 boustrophedon_navigation 的 Python 同名节点)</description>
+  <maintainer email="linaro@example.com">linaro</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <!-- CustomMsg / CustomPoint 来源, 该包装在车机 ~/ws_livox 工作区,
+       由 ~/ros_ws/install/setup.bash 链式 source 后可见 -->
+  <depend>livox_ros_driver2</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

@@ -20,10 +20,13 @@ def generate_launch_description():
         launch_arguments={'use_sim_time': 'true', 'start_lidar': 'false',
                           'fastlio_config': str(s('fast_lio') / 'config' / 'mid360_sim.yaml'),
                           'mount_config': str(s('rs_bringup') / 'config' / 'mount_sim.yaml'),
-                          'rviz': 'true'}.items())
+                          'map_export_config': LaunchConfiguration('map_export_config'),
+                          'rviz': LaunchConfiguration('rviz')}.items())
     return LaunchDescription([
         DeclareLaunchArgument('x', default_value='0.0'), DeclareLaunchArgument('y', default_value='0.0'),
         DeclareLaunchArgument('yaw', default_value='0.0'),
+        DeclareLaunchArgument('rviz', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('map_export_config', default_value=str(s('rs_bringup') / 'config' / 'map_export.yaml')),
         DeclareLaunchArgument('headless', default_value='true', choices=['true', 'false']),
         IncludeLaunchDescription(PythonLaunchDescriptionSource(str(s('rs_description') / 'launch' / 'description.launch.py')),
                                  launch_arguments={'sim': 'true'}.items()),
@@ -33,5 +36,5 @@ def generate_launch_description():
                                                    'headless': LaunchConfiguration('headless')}.items()),
         wait,
         RegisterEventHandler(OnProcessExit(target_action=wait,
-                                           on_exit=lambda e, c: [mapping] if e.returncode == 0 else [])),
+                                           on_exit=lambda e, c: [mapping] if e.returncode == 0 and not c.is_shutdown else [])),
     ])

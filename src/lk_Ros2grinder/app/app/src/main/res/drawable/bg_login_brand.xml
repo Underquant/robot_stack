@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 品牌底：跟随主题（深色主题为深底，浅色主题为浅底） -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="?attr/sb_sidebar_bg" />
+        </shape>
+    </item>
+    <!-- 青色光晕由布局中的 View + backgroundTint 绘制（径向渐变不能引用 ?attr，见 bg_login_brand_glow.xml 说明） -->
+    <!-- 网格纹理 -->
+    <item
+        android:drawable="@drawable/bg_login_brand_grid"
+        android:gravity="center" />
+</layer-list>

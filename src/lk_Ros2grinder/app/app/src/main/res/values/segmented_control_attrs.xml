@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SbSegmentedControl 自定义属性（独立文件，避免与 attrs.xml 冲突）
+-->
+<resources>
+    <declare-styleable name="SbSegmentedControl">
+        <attr name="scTextSize" format="dimension" />
+        <attr name="scSelectedColor" format="color" />
+        <attr name="scUnselectedColor" format="color" />
+        <attr name="scThumbColor" format="color" />
+    </declare-styleable>
+</resources>

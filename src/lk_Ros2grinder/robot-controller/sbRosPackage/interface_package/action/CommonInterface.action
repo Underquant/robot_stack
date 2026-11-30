@@ -1,0 +1,16 @@
+# 通用接口 Action — 建图 / 定位 / 导航 统一消息
+# 协议对齐: sbRos 客户端 (Ros1/v2.0/sbRos + Ros2/robot-controller/sbRos)
+#   Goal.req_msg     = JSON 字符串 (cmd_id / map_name / map_path / is_save ...)
+#   Feedback         = JSON 字符串 (status / step / detail 进度)
+#   Result.result_msg= JSON 字符串 (status / message 最终结果)
+
+# Goal（客户端 → 服务端）
+string req_msg
+
+---
+# Result（服务端 → 客户端，任务完成）
+string result_msg
+
+---
+# Feedback（服务端 → 客户端，实时进度）
+string feedback_msg

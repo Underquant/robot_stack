@@ -1,0 +1,19 @@
+{
+  "package": "subei-sbkit",
+  "version": "0.2.22",
+  "wheel": "vendor/wheels/subei_sbkit-0.2.22-py3-none-any.whl",
+  "sha256": "b024cc1a1ef15e6d940d2e4b29be030e73f2f9456d739e6c15f97910fde0956b",
+  "backend": {
+    "runtime_requirements": "robot-controller/requirements.txt",
+    "development_source": "vendor/wheels"
+  },
+  "android": {
+    "aar_dir": "app/app/libs",
+    "aars": [
+      "sbtools-release.aar",
+      "sbmap-release.aar",
+      "librealsense-android-2.59.1.aar"
+    ]
+  },
+  "ros_workspace": "robot-controller/sbRosPackage"
+}

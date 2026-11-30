@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="?attr/sb_bg_primary">
+
+    <include layout="@layout/include_top_bar" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/divider_height"
+        android:background="?attr/sb_divider" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:paddingHorizontal="@dimen/spacing_md"
+        android:paddingTop="@dimen/spacing_md"
+        android:paddingBottom="@dimen/spacing_lg">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <!-- 当前地图 -->
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/spacing_md"
+                app:contentPadding="@dimen/spacing_md"
+            app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/TextAppearance.SB.Title"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/map_detail_1"
+                        android:textColor="?attr/sb_text_primary" />
+
+                    <TextView
+                        android:id="@+id/tvCurrentMapName"
+                        style="@style/TextAppearance.SB.Body"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/spacing_sm"
+                        android:text="--"
+                        android:textColor="?attr/sb_text_secondary" />
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+
+            <!-- 重命名 -->
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/spacing_md"
+                app:contentPadding="@dimen/spacing_md"
+            app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/TextAppearance.SB.Title"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/map_edit_1"
+                        android:textColor="?attr/sb_text_primary" />
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.SB.TextField"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="@dimen/textfield_height"
+                        android:layout_marginTop="@dimen/spacing_md"
+                        app:hintEnabled="false"
+                        app:boxStrokeColor="?attr/sb_accent_cyan">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/etNewMapName"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="@dimen/textfield_height"
+                            android:gravity="center_vertical"
+                            android:hint="@string/map_edit_2"
+                            style="@style/TextAppearance.SB.Body"
+                            android:textColor="?attr/sb_text_primary"
+                            android:textColorHint="?attr/sb_text_dim"
+                            android:singleLine="true"
+                            android:inputType="text"
+                            android:imeOptions="actionDone"
+                            android:paddingStart="@dimen/spacing_md"
+                            android:paddingEnd="@dimen/spacing_lg" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <Button
+                        android:id="@+id/btnRenameMap"
+                        style="@style/Widget.SB.Button.Outlined"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/button_height"
+                        android:layout_marginTop="@dimen/spacing_md"
+                        android:text="@string/map_edit_3"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        app:strokeWidth="@dimen/border_bold"
+                        app:strokeColor="?attr/sb_accent_cyan"
+                        android:textColor="?attr/sb_accent_cyan" />
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+
+            <!-- 擦除障碍 -->
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/spacing_md"
+                app:contentPadding="@dimen/spacing_md"
+            app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/TextAppearance.SB.Title"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/map_edit_4"
+                        android:textColor="?attr/sb_accent_cyan" />
+
+                    <TextView
+                        style="@style/TextAppearance.SB.BodySmall"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/spacing_xs"
+                        android:text="@string/map_edit_5"
+                        android:textColor="?attr/sb_text_secondary" />
+
+                    <Button
+                        android:id="@+id/btnEraseMap"
+                        style="@style/Widget.SB.Button.Outlined"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/button_height"
+                        android:layout_marginTop="@dimen/spacing_md"
+                        android:text="@string/map_edit_6"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        app:strokeWidth="@dimen/border_bold"
+                        app:strokeColor="?attr/sb_accent_cyan"
+                        android:textColor="?attr/sb_accent_cyan" />
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+
+            <!-- 删除 -->
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:contentPadding="@dimen/spacing_md"
+            app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/TextAppearance.SB.Title"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/map_edit_7"
+                        android:textColor="?attr/sb_accent_red" />
+
+                    <TextView
+                        style="@style/TextAppearance.SB.BodySmall"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/spacing_xs"
+                        android:text="@string/map_edit_8"
+                        android:textColor="?attr/sb_text_secondary" />
+
+                    <Button
+                        android:id="@+id/btnDeleteMap"
+                        style="@style/Widget.SB.Button.Outlined"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/button_height"
+                        android:layout_marginTop="@dimen/spacing_md"
+                        android:text="@string/map_edit_9"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        app:strokeWidth="@dimen/border_bold"
+                        app:strokeColor="?attr/sb_accent_red"
+                        android:textColor="?attr/sb_accent_red" />
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="horizontal"
+    android:background="?attr/sb_bg_primary">
+
+    <!-- 左侧侧边栏（布局根为 merge，ViewBinding 规则：include 不能带 id） -->
+    <include layout="@layout/include_sidebar" />
+
+    <!-- 右侧内容区：顶栏 + Fragment容器
+         （模块名由侧边栏选中态表达，不再单独占一行标题条） -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <include layout="@layout/include_top_bar" />
+
+        <!-- 全局连接状态横幅（断连时显示，连接正常时 GONE）-->
+        <com.subei.ros2grindmaster.widget.common.SbInfoBannerView
+            android:id="@+id/bannerConnection"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone" />
+
+        <!-- 底色由外层根布局提供：这里与各 Fragment 根都不再重复铺一层同色背景。
+             sb_bg_primary 是纯色，叠三层只是白白吃掉全屏填充率（过度绘制）。 -->
+        <FrameLayout
+            android:id="@+id/main_fragment_container"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            tools:ignore="MissingConstraints" />
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>sb_ros_log</name>
+  <version>1.0.0</version>
+  <description>rclpy 日志统一入口 — 修复 Cython 编译后同函数内 info 之后再 warn/error 抛 ValueError 的问题; robot_actions 与 robot_path_follower 共用, 避免两份实现各自漂移</description>
+  <maintainer email="linaro@example.com">linaro</maintainer>
+  <license>MIT</license>
+
+  <exec_depend>rclpy</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

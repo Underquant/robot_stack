@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  状态徽章（带 LED 状态点）
+  形态：胶囊 + 左侧 LED 实心圆点
+  注意：LED 用 <solid> 而非 <gradient>，避免 SDK 28 ?attr/ 崩溃
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 底：胶囊背景（实心 + 描边） -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="?attr/sb_card_bg" />
+            <stroke
+                android:width="1dp"
+                android:color="?attr/sb_card_border" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+    <!-- 顶：左侧 LED 实心点（主题色，跟随 ?attr 切换） -->
+    <item
+        android:width="8dp"
+        android:height="8dp"
+        android:left="10dp"
+        android:gravity="center_vertical|start">
+        <shape android:shape="oval">
+            <solid android:color="?attr/sb_accent_cyan" />
+        </shape>
+    </item>
+</layer-list>

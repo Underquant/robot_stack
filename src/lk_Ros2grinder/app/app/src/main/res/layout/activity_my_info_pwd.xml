@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="?attr/sb_bg_primary">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/sb_title_bar_bg"
+        android:fitsSystemWindows="true">
+        <include layout="@layout/include_top_bar" />
+    </FrameLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/divider_height"
+        android:background="?attr/sb_divider" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="@dimen/spacing_lg">
+
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:contentPadding="@dimen/spacing_lg"
+            app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        style="@style/TextAppearance.SB.Title"
+                        android:text="@string/my_center_3"
+                        android:textColor="?attr/sb_text_primary"
+                        android:layout_marginBottom="@dimen/spacing_lg" />
+
+                    <!-- 旧密码 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:layout_marginBottom="@dimen/spacing_md">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            style="@style/TextAppearance.SB.BodySmall"
+                            android:text="@string/my_info_pwd_1"
+                            android:textColor="?attr/sb_text_secondary" />
+
+                        <EditText
+                            android:id="@+id/etOldPwd"
+                            android:layout_width="match_parent"
+                            android:layout_height="@dimen/textfield_height"
+                            style="@style/TextAppearance.SB.Body"
+                            android:hint="@string/my_info_pwd_2"
+                            android:textColor="?attr/sb_text_primary"
+                            android:textColorHint="?attr/sb_text_muted"
+                            android:background="?attr/sb_bg_tertiary"
+                            android:paddingHorizontal="@dimen/spacing_md"
+                            android:layout_marginTop="@dimen/spacing_xs"
+                            android:inputType="textPassword"
+                            android:maxLines="1" />
+                    </LinearLayout>
+
+                    <!-- 新密码 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:layout_marginBottom="@dimen/spacing_md">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            style="@style/TextAppearance.SB.BodySmall"
+                            android:text="@string/my_info_pwd_3"
+                            android:textColor="?attr/sb_text_secondary" />
+
+                        <EditText
+                            android:id="@+id/etNewPwd"
+                            android:layout_width="match_parent"
+                            android:layout_height="@dimen/textfield_height"
+                            style="@style/TextAppearance.SB.Body"
+                            android:hint="@string/my_info_pwd_4"
+                            android:textColor="?attr/sb_text_primary"
+                            android:textColorHint="?attr/sb_text_muted"
+                            android:background="?attr/sb_bg_tertiary"
+                            android:paddingHorizontal="@dimen/spacing_md"
+                            android:layout_marginTop="@dimen/spacing_xs"
+                            android:inputType="textPassword"
+                            android:maxLines="1" />
+                    </LinearLayout>
+
+                    <!-- 确认新密码 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            style="@style/TextAppearance.SB.BodySmall"
+                            android:text="@string/my_info_pwd_5"
+                            android:textColor="?attr/sb_text_secondary" />
+
+                        <EditText
+                            android:id="@+id/etConfirmPwd"
+                            android:layout_width="match_parent"
+                            android:layout_height="@dimen/textfield_height"
+                            style="@style/TextAppearance.SB.Body"
+                            android:hint="@string/my_info_pwd_6"
+                            android:textColor="?attr/sb_text_primary"
+                            android:textColorHint="?attr/sb_text_muted"
+                            android:background="?attr/sb_bg_tertiary"
+                            android:paddingHorizontal="@dimen/spacing_md"
+                            android:layout_marginTop="@dimen/spacing_xs"
+                            android:inputType="textPassword"
+                            android:maxLines="1" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+
+            <!-- 提交按钮 -->
+            <Button
+                android:id="@+id/btnPwdSubmit"
+                style="?attr/sb_button_style_filled"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/button_height"
+                android:text="@string/my_info_pwd_7"
+                android:textColor="?attr/sb_text_on_primary"
+                android:backgroundTint="?attr/sb_accent_cyan"
+                android:layout_marginTop="@dimen/spacing_lg"
+                app:cornerRadius="@dimen/radius_sm" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

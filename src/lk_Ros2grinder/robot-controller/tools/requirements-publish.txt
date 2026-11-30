@@ -1,0 +1,4 @@
+# Build-machine dependencies for tools/publish_ota.py.
+# Device runtime dependencies stay in ../requirements.txt.
+paramiko>=3.0
+cryptography>=41.0

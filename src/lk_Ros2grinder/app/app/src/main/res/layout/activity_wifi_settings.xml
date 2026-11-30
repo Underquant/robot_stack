@@ -1,0 +1,327 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 网络连接 — 车机上行 WiFi（现场热点）配置页 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/sb_bg_primary"
+    android:orientation="vertical">
+
+    <!-- 顶部导航栏（右上角刷新按钮由本页显示） -->
+    <include layout="@layout/include_top_bar" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/divider_height"
+        android:background="?attr/sb_divider" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="@dimen/spacing_md"
+            android:paddingTop="@dimen/spacing_md"
+            android:paddingBottom="@dimen/spacing_xl">
+
+            <!-- ════════════ 当前网络 ════════════ -->
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:contentPadding="@dimen/spacing_lg"
+            app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/TextAppearance.SB.Title"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/wifi_settings_1"
+                        android:textColor="?attr/sb_text_primary" />
+
+                    <!-- 出网方式 -->
+                                        <com.subei.ros2grindmaster.widget.common.MetricRowView
+                        android:id="@+id/tvUplinkValueRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/spacing_md"
+                        app:mrv_label="@string/wifi_settings_2"
+                        app:mrv_value="-"
+                        app:mrv_labelStyle="@style/TextAppearance.SB.Caption"
+                        app:mrv_valueStyle="@style/TextAppearance.SB.BodySmall"
+                        app:mrv_labelFixedWidth="@dimen/sz_84dp"
+                        />
+
+                    <!-- 设备热点（平板连的就是它） -->
+                                        <com.subei.ros2grindmaster.widget.common.MetricRowView
+                        android:id="@+id/tvApValueRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/spacing_sm"
+                        app:mrv_label="@string/wifi_settings_4"
+                        app:mrv_value="-"
+                        app:mrv_labelStyle="@style/TextAppearance.SB.Caption"
+                        app:mrv_valueStyle="@style/TextAppearance.SB.BodySmall"
+                        app:mrv_labelFixedWidth="@dimen/sz_84dp"
+                        />
+
+                    <!-- 现场 WiFi（车机上行） -->
+                                        <com.subei.ros2grindmaster.widget.common.MetricRowView
+                        android:id="@+id/tvStaValueRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/spacing_sm"
+                        app:mrv_label="@string/wifi_settings_5"
+                        app:mrv_value="-"
+                        app:mrv_labelStyle="@style/TextAppearance.SB.Caption"
+                        app:mrv_valueStyle="@style/TextAppearance.SB.BodySmall"
+                        app:mrv_labelFixedWidth="@dimen/sz_84dp"
+                        />
+
+                    <!-- 出网策略：自动 / WiFi / 4G（点一下立即切换，不动热点） -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/spacing_sm"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            style="@style/TextAppearance.SB.Caption"
+                            android:layout_width="@dimen/sz_84dp"
+                            android:layout_height="wrap_content"
+                            android:text="@string/wifi_settings_17"
+                            android:textColor="?attr/sb_text_dim" />
+
+                        <TextView
+                            android:id="@+id/btnPrefAuto"
+                            style="@style/TextAppearance.SB.Button"
+                            android:layout_width="0dp"
+                            android:layout_height="@dimen/button_height"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_button_secondary"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="@string/wifi_settings_18"
+                            android:textColor="?attr/sb_text_primary" />
+
+                        <TextView
+                            android:id="@+id/btnPrefWifi"
+                            style="@style/TextAppearance.SB.Button"
+                            android:layout_width="0dp"
+                            android:layout_height="@dimen/button_height"
+                            android:layout_marginStart="@dimen/spacing_sm"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_button_secondary"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="@string/wifi_settings_19"
+                            android:textColor="?attr/sb_text_primary" />
+
+                        <TextView
+                            android:id="@+id/btnPref4g"
+                            style="@style/TextAppearance.SB.Button"
+                            android:layout_width="0dp"
+                            android:layout_height="@dimen/button_height"
+                            android:layout_marginStart="@dimen/spacing_sm"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_button_secondary"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="@string/wifi_settings_20"
+                            android:textColor="?attr/sb_text_primary" />
+                    </LinearLayout>
+
+                    <!-- 断开 / 删除（仅已连接时出现） -->
+                    <LinearLayout
+                        android:id="@+id/llStaActions"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/spacing_md"
+                        android:orientation="horizontal"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/btnDisconnect"
+                            style="@style/TextAppearance.SB.Button"
+                            android:layout_width="0dp"
+                            android:layout_height="@dimen/button_height"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_button_secondary"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="@string/wifi_settings_6"
+                            android:textColor="?attr/sb_text_primary" />
+
+                        <TextView
+                            android:id="@+id/btnForget"
+                            style="@style/TextAppearance.SB.Button"
+                            android:layout_width="0dp"
+                            android:layout_height="@dimen/button_height"
+                            android:layout_marginStart="@dimen/spacing_md"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_button_danger"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="@string/wifi_settings_7"
+                            android:textColor="?attr/sb_text_on_primary" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+
+            <!-- ════════════ 可用网络 ════════════ -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_lg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    style="@style/TextAppearance.SB.Label"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/wifi_settings_8"
+                    android:textColor="?attr/sb_text_secondary" />
+
+                <TextView
+                    android:id="@+id/btnScan"
+                    style="@style/TextAppearance.SB.Label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/chip_height"
+                    android:background="@drawable/bg_chip"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="@dimen/spacing_md"
+                    android:text="@string/wifi_settings_9"
+                    android:textColor="?attr/sb_accent_cyan" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvScanHint"
+                style="@style/TextAppearance.SB.Caption"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_sm"
+                android:text="@string/wifi_settings_10"
+                android:textColor="?attr/sb_text_dim" />
+
+            <LinearLayout
+                android:id="@+id/llNetworks"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_sm"
+                android:orientation="vertical" />
+
+            <!-- ════════════ 手动连接 ════════════ -->
+            <TextView
+                style="@style/TextAppearance.SB.Label"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_lg"
+                android:text="@string/wifi_settings_11"
+                android:textColor="?attr/sb_text_secondary" />
+
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_sm"
+                app:contentPadding="@dimen/spacing_lg"
+            app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/TextAppearance.SB.Caption"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/wifi_settings_12"
+                        android:textColor="?attr/sb_text_dim" />
+
+                    <EditText
+                        android:id="@+id/etSsid"
+                        style="@style/TextAppearance.SB.Label"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/textfield_height"
+                        android:layout_marginTop="@dimen/spacing_sm"
+                        android:background="@drawable/input_border"
+                        android:hint="@string/wifi_settings_13"
+                        android:inputType="text"
+                        android:paddingHorizontal="@dimen/spacing_md"
+                        android:singleLine="true"
+                        android:textColor="?attr/sb_text_primary"
+                        android:textColorHint="?attr/sb_text_dim" />
+
+                    <EditText
+                        android:id="@+id/etPassword"
+                        style="@style/TextAppearance.SB.Label"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/textfield_height"
+                        android:layout_marginTop="@dimen/spacing_sm"
+                        android:background="@drawable/input_border"
+                        android:hint="@string/wifi_settings_14"
+                        android:inputType="textPassword"
+                        android:paddingHorizontal="@dimen/spacing_md"
+                        android:singleLine="true"
+                        android:textColor="?attr/sb_text_primary"
+                        android:textColorHint="?attr/sb_text_dim" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/spacing_md"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            style="@style/TextAppearance.SB.BodySmall"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/wifi_settings_15"
+                            android:textColor="?attr/sb_text_secondary" />
+
+                        <com.subei.ros2grindmaster.widget.common.SbSwitchView
+                            android:id="@+id/switchHidden"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/btnManualConnect"
+                        style="@style/TextAppearance.SB.Button"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/button_height"
+                        android:layout_marginTop="@dimen/spacing_md"
+                        android:background="@drawable/bg_button_primary"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="@string/wifi_settings_16"
+                        android:textColor="?attr/sb_text_on_primary" />
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

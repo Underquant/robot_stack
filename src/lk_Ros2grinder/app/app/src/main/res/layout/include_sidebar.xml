@@ -1,0 +1,240 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  研磨机横屏侧边栏（被 activity_main_grinder.xml 以 <include> 引入，根为 merge）
+
+  导航项与底部状态行已组件化：
+  · 6 个模块 → SbSidebarNavItem（view_sidebar_item.xml），不再是 6 份复制粘贴
+  · 5 行常驻实时数据 → SbSidebarStatRow（view_sidebar_stat_row.xml）
+  所有文案走 @string，随系统语言切换（见 values-en/strings.xml）。
+-->
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <LinearLayout
+        android:id="@+id/sidebar_root"
+        android:layout_width="@dimen/sidebar_width"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:background="?attr/sb_sidebar_bg">
+
+        <!-- LOGO 区（logo 与名称相邻左对齐） -->
+        <LinearLayout
+            android:id="@+id/sidebar_logo"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/sidebar_logo_height"
+            android:background="?attr/sb_sidebar_logo_bg"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/sidebar_item_horizontal_padding"
+            android:paddingEnd="@dimen/sidebar_item_horizontal_padding">
+
+            <ImageView
+                android:id="@+id/sidebar_logo_icon"
+                android:layout_width="@dimen/sidebar_logo_icon_size"
+                android:layout_height="@dimen/sidebar_logo_icon_size"
+                android:contentDescription="@string/app_name"
+                app:srcCompat="@drawable/ic_logo_mogo" />
+
+            <TextView
+                android:id="@+id/sidebar_app_name"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/spacing_sm"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/app_name"
+                android:textColor="?attr/sb_sidebar_logo_text"
+                style="@style/TextAppearance.SB.Title"
+                tools:ignore="UseCompoundDrawables,SmallSp" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/divider_height"
+            android:layout_marginHorizontal="@dimen/spacing_sm"
+            android:background="?attr/sb_divider" />
+
+        <!-- 7 模块导航项（默认全部可见：运行时不做权限隐藏，XML 与实机一致，便于预览） -->
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fillViewport="true"
+            android:overScrollMode="never">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingVertical="@dimen/spacing_sm">
+
+                <!-- 看板 -->
+                <com.subei.ros2grindmaster.widget.common.SbSidebarNavItem
+                    android:id="@+id/nav_device"
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/sidebar_item_height"
+                    android:layout_marginHorizontal="@dimen/spacing_sm"
+                    android:layout_marginBottom="@dimen/spacing_xs"
+                    android:background="@drawable/bg_sidebar_item_active"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    app:sni_icon="@drawable/ic_nav_dashboard"
+                    app:sni_text="@string/nav_device" />
+
+                <!-- 遥控 -->
+                <com.subei.ros2grindmaster.widget.common.SbSidebarNavItem
+                    android:id="@+id/nav_control"
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/sidebar_item_height"
+                    android:layout_marginHorizontal="@dimen/spacing_sm"
+                    android:layout_marginBottom="@dimen/spacing_xs"
+                    android:background="@drawable/bg_sidebar_item_active"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    app:sni_icon="@drawable/ic_nav_gamepad"
+                    app:sni_text="@string/nav_control" />
+
+                <!-- 自动 -->
+                <com.subei.ros2grindmaster.widget.common.SbSidebarNavItem
+                    android:id="@+id/nav_task"
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/sidebar_item_height"
+                    android:layout_marginHorizontal="@dimen/spacing_sm"
+                    android:layout_marginBottom="@dimen/spacing_xs"
+                    android:background="@drawable/bg_sidebar_item_active"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    app:sni_icon="@drawable/ic_nav_auto"
+                    app:sni_text="@string/nav_task" />
+
+                <!-- 地图 -->
+                <com.subei.ros2grindmaster.widget.common.SbSidebarNavItem
+                    android:id="@+id/nav_map"
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/sidebar_item_height"
+                    android:layout_marginHorizontal="@dimen/spacing_sm"
+                    android:layout_marginBottom="@dimen/spacing_xs"
+                    android:background="@drawable/bg_sidebar_item_active"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    app:sni_icon="@drawable/ic_nav_map"
+                    app:sni_text="@string/nav_map" />
+
+                <!-- 状态 -->
+                <com.subei.ros2grindmaster.widget.common.SbSidebarNavItem
+                    android:id="@+id/nav_record"
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/sidebar_item_height"
+                    android:layout_marginHorizontal="@dimen/spacing_sm"
+                    android:layout_marginBottom="@dimen/spacing_xs"
+                    android:background="@drawable/bg_sidebar_item_active"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    app:sni_icon="@drawable/ic_nav_record"
+                    app:sni_text="@string/nav_record" />
+
+                <!-- 摄像头监控 -->
+                <com.subei.ros2grindmaster.widget.common.SbSidebarNavItem
+                    android:id="@+id/nav_camera"
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/sidebar_item_height"
+                    android:layout_marginHorizontal="@dimen/spacing_sm"
+                    android:layout_marginBottom="@dimen/spacing_xs"
+                    android:background="@drawable/bg_sidebar_item_active"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    app:sni_icon="@drawable/ic_nav_camera"
+                    app:sni_text="@string/nav_camera" />
+
+                <!-- 设置 -->
+                <com.subei.ros2grindmaster.widget.common.SbSidebarNavItem
+                    android:id="@+id/nav_system"
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/sidebar_item_height"
+                    android:layout_marginHorizontal="@dimen/spacing_sm"
+                    android:layout_marginBottom="@dimen/spacing_xs"
+                    android:background="@drawable/bg_sidebar_item_active"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    app:sni_icon="@drawable/ic_nav_settings"
+                    app:sni_text="@string/nav_system" />
+
+            </LinearLayout>
+        </ScrollView>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/divider_height"
+            android:layout_marginHorizontal="@dimen/spacing_sm"
+            android:background="?attr/sb_divider" />
+
+        <!-- 底部实时底盘状态卡：速度 / 角度 / 坐标X / 坐标Y（常驻，随实时数据刷新）
+             坐标两个分量各占一行：侧边栏 200dp 宽放不下「x, y」合并写法，
+             挤在一行会把数值截断成「1.23, 4…」反而看不清 -->
+        <com.subei.ros2grindmaster.widget.common.SbBox
+            android:id="@+id/sidebar_chassis_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="@dimen/sidebar_card_margin"
+            android:layout_marginBottom="@dimen/spacing_xs"
+            app:boxLevel="L1">
+
+            <LinearLayout
+                android:id="@+id/sidebar_chassis_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="@dimen/sidebar_card_padding">
+
+                <TextView
+                    android:id="@+id/sidebar_chassis_title"
+                    style="@style/TextAppearance.SB.TitleSmall"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="@dimen/spacing_sm"
+                    android:text="@string/sidebar_chassis_title"
+                    android:textColor="?attr/sb_text_secondary"
+                    tools:ignore="SmallSp" />
+
+                <com.subei.ros2grindmaster.widget.common.SbSidebarStatRow
+                    android:id="@+id/sidebar_speed"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:ssr_label="@string/sidebar_speed" />
+
+                <com.subei.ros2grindmaster.widget.common.SbSidebarStatRow
+                    android:id="@+id/sidebar_angle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/sidebar_card_row_gap"
+                    app:ssr_label="@string/sidebar_angle" />
+
+                <com.subei.ros2grindmaster.widget.common.SbSidebarStatRow
+                    android:id="@+id/sidebar_pos_x"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/sidebar_card_row_gap"
+                    app:ssr_label="@string/sidebar_pos_x" />
+
+                <com.subei.ros2grindmaster.widget.common.SbSidebarStatRow
+                    android:id="@+id/sidebar_pos_y"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/sidebar_card_row_gap"
+                    app:ssr_label="@string/sidebar_pos_y" />
+            </LinearLayout>
+        </com.subei.ros2grindmaster.widget.common.SbBox>
+
+        <!-- 底部机型（来自 /api/v1/robot/info 的 robot_type；由车机侧决定，可远程配置） -->
+        <LinearLayout
+            android:id="@+id/sidebar_robot_type"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="@dimen/sidebar_item_horizontal_padding"
+            android:paddingTop="@dimen/spacing_xs"
+            android:paddingBottom="@dimen/spacing_md">
+
+            <com.subei.ros2grindmaster.widget.common.SbSidebarStatRow
+                android:id="@+id/sidebar_robot_type_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:ssr_label="@string/sidebar_robot_type" />
+        </LinearLayout>
+    </LinearLayout>
+</merge>

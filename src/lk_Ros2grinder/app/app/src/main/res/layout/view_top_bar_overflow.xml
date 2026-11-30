@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  顶栏「更多」（⋯）溢出面板内容。
+
+  把原先横排在顶栏右端的次要徽章（定位置信度 / 客户端数 / 机器人编号）
+  收进这里：横屏 1024px 的车机上，8 个信息单元平铺会把左区设备身份挤没，
+  主徽章只留「连接 / 电量 / 工作状态」三个操作员真正需要秒看的。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/overflow_root"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:background="@drawable/bg_top_bar_overflow"
+    android:minWidth="@dimen/topbar_overflow_min_width"
+    android:paddingHorizontal="@dimen/spacing_lg"
+    android:paddingVertical="@dimen/spacing_md">
+
+    <!-- 客户端数 -->
+    <LinearLayout
+        android:id="@+id/overflowRowClientCount"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingVertical="@dimen/spacing_xs">
+
+        <TextView
+            style="@style/TextAppearance.SB.Caption"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/topbar_overflow_client"
+            android:textColor="?attr/sb_text_secondary"
+            tools:ignore="SmallSp" />
+
+        <TextView
+            android:id="@+id/tvOverflowClientCount"
+            style="@style/TextAppearance.SB.Metric.S"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:gravity="end"
+            android:singleLine="true"
+            android:textColor="?attr/sb_metric_value"
+            tools:text="3" />
+    </LinearLayout>
+
+    <!-- 机器人编号（编号为空时整行隐藏） -->
+    <LinearLayout
+        android:id="@+id/overflowRowRobotNo"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingVertical="@dimen/spacing_xs"
+        android:visibility="gone">
+
+        <TextView
+            style="@style/TextAppearance.SB.Caption"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/topbar_overflow_no"
+            android:textColor="?attr/sb_text_secondary"
+            tools:ignore="SmallSp" />
+
+        <TextView
+            android:id="@+id/tvOverflowRobotNo"
+            style="@style/TextAppearance.SB.Metric.S"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:gravity="end"
+            android:singleLine="true"
+            android:textColor="?attr/sb_metric_value"
+            tools:text="GR-200" />
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 品牌光晕 — 白色径向渐变，实际颜色由使用处 backgroundTint="?attr/sb_accent_cyan" 注入。
+     注意：radial + gradientRadius 的渐变不能在这里写 ?attr：
+     一旦引用主题属性，LayerDrawable/Resources 会走 GradientDrawable.applyTheme 重新解析子元素，
+     届时 gradientRadius 丢失并抛 "requires 'gradientRadius' attribute with radial type"（必崩）。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <gradient
+        android:type="radial"
+        android:gradientRadius="240dp"
+        android:startColor="#33FFFFFF"
+        android:centerColor="#1AFFFFFF"
+        android:endColor="#00FFFFFF" />
+</shape>

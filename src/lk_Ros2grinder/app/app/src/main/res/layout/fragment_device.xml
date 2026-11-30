@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/swipeRefresh"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:paddingTop="@dimen/spacing_lg"
+        android:paddingHorizontal="@dimen/spacing_lg"
+        android:paddingBottom="@dimen/spacing_lg">
+
+    <!-- ══════════════════════════════════════════════
+         4 大统计卡（开机时间 | 净工效 | 昨日作业时长 | 昨日开机时长）
+         ══════════════════════════════════════════════ -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:weightSum="4">
+
+        <!-- 开机时间（match_parent：横向 LinearLayout 中拉满行高，与右侧卡片等高） -->
+                 <include android:id="@+id/incBox1" layout="@layout/fragment_device_box1" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_marginEnd="@dimen/spacing_xs" />
+
+        <!-- 净工效 -->
+                 <include android:id="@+id/incBox2" layout="@layout/fragment_device_box2" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_marginHorizontal="@dimen/spacing_xs" />
+
+        <!-- 昨日作业时长 -->
+                 <include android:id="@+id/incBox3" layout="@layout/fragment_device_box3" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_marginHorizontal="@dimen/spacing_xs" />
+
+        <!-- 昨日开机时长 -->
+                 <include android:id="@+id/incBox4" layout="@layout/fragment_device_box4" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_marginStart="@dimen/spacing_xs" />
+    </LinearLayout>
+
+
+    <!-- ══════════════════════════════════════════════
+         中部：开机统计图（占满整行）
+         ══════════════════════════════════════════════ -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginTop="@dimen/spacing_sm"
+        android:orientation="horizontal">
+
+                  <include android:id="@+id/incBox5" layout="@layout/fragment_device_box5" android:layout_width="match_parent" android:layout_height="match_parent" />
+    </LinearLayout>
+
+
+    <!-- ══════════════════════════════════════════════
+         下部：左=作业面积趋势图 | 右=占比进度 + 时长
+         ══════════════════════════════════════════════ -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginTop="@dimen/spacing_sm"
+        android:orientation="horizontal">
+
+        <!-- 左：作业面积趋势图 -->
+                 <include android:id="@+id/incBox6" layout="@layout/fragment_device_box6" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="3" android:layout_marginEnd="@dimen/spacing_xs" />
+
+        <!-- 右：占比进度 + 时长 -->
+                 <include android:id="@+id/incBox7" layout="@layout/fragment_device_box7" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1.2" android:layout_marginStart="@dimen/spacing_xs" />
+    </LinearLayout>
+
+
+    <!-- ══════════════════════════════════════════════
+         快捷入口行
+         ══════════════════════════════════════════════ -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_sm"
+        android:orientation="horizontal"
+        android:weightSum="4">
+
+        <TextView
+            android:id="@+id/cardGoControl"
+            style="@style/TextAppearance.SB.Label"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/button_height"
+            android:layout_weight="1"
+            android:layout_marginEnd="@dimen/spacing_xs"
+            android:background="@drawable/bg_button_primary"
+            android:gravity="center"
+            android:text="@string/device_quick_control"
+            android:textColor="?attr/sb_text_on_primary" />
+
+        <TextView
+            android:id="@+id/cardGoAuto"
+            style="@style/TextAppearance.SB.Label"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/button_height"
+            android:layout_weight="1"
+            android:layout_marginHorizontal="@dimen/spacing_xs"
+            android:background="@drawable/bg_button_primary"
+            android:gravity="center"
+            android:text="@string/device_quick_auto"
+            android:textColor="?attr/sb_text_on_primary" />
+
+        <TextView
+            android:id="@+id/cardGoMap"
+            style="@style/TextAppearance.SB.Label"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/button_height"
+            android:layout_weight="1"
+            android:layout_marginHorizontal="@dimen/spacing_xs"
+            android:background="@drawable/bg_button_primary"
+            android:gravity="center"
+            android:text="@string/device_quick_map"
+            android:textColor="?attr/sb_text_on_primary" />
+
+        <TextView
+            android:id="@+id/cardStartWork"
+            style="@style/TextAppearance.SB.Label"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/button_height"
+            android:layout_weight="1"
+            android:layout_marginStart="@dimen/spacing_xs"
+            android:background="@drawable/bg_vfd_start"
+            android:gravity="center"
+            android:text="@string/device_start_job"
+            android:textColor="?attr/sb_text_on_primary" />
+    </LinearLayout>
+</LinearLayout>
+</androidx.swiperefreshlayout.widget.SwipeRefreshLayout>

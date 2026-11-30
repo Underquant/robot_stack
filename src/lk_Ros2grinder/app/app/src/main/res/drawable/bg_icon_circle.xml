@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <!-- 地图卡片上的半透明深色圆形图标底：任何预览底色上都清晰可见 -->
+    <solid android:color="?attr/sb_overlay_bg" />
+</shape>

@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    地图管理页 - 单张功能卡片
+    使用方式：
+      <include
+          android:id="@+id/cardXxx"
+          layout="@layout/item_map_manage_card"
+          app:cardIcon="@drawable/ic_xxx"
+          app:cardIconTint="?attr/sb_accent_cyan"
+          app:cardTitle="@string/card_title_preview"
+          app:cardSubtitle="@string/card_subtitle_preview" />
+
+    注意：include 的 id 会覆盖根 MaterialCardView 的 id（因为 include 本身就是根 view），
+    所以卡片点击可通过 findViewById(R.id.cardXxx) 直接拿到。
+    但 app: 命名空间的自定义属性需要在 include 标签上声明 xmlns 并传递，
+    而子视图（图标/标题）的赋值仍需在代码里 findViewById 完成。
+
+    为兼顾代码简洁与参数化，本布局的图标/标题/副标题用固定 ID 暴露：
+      - R.id.ivCardIcon
+      - R.id.tvCardTitle
+      - R.id.tvCardSubtitle
+    外部 Activity 通过 findViewById 即可填充内容。
+-->
+<com.subei.ros2grindmaster.widget.common.SbBox
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="@dimen/spacing_md"
+    android:clickable="true"
+    android:focusable="true"
+    android:foreground="?attr/selectableItemBackground"
+    app:contentPadding="@dimen/spacing_md"
+            app:boxLevel="L1">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <!-- 图标容器 -->
+        <FrameLayout
+            android:layout_width="@dimen/sz_52dp"
+            android:layout_height="@dimen/sz_52dp"
+            android:background="@drawable/bg_empty_state_icon">
+
+            <ImageView
+                android:id="@+id/ivCardIcon"
+                android:layout_width="@dimen/icon_lg"
+                android:layout_height="@dimen/icon_lg"
+                android:layout_gravity="center"
+                android:contentDescription="@string/map_manage_card_1"
+                android:src="@drawable/ic_slam_empty_state"
+                app:tint="?attr/sb_accent_cyan" />
+        </FrameLayout>
+
+        <!-- 标题 + 副标题 -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/spacing_md"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvCardTitle"
+                style="@style/TextAppearance.SB.Title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/map_manage_card_2"
+                android:textColor="?attr/sb_text_primary" />
+
+            <TextView
+                android:id="@+id/tvCardSubtitle"
+                style="@style/TextAppearance.SB.BodySmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_xs"
+                android:text="@string/map_manage_card_3"
+                android:textColor="?attr/sb_text_secondary" />
+        </LinearLayout>
+
+        <!-- 右箭头 -->
+        <ImageView
+            android:layout_width="@dimen/icon_sm"
+            android:layout_height="@dimen/icon_sm"
+            android:layout_marginStart="@dimen/spacing_sm"
+            android:contentDescription="@string/auto_2"
+            android:src="@drawable/ic_arrow_right"
+            app:tint="?attr/sb_text_dim" />
+    </LinearLayout>
+</com.subei.ros2grindmaster.widget.common.SbBox>

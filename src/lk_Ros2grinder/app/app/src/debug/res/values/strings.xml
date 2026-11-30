@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- debug 专用：默认账号提示只在调试构建显示，release 包内不含该凭据文案 -->
+<resources>
+    <string name="login_default_account" translatable="false">管理员: admin / admin123    操作员: user / user123</string>
+</resources>

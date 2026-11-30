@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingBottom="@dimen/spacing_sm">
+
+    <TextView
+        style="@style/TextAppearance.SB.TitleSmall"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/auto_runtime_settings_geometry"
+        android:textColor="?attr/sb_text_primary" />
+
+    <TextView
+        style="@style/TextAppearance.SB.Caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_xxs"
+        android:text="@string/auto_runtime_settings_geometry_hint"
+        android:textColor="?attr/sb_text_dim" />
+
+    <com.subei.ros2grindmaster.widget.common.SbSliderView
+        android:id="@+id/sbDialogWorkWidth"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/auto_row_height"
+        android:layout_marginTop="@dimen/spacing_sm"
+        app:ssl_decimals="2"
+        app:ssl_max="2.2"
+        app:ssl_min="0.02"
+        app:ssl_title="@string/ssl_title_work_width"
+        app:ssl_unit="m" />
+
+    <com.subei.ros2grindmaster.widget.common.SbSliderView
+        android:id="@+id/sbDialogRobotWidth"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/auto_row_height"
+        android:layout_marginTop="@dimen/spacing_xxs"
+        app:ssl_decimals="2"
+        app:ssl_max="3"
+        app:ssl_min="0.02"
+        app:ssl_title="@string/ssl_title_body_width"
+        app:ssl_unit="m" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/divider_height"
+        android:layout_marginTop="@dimen/spacing_md"
+        android:background="?attr/sb_divider" />
+
+    <TextView
+        style="@style/TextAppearance.SB.TitleSmall"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_md"
+        android:text="@string/auto_runtime_settings_work"
+        android:textColor="?attr/sb_text_primary" />
+
+    <com.subei.ros2grindmaster.widget.common.SbSliderView
+        android:id="@+id/sbDialogPressure"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/auto_row_height"
+        android:layout_marginTop="@dimen/spacing_sm"
+        app:ssl_max="300"
+        app:ssl_title="@string/slider_pressure"
+        app:ssl_unit="N" />
+
+    <com.subei.ros2grindmaster.widget.common.SbSliderView
+        android:id="@+id/sbDialogVfd"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/auto_row_height"
+        android:layout_marginTop="@dimen/spacing_xxs"
+        app:ssl_title="@string/slider_grinder_speed"
+        app:ssl_unit="rpm" />
+
+    <com.subei.ros2grindmaster.widget.common.SbSliderView
+        android:id="@+id/sbDialogLinear"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/auto_row_height"
+        android:layout_marginTop="@dimen/spacing_xxs"
+        app:ssl_max="500"
+        app:ssl_title="@string/slider_linear_speed"
+        app:ssl_unit="mm/s" />
+
+    <com.subei.ros2grindmaster.widget.common.SbSliderView
+        android:id="@+id/sbDialogAngular"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/auto_row_height"
+        android:layout_marginTop="@dimen/spacing_xxs"
+        app:ssl_max="100"
+        app:ssl_title="@string/slider_angular_speed"
+        app:ssl_unit="%" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/divider_height"
+        android:layout_marginTop="@dimen/spacing_md"
+        android:background="?attr/sb_divider" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_md"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                style="@style/TextAppearance.SB.Body"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/auto_runtime_settings_obstacle"
+                android:textColor="?attr/sb_text_primary" />
+
+            <TextView
+                style="@style/TextAppearance.SB.Caption"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_xxs"
+                android:text="@string/auto_runtime_settings_obstacle_hint"
+                android:textColor="?attr/sb_text_dim" />
+        </LinearLayout>
+
+        <com.subei.ros2grindmaster.widget.common.SbSwitchView
+            android:id="@+id/switchDialogObstacle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/spacing_md" />
+    </LinearLayout>
+</LinearLayout>

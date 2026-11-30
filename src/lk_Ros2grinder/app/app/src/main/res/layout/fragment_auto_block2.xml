@@ -1,0 +1,734 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+
+
+        <!-- ─── 左列：任务 + 速度滑杆 + 作业监控（操作区；导航区块已移至地图页） ─── -->
+        <LinearLayout
+            android:id="@+id/autoLeftColumn"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="2.05"
+            android:layout_marginEnd="@dimen/spacing_sm"
+            android:orientation="vertical">
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fillViewport="true"
+            android:overScrollMode="never"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+            <!-- ═══ Box 1：任务（wrap_content；卡片内每行固定 auto_row_height，
+                 内容自然撑高，不再用 weight 压缩行高） ═══ -->
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="@dimen/spacing_sm">
+
+                    <!-- 区块标题（固定高度，不参与均分） -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <View
+                            android:layout_width="@dimen/section_bar_width"
+                            android:layout_height="@dimen/section_bar_height"
+                            android:background="?attr/sb_accent_cyan" />
+
+                        <TextView
+                            style="@style/TextAppearance.SB.TitleSmall"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_sm"
+                            android:text="@string/auto_6"
+                            android:textColor="?attr/sb_text_primary" />
+                    </LinearLayout>
+
+                    <!-- 工作宽度 / 车体宽度：放在作业区域之前 ——
+                         工作宽度同时是牛耕行距、选区边界内缩量(宽度/2)与短段吸并阈值,
+                         车体宽度与它一起决定避障安全半径(取大者×0.8)。改动后车机会按
+                         新值重建掩码并重算路径, 故须在「作业区域 / 路径方案」之前定下来。
+                         步进 0.01 m, 量程与后端校验(/working/params)一致。 -->
+                    <com.subei.ros2grindmaster.widget.common.SbSliderView
+                        android:id="@+id/sbWorkWidth"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/auto_row_height"
+                        android:layout_marginTop="@dimen/spacing_xs"
+                        android:gravity="center_vertical"
+                        app:ssl_style="stepper"
+                        app:ssl_title="@string/ssl_title_work_width"
+                        app:ssl_unit="m"
+                        app:ssl_min="0.02"
+                        app:ssl_max="2.2"
+                        app:ssl_value="2"
+                        app:ssl_decimals="2"
+                        app:ssl_title_style="@style/TextAppearance.SB.Caption"
+                        app:ssl_title_color="?attr/sb_text_secondary"
+                        app:ssl_value_style="@style/TextAppearance.SB.Metric.S" />
+
+                    <com.subei.ros2grindmaster.widget.common.SbSliderView
+                        android:id="@+id/sbRobotWidth"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/auto_row_height"
+                        android:layout_marginTop="@dimen/spacing_xxs"
+                        android:gravity="center_vertical"
+                        app:ssl_style="stepper"
+                        app:ssl_title="@string/ssl_title_body_width"
+                        app:ssl_unit="m"
+                        app:ssl_min="0.02"
+                        app:ssl_max="3"
+                        app:ssl_value="2.5"
+                        app:ssl_decimals="2"
+                        app:ssl_title_style="@style/TextAppearance.SB.Caption"
+                        app:ssl_title_color="?attr/sb_text_secondary"
+                        app:ssl_value_style="@style/TextAppearance.SB.Metric.S" />
+
+                    <!-- 选择区域（跳转地图模块框选作业区域） -->
+                    <LinearLayout
+                        android:id="@+id/llRegionPicker"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/auto_row_height"
+                        android:layout_marginTop="@dimen/spacing_xs"
+                        android:background="@drawable/bg_chip"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="@dimen/spacing_md"
+                        android:paddingVertical="@dimen/spacing_xxs">
+
+                        <TextView
+                            style="@style/TextAppearance.SB.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="@dimen/spacing_xs"
+                            android:text="@string/auto_7"
+                            android:textColor="?attr/sb_text_secondary" />
+
+                        <TextView
+                            android:id="@+id/tvRegionName"
+                            style="@style/TextAppearance.SB.Metric.S"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:gravity="end"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="@string/auto_8"
+                            android:textColor="?attr/sb_accent_cyan" />
+
+                        <TextView
+                            style="@style/TextAppearance.SB.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_xs"
+                            android:text="▾"
+                            android:textColor="?attr/sb_text_dim" />
+                    </LinearLayout>
+
+                    <!-- 路径方案（点击弹对话框选择） -->
+                    <LinearLayout
+                        android:id="@+id/llPathVariantRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/auto_row_height"
+                        android:layout_marginTop="@dimen/spacing_xxs"
+                        android:background="@drawable/bg_chip"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="@dimen/spacing_md"
+                        android:paddingVertical="@dimen/spacing_xxs">
+
+                        <TextView
+                            style="@style/TextAppearance.SB.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="@dimen/spacing_xs"
+                            android:text="@string/auto_9"
+                            android:textColor="?attr/sb_text_secondary" />
+
+                        <TextView
+                            android:id="@+id/tvPathVariant"
+                            style="@style/TextAppearance.SB.Metric.S"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:gravity="end"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="@string/auto_10"
+                            android:textColor="?attr/sb_accent_cyan" />
+
+                        <TextView
+                            style="@style/TextAppearance.SB.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_xs"
+                            android:text="▾"
+                            android:textColor="?attr/sb_text_dim" />
+                    </LinearLayout>
+
+                    <!-- 作业控制（直驱）：主按钮 开始 ⇄ 暂停 ⇄ 继续 · 结束(作废) -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/auto_btn_height"
+                        android:layout_marginTop="@dimen/spacing_sm"
+                        android:orientation="horizontal"
+                        android:gravity="center">
+
+                        <TextView
+                            android:id="@+id/btnStartWork"
+                            style="@style/TextAppearance.SB.Button"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_weight="1"
+                            android:layout_marginEnd="@dimen/spacing_xs"
+                            android:background="@drawable/bg_button_primary"
+                            android:gravity="center"
+                            android:text="@string/auto_11"
+                            android:textColor="?attr/sb_text_on_primary" />
+
+                        <TextView
+                            android:id="@+id/btnAbortWork"
+                            style="@style/TextAppearance.SB.Button"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_weight="1"
+                            android:layout_marginStart="@dimen/spacing_xs"
+                            android:background="@drawable/bg_button_secondary"
+                            android:gravity="center"
+                            android:text="@string/auto_12"
+                            android:textColor="?attr/sb_text_primary" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/divider_height"
+                        android:layout_marginTop="@dimen/spacing_sm"
+                        android:layout_marginBottom="@dimen/spacing_xs"
+                        android:background="?attr/sb_card_border" />
+
+                    <!-- 作业参数：仅停障一行（开始/结束段已移入「开始作业」确认弹框；
+                        工作宽度、车体宽度属"选路径前"参数，已上移到本卡「作业区域」上方）。
+                        height=0dp + weight=1：行高由卡片高度均分，与上方各行等高一致；行内控件居中对齐 -->
+
+                    <!-- 停障：chip 行 —— 开（默认）才判障停车，关则完全不判障、车照走
+                         （绕障 detour 已停用，不再有该选项）。下发链路：后端 /obstacle-mode
+                         → region_server 0x1508 → 执行端 path_follower._obstacle_mode_cb；
+                         每次作业收尾车机会自动复位回「开」（region_server._reset_obstacle_mode） -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/auto_row_height"
+                        android:layout_marginTop="@dimen/spacing_xxs"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical">
+
+                        <TextView
+                            style="@style/TextAppearance.SB.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/job_start_4"
+                            android:textColor="?attr/sb_text_secondary" />
+
+                        <View
+                            android:layout_width="0dp"
+                            android:layout_height="@dimen/divider_thickness"
+                            android:layout_weight="1" />
+
+                        <com.google.android.material.chip.ChipGroup
+                            android:id="@+id/cgObstacle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_xs"
+                            app:singleSelection="true"
+                            app:selectionRequired="true">
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipObsStop"
+                                style="@style/Widget.SB.Chip"
+                                android:layout_width="wrap_content"
+                                android:layout_height="@dimen/auto_chip_height"
+                                android:text="@string/job_start_5"
+                                android:checked="true" />
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipObsOff"
+                                style="@style/Widget.SB.Chip"
+                                android:layout_width="wrap_content"
+                                android:layout_height="@dimen/auto_chip_height"
+                                android:text="@string/map_pick_1" />
+                        </com.google.android.material.chip.ChipGroup>
+                    </LinearLayout>
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+
+            <!-- ═══ Box 2：速度滑杆（wrap_content；四行固定行高，与任务卡自然对齐） ═══ -->
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_xs"
+                app:contentPaddingLeft="@dimen/spacing_sm"
+                app:contentPaddingRight="@dimen/spacing_sm"
+                app:contentPaddingTop="@dimen/spacing_sm"
+                app:contentPaddingBottom="@dimen/spacing_sm"
+                app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <!-- 区块标题（与任务卡统一：色条 + 标题，固定高度不参与均分） -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <View
+                            android:layout_width="@dimen/section_bar_width"
+                            android:layout_height="@dimen/section_bar_height"
+                            android:background="?attr/sb_accent_cyan" />
+
+                        <TextView
+                            style="@style/TextAppearance.SB.TitleSmall"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_sm"
+                            android:text="@string/auto_13"
+                            android:textColor="?attr/sb_text_primary" />
+                    </LinearLayout>
+
+                    <!-- 压力调节 -->
+                    <com.subei.ros2grindmaster.widget.common.SbSliderView
+                        android:id="@+id/sbPressure"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/auto_row_height"
+                        android:layout_marginTop="@dimen/spacing_xs"
+                        android:gravity="center_vertical"
+                        app:ssl_style="stepper"
+                        app:ssl_title="@string/slider_pressure"
+                        app:ssl_unit="N"
+                        app:ssl_max="300"
+                        app:ssl_value="80"
+                        app:ssl_title_style="@style/TextAppearance.SB.Caption"
+                        app:ssl_title_color="?attr/sb_text_secondary"
+                        app:ssl_value_style="@style/TextAppearance.SB.Metric.S" />
+
+                    <!-- 研磨电机转速（ssl_max 只是离线兜底，车机连上后以
+                         下发的 vfd_speed_max 为准，见 ControlSpeedStore.applyVfdLimits） -->
+                    <com.subei.ros2grindmaster.widget.common.SbSliderView
+                        android:id="@+id/sbVfd"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/auto_row_height"
+                        android:layout_marginTop="@dimen/spacing_xxs"
+                        android:gravity="center_vertical"
+                        app:ssl_style="stepper"
+                        app:ssl_title="@string/slider_grinder_speed"
+                        app:ssl_unit="rpm"
+                        app:ssl_max="1800"
+                        app:ssl_value="800"
+                        app:ssl_title_style="@style/TextAppearance.SB.Caption"
+                        app:ssl_title_color="?attr/sb_text_secondary"
+                        app:ssl_value_style="@style/TextAppearance.SB.Metric.S" />
+
+                    <!-- 直行速度 -->
+                    <com.subei.ros2grindmaster.widget.common.SbSliderView
+                        android:id="@+id/sbLinear"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/auto_row_height"
+                        android:layout_marginTop="@dimen/spacing_xxs"
+                        android:gravity="center_vertical"
+                        app:ssl_style="stepper"
+                        app:ssl_title="@string/slider_linear_speed"
+                        app:ssl_unit="mm/s"
+                        app:ssl_max="500"
+                        app:ssl_value="30"
+                        app:ssl_title_style="@style/TextAppearance.SB.Caption"
+                        app:ssl_title_color="?attr/sb_text_secondary"
+                        app:ssl_value_style="@style/TextAppearance.SB.Metric.S" />
+
+                    <!-- 旋转速度 -->
+                    <com.subei.ros2grindmaster.widget.common.SbSliderView
+                        android:id="@+id/sbAngular"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/auto_row_height"
+                        android:layout_marginTop="@dimen/spacing_xxs"
+                        android:gravity="center_vertical"
+                        app:ssl_style="stepper"
+                        app:ssl_title="@string/slider_angular_speed"
+                        app:ssl_unit="%"
+                        app:ssl_max="100"
+                        app:ssl_value="70"
+                        app:ssl_title_style="@style/TextAppearance.SB.Caption"
+                        app:ssl_title_color="?attr/sb_text_secondary"
+                        app:ssl_value_style="@style/TextAppearance.SB.Metric.S" />
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+
+            <!-- 弹性留白：内容不足一屏时把作业监控卡压到左列底部；
+                 内容超高时高度归零，交给 ScrollView 滚动 -->
+            <Space
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <!-- 作业监控卡（自右列地图下方移至左列底部；只显示研磨电流/研磨功率） -->
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_xs"
+                app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="@dimen/spacing_sm"
+                    android:paddingVertical="@dimen/spacing_sm">
+
+                    <!-- 区块标题（与任务卡 / 作业参数卡统一：色条 + 标题） -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <View
+                            android:layout_width="@dimen/section_bar_width"
+                            android:layout_height="@dimen/section_bar_height"
+                            android:background="?attr/sb_accent_cyan" />
+
+                        <TextView
+                            style="@style/TextAppearance.SB.TitleSmall"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_sm"
+                            android:text="@string/auto_5"
+                            android:textColor="?attr/sb_text_primary" />
+                    </LinearLayout>
+
+                    <!-- 状态行 / 进度条 / 已作业面积：仅在作业中/导航中显示（见 updatePositionAndTask） -->
+                    <LinearLayout
+                        android:id="@+id/llJobStatusRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/auto_row_height"
+                        android:layout_marginTop="@dimen/spacing_sm"
+                        android:orientation="horizontal"
+                        android:visibility="gone"
+                        android:gravity="center_vertical">
+
+                        <TextView
+                            android:id="@+id/tvCurrentTask"
+                            style="@style/TextAppearance.SB.Metric.S"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:maxWidth="@dimen/auto_task_name_max_width"
+                            android:maxLines="1"
+                            android:ellipsize="end"
+                            android:text="@string/auto_14"
+                            android:textColor="?attr/sb_accent_cyan" />
+
+                        <TextView
+                            android:id="@+id/tvTaskPercent"
+                            style="@style/TextAppearance.SB.Metric.S"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_sm"
+                            android:maxLines="1"
+                            android:text="--"
+                            android:textColor="?attr/sb_accent_cyan" />
+
+                        <!-- 剩余：数值本身已带「剩余 N 段 / 续打 剩余 N 点」，
+                             不再重复加「剩余」标签（点它弹续打入口） -->
+                        <TextView
+                            android:id="@+id/tvTaskRemain"
+                            style="@style/TextAppearance.SB.Metric.S"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="@dimen/spacing_sm"
+                            android:background="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="end"
+                            android:maxLines="1"
+                            android:ellipsize="end"
+                            android:text="--"
+                            android:textColor="?attr/sb_text_primary" />
+                    </LinearLayout>
+
+                    <!-- 行2：整行进度条（作业中/导航中显示；Step 4 文案仍取同一份数据） -->
+                    <ProgressBar
+                        android:id="@+id/pbTaskProgress"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/progress_height"
+                        android:layout_marginTop="@dimen/spacing_xs"
+                        android:max="100"
+                        android:progress="0"
+                        android:progressTint="?attr/sb_accent_cyan"
+                        android:progressBackgroundTint="?attr/sb_slider_track"
+                        android:visibility="gone" />
+
+                    <!-- 行3：已作业面积（作业中/导航中显示） -->
+                    <LinearLayout
+                        android:id="@+id/llTaskAreaRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/spacing_xs"
+                        android:orientation="horizontal"
+                        android:visibility="gone"
+                        android:gravity="center_vertical">
+
+                        <TextView
+                            style="@style/TextAppearance.SB.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/auto_15"
+                            android:textColor="?attr/sb_text_dim" />
+
+                        <TextView
+                            android:id="@+id/tvTaskArea"
+                            style="@style/TextAppearance.SB.Metric.S"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/spacing_xs"
+                            android:maxLines="1"
+                            android:text="--"
+                            android:textColor="?attr/sb_text_primary" />
+                    </LinearLayout>
+
+                    <!-- 研磨监控（研磨电流 / 功率）：本卡唯一显示的内容 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/spacing_sm"
+                        android:orientation="horizontal"
+                        android:weightSum="2">
+
+                        <!-- 研磨电流 -->
+                        <com.subei.ros2grindmaster.widget.common.SbMetricCell
+                            android:id="@+id/cellAutoGrinderCurrent"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginEnd="@dimen/spacing_xs"
+                            app:boxLevel="L2"
+                            app:smc_accentBar="false"
+                            app:smc_label="@string/auto_16"
+                            app:smc_labelColor="?attr/sb_text_dim" />
+
+                        <!-- 研磨功率 -->
+                        <com.subei.ros2grindmaster.widget.common.SbMetricCell
+                            android:id="@+id/cellAutoGrinderPower"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            app:boxLevel="L2"
+                            app:smc_accentBar="false"
+                            app:smc_label="@string/auto_17"
+                            app:smc_labelColor="?attr/sb_text_dim" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+            </LinearLayout>
+        </ScrollView>
+        </LinearLayout>
+
+        <!-- ─── 右列：地图（数据区；作业监控卡已移至左列底部） ─── -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="5"
+            android:orientation="vertical">
+
+            <!-- 地图显示区（占剩余高度） -->
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+            app:boxLevel="L1">
+
+                <FrameLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent">
+
+                    <com.subei.ros2grindmaster.widget.sbMapCommon.container.SbMapHostContainer
+                        android:id="@+id/mapContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:layout_margin="@dimen/spacing_sm" />
+
+                    <!-- 左侧面板隐藏时的紧凑作业控制：保证地图独占模式下仍能开始/暂停/结束 -->
+                    <LinearLayout
+                        android:id="@+id/llCompactJobControls"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="bottom|center_horizontal"
+                        android:layout_marginBottom="@dimen/spacing_lg"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/btnCompactStartWork"
+                            style="@style/TextAppearance.SB.Button"
+                            android:layout_width="@dimen/map_job_primary_width"
+                            android:layout_height="@dimen/map_job_control_height"
+                            android:background="@drawable/bg_map_job_primary"
+                            android:drawableStart="@drawable/ic_job_play"
+                            android:drawablePadding="@dimen/spacing_xs"
+                            android:gravity="center"
+                            android:paddingHorizontal="@dimen/spacing_md"
+                            android:text="@string/auto_11"
+                            android:textColor="?attr/sb_text_on_primary" />
+
+                        <TextView
+                            android:id="@+id/btnCompactAbortWork"
+                            style="@style/TextAppearance.SB.Button"
+                            android:layout_width="@dimen/map_job_secondary_width"
+                            android:layout_height="@dimen/map_job_control_height"
+                            android:layout_marginStart="@dimen/spacing_sm"
+                            android:background="@drawable/bg_map_job_end_idle"
+                            android:drawableStart="@drawable/ic_job_stop"
+                            android:drawablePadding="@dimen/spacing_xs"
+                            android:drawableTint="?attr/sb_text_dim"
+                            android:gravity="center"
+                            android:paddingHorizontal="@dimen/spacing_md"
+                            android:text="@string/auto_12"
+                            android:textColor="?attr/sb_text_dim" />
+                    </LinearLayout>
+
+                    <!-- 定位状态警告（仅可信度不足时显示，点击标原点重新定位） -->
+                    <LinearLayout
+                        android:id="@+id/llOriginWarning"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center"
+                        android:orientation="horizontal"
+                        android:gravity="center"
+                        android:background="@drawable/bg_banner_error"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:foreground="?attr/selectableItemBackground"
+                        android:paddingHorizontal="@dimen/spacing_xxxl"
+                        android:paddingVertical="@dimen/spacing_lg"
+                        android:visibility="gone">
+
+                        <TextView
+                            style="@style/TextAppearance.SB.Title"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="⚠"
+                            android:textSize="@dimen/emoji_md"
+                            android:textColor="?attr/sb_error_on_container"
+                            android:layout_marginEnd="@dimen/spacing_md" />
+
+                        <TextView
+                            style="@style/TextAppearance.SB.Title"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/auto_18"
+                            android:textColor="?attr/sb_error_on_container" />
+                    </LinearLayout>
+
+                    <!-- 作业区域绘制浮层（点路径选「绘制区域」时显示，按钮集成在地图画布上） -->
+                    <LinearLayout
+                        android:id="@+id/llRegionDrawBar"
+                        android:layout_width="wrap_content"
+                        android:layout_height="@dimen/auto_btn_height"
+                        android:layout_gravity="bottom|center_horizontal"
+                        android:layout_marginBottom="@dimen/spacing_sm"
+                        android:background="@drawable/bg_map_overlay_btn"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="@dimen/spacing_sm"
+                        android:visibility="gone">
+
+                        <TextView
+                            style="@style/TextAppearance.SB.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="@dimen/spacing_xs"
+                            android:text="@string/map_manage_area_7"
+                            android:textColor="?attr/sb_accent_orange" />
+
+                        <TextView
+                            android:id="@+id/tvRegionDrawCount"
+                            style="@style/TextAppearance.SB.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="@dimen/spacing_sm"
+                            android:text="@string/auto_19"
+                            android:textColor="?attr/sb_on_overlay" />
+
+                        <View
+                            android:layout_width="@dimen/divider_thickness"
+                            android:layout_height="@dimen/icon_xs"
+                            android:layout_marginEnd="@dimen/spacing_xs"
+                            android:alpha="0.33"
+                            android:background="?attr/sb_on_overlay" />
+
+                        <TextView
+                            android:id="@+id/btnRegionDrawUndo"
+                            style="@style/TextAppearance.SB.Metric.S"
+                            android:layout_width="wrap_content"
+                            android:layout_height="match_parent"
+                            android:background="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:minWidth="@dimen/button_min_width_sm"
+                            android:paddingHorizontal="@dimen/spacing_xs"
+                            android:text="@string/map_erase_9"
+                            android:textColor="?attr/sb_on_overlay" />
+
+                        <TextView
+                            android:id="@+id/btnRegionDrawCancel"
+                            style="@style/TextAppearance.SB.Metric.S"
+                            android:layout_width="wrap_content"
+                            android:layout_height="match_parent"
+                            android:layout_marginStart="@dimen/spacing_xs"
+                            android:background="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:minWidth="@dimen/button_min_width_sm"
+                            android:paddingHorizontal="@dimen/spacing_xs"
+                            android:text="@string/map_manage_area_8"
+                            android:textColor="?attr/sb_accent_red" />
+
+                        <TextView
+                            android:id="@+id/btnRegionDrawFinish"
+                            style="@style/TextAppearance.SB.ValueStrong"
+                            android:layout_width="wrap_content"
+                            android:layout_height="match_parent"
+                            android:layout_marginStart="@dimen/spacing_xs"
+                            android:background="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:minWidth="@dimen/button_min_width_sm"
+                            android:paddingHorizontal="@dimen/spacing_xs"
+                            android:text="@string/map_manage_area_9"
+                            android:textColor="?attr/sb_accent_green" />
+                    </LinearLayout>
+                </FrameLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+        </LinearLayout>
+</LinearLayout>

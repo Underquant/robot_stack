@@ -1,0 +1,12 @@
+<!-- 全局横幅下滑入场动画（断连告警等）
+     translateY -100% → 0 + alpha 0 → 1，220ms 缓出 -->
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="220"
+    android:interpolator="@android:anim/decelerate_interpolator">
+    <translate
+        android:fromYDelta="-100%"
+        android:toYDelta="0" />
+    <alpha
+        android:fromAlpha="0"
+        android:toAlpha="1" />
+</set>

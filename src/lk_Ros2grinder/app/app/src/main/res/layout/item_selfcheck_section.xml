@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 环境自检：分类标题（名称 + 项数 + 分隔线） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="@dimen/spacing_lg"
+    android:layout_marginBottom="@dimen/spacing_sm"
+    android:gravity="center_vertical"
+    android:orientation="horizontal">
+
+    <TextView
+        android:id="@+id/tvSectionName"
+        style="@style/TextAppearance.SB.TitleSmall"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textColor="?attr/sb_text_primary"
+        tools:text="通讯链路" />
+
+    <TextView
+        android:id="@+id/tvSectionCount"
+        style="@style/TextAppearance.SB.Caption"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="@dimen/spacing_sm"
+        android:textColor="?attr/sb_text_dim"
+        tools:text="5 项 · 异常 1" />
+
+    <View
+        android:layout_width="0dp"
+        android:layout_height="@dimen/divider_thickness"
+        android:layout_marginStart="@dimen/spacing_md"
+        android:layout_weight="1"
+        android:background="?attr/sb_divider" />
+</LinearLayout>

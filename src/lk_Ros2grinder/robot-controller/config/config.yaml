@@ -1,0 +1,226 @@
+# 机器人配置文件 - 用户可手动编辑此文件
+
+# ── 设备配置 ──
+# device_id 只供本机界面/本机接口显示用：**上行报文不发它** ——
+# 协议 06 § 公共信封约定要求 device_id 与 device_no 同值，故上行的 device_id 取硬件编号（15 位 90…）。
+device_id: "car_001"
+# device_no: 设备唯一编号（15 位纯数字，前缀 90）—— **同时是 MQTT 主题前缀与 Client ID 组成段**。
+#   留空 = 按硬件指纹自动派生（见 sbCommon/commonIot/device_no.py），一机一号且重启不变。
+#   平台可经 MQTT `configWrite` 的 device_no 键下发（权威来源即该指令）：下发成功后**写回本行**，
+#   设备随即清会话、按新编号重连（响应仍回旧前缀，协议 05 § configWrite）。**勿手改**，手改易与平台档案脱节。
+device_no: ""
+robot_name: "研磨机器人"
+robot_type: "robot_grinder_2h"   # 研磨机: robot_grinder_1h(单头) / robot_grinder_2h(双头) / robot_grinder_3h(三头)
+                                 # 必须在 config/models/ 下有同名 <robot_type>.yaml，否则启动即报错。
+                                 # 本行是**开机基准**（随包分发）：出包时 build.py 的 read_robot_type() 读它
+                                 # 写进包内 firmware_manifest.json，设备侧 p09 比对不符直接拒包(4608)。
+                                 # 本机 = 双头：热点地址 192.168.90.1（车机自建 AP），有线地址 192.168.1.90。
+                                 #
+                                 # 机型**也可远程配置**：MQTT `configWrite` 的 `robot_type` 键 / App「机型」选择器，
+                                 # 切换后本行会被**写回**（立即热生效，见 sbRos/config/__init__.py 的 apply_robot_type）。
+                                 # 因此 p09 的 4608 比对按**当前生效机型**判 —— 远程换过机型后，旧固件包可能被判不匹配，
+                                 # 重出包前先确认本行（或 _fieldMeta 读回的 robot_type）与包内 manifest 一致。
+robot_model: "SB-GRINDER-001"
+
+# ── 雷达（按台装配决定，**与机型无关**）──
+# lidar_type: 型号。可选值见 config/models/lidars.yaml；留空 = mid360s（兜底值，见 sbRos/config/__init__.py）。
+#             换型号 = 改这一行，launch/config 文件名跟着变（不动驱动源码、不重编）。
+# lidar_ip:   本台雷达的 IP。**与型号无关**（同型号装在不同车上 IP 可以不同），
+#             故不放型号表而放这里 —— 型号表随包分发、升级时整目录覆盖，
+#             放进去每次升级都会把现场改好的值冲掉。
+#             它只是参数页「雷达 IP 地址」的初始值；真正生效的是驱动 config json 里的
+#             lidar_configs[0].ip（App 保存参数时写入）。留空 = 该栏留空由现场填。
+#             必须与本机雷达网口（eth1）同网段。
+lidar_type: "mid360s"
+lidar_ip: "192.168.3.135"
+# lidar_net_iface: 雷达网口（**由部署脚本 deploy/net_lidar.sh 消费**）。留空 = 自动识别
+#             唯一的物理有线网口（本车队 eth1 / 仅 eth0 两种都有）；多网口车机（既有 LAN
+#             又有雷达口）自动识别不出，须在这里钉死（如 "eth1"）。
+lidar_net_iface: ""
+# lidar_host_ip: 车机雷达网口自身的 IP（部署脚本据此把该网口配成静态地址，无网关）。
+#             必须与 lidar_ip 同网段，且**必须等于雷达驱动 config json 里 host_net_info
+#             的 host_ip**（mid360s / mid360l 均为 192.168.3.50）。留空 = 用脚本内置默认值
+#             192.168.3.50。此前该地址只存在于镜像/产线，缺它雷达链路整条不通，故随包自动配。
+lidar_host_ip: "192.168.3.50"
+
+# ── 路径配置（留空使用默认值，基于项目根目录）──
+dir_data: "/home/linaro/sb/v2.0/data"
+dir_map: "/home/linaro/sb/v2.0/maps"
+dir_log: "/home/linaro/sb/v2.0/logs"
+
+# ── 服务器配置 ──
+server_port: 8000
+server_host: "0.0.0.0"
+
+# ── 后台摄像头（App「监控」页）──
+# 摄像头接在车机 Linux 侧，由后台用 OpenCV 统一取流；多个 App 客户端共用同一路画面。
+# 首次打开 App 监控页时按需启动，未请求时不占用摄像头。
+# auto = 自动选择 UVC 采集节点（推荐；RK3588 现场摄像头可能枚举为 /dev/video20，
+# 不能假定固定为 /dev/video0）。需要钉死设备时填完整 /dev/videoX 路径。
+camera_enabled: true
+camera_device: "auto"
+camera_width: 1280
+camera_height: 720
+camera_fps: 15
+camera_codec: "MJPG"
+camera_jpeg_quality: 84
+camera_retry_delay_s: 3
+
+# ── 安全：敏感操作二次确认（管理口令）──
+# 「设备配置 / 雷达纠偏标定 / 通信报文日志」三项敏感操作要求输入本口令，与登录账号无关，
+# 所有角色（含管理员）都要输。存 hash_password(md5(明文)) 的 salt$pbkdf2_hex 形式，明文不落盘。
+# 留空 = 关闭二次确认（三项直接放行）。默认口令 989898，更换用 deploy/gen_safety_password.py 生成后整行替换。
+admin_safety_password: "13c6c6ca92518f6df2cb2804c2e1d823$4d6a9d849053ffeaa6b7ded5c5c275bcb65f02c608c8f4b32cdd6980d132753a"
+
+# ── 应用配置 ──
+# update.sh 的 app 包更新服务器（仅运维 CLI 用；后端不再读它）
+app_upgrade_api_url: ""
+
+# ── 模拟模式开关 ──
+# true = 无真实设备，使用模拟数据；false = 真实ROS2设备连接
+simulation_mode: false
+
+# ── 自愈开关（true = 启用，false/缺键 = 关闭）──
+# 1) 常驻节点自愈：看门狗每 10s 巡检 12 组常驻节点，连续缺席 3 次（~30s）调 start.sh --ensure-nodes 拉起
+watchdog_node_guard: false
+# 2) ROS executor 自愈：连续 3 次不健康（~6s）自动 restart_ros
+watchdog_ros_auto_restart: false
+# 3) 停障阈值自愈：开机 30s 后若 odom_offset.yaml 的 lidar_x 未与停障阈值配对，按新值重算下发 obstacle_threshold
+calib_stop_threshold_reconcile: false
+
+# ── MQTT 受控调试脚本 ──
+# MQTT 只能请求 deploy/debug_scripts/manifest.json 中登记的脚本 ID，不能直接下发脚本正文。
+# 脚本结果入本地持久队列，再经 platform_http_host 的 /api/RosDeviceDebug/report 上报。
+debug_script_enabled: true
+# 自定义脚本文本默认关闭。启用前必须同时配置本地密钥（建议用同名环境变量覆盖）：
+#   export ROBOT_DEBUG_SCRIPT_CUSTOM_SECRET='至少 32 个随机字符'
+# 请求必须携带 timestamp + nonce + HMAC-SHA256 签名，详见 05B 协议。
+debug_script_custom_enabled: false
+debug_script_custom_secret: ""
+debug_script_custom_max_script_kb: 64
+debug_script_custom_timestamp_skew_s: 300
+debug_script_max_runtime_s: 300
+debug_script_max_output_kb: 48
+debug_report_interval: 10
+debug_report_backoff_initial_s: 5
+debug_report_backoff_max_s: 300
+debug_report_max_retry: 10
+debug_report_timeout_connect_s: 5
+debug_report_timeout_read_s: 20
+
+# ── MQTT 物联网配置（协议 07 § 协议登记的配置键）──
+# 域名与端口是协议登记键，下面就是生产地址，换环境只改这两行；鉴权凭据由平台按台分配后填入。
+platform_mqtt_host: "iot.subei88.com"
+platform_mqtt_port: 1883
+platform_mqtt_user: ""
+platform_mqtt_pass: ""
+# status 推送节拍（协议 07 § 协议登记的配置键）—— 慢节拍（无建图/无任务/无导航/无升级）与
+# 快节拍（建图中/有任务/有导航/升级中任一成立）。下面即协议登记值，一般不改。
+# 设备侧旧的 report_interval_s 与本节冲突，按协议**已废弃**，不得再作节拍来源。
+platform_heartbeat_slow_sec: 10
+platform_heartbeat_fast_ms: 1000
+
+# ── 平台 HTTP 域名（协议 10 § 端点与鉴权）──
+# 设备调平台 HTTP 端点用的**唯一**域名：必须 https://、**不带路径**。
+# 其下路径由协议固定（签到 / 日志上报 / OTA 四端点 / 地图存档直传），设备不拼路径；
+# 旧的 platform_ota_base（写死完整 URL）已废弃，OTA 前缀由本键派生。
+# 留空 = 关闭全部 HTTP 能力（日志只入库不上报、签到不跑），不当故障处理。
+platform_http_host: "https://z2.subei88.com"
+# 出厂密钥（协议 10 § 签到换令牌）：**备用**，当前签到免密钥（设备自报 device_no 即换令牌）。
+# 平台将来要加固签名时才填（一机一密）：只用于 HMAC-SHA256 签名签到，**不随报文传输**、不入日志；
+# 留空 = 签到请求不带 sign 字段，签到本身照常（不受影响）。出厂烧录位见 sbRos/config 的 _BURNED_DEVICE_SECRET。
+platform_device_secret: ""
+
+# ── 定位（协议 10 § 签到换令牌的 lat / lng）──
+# 签到报文可选上报 GPS 经纬度（WGS84）。取数顺序「有哪个用哪个」，见 app/services/location.py：
+#   ① GPS：EC800K 模组 GNSS（开 AT+QGPS=1 后直读 NMEA 的 GGA/RMC），有定位即用；
+#   ② 本场站基站表：data/cell_locations.json，MCC-MNC-TAC-CellID -> WGS84 坐标；
+#   ③ 腾讯位置服务：需 tencent_key（受账号每日配额限制）；
+#   ④ OpenCelliD：需 opencellid_key，每日 1000 credits；
+#   ⑤ beaconDB：免费实验服务；⑥ 高德：仅在 network_location_provider 显式列出 amap 时调用。
+# 取不到就不发 lat/lng（协议：缺省 = 不改该字段，禁止用 0 占位）。
+gps_enabled: true               # false = 不看 GPS，直接走网络定位
+gps_nmea_port: ""               # 留空自动探测 /dev/ttyUSB1、/dev/ttyUSB0、/dev/ttyUSB2
+network_location_provider: "local,tencent,opencellid,beacondb"  # 按顺序回退；不要费用时不要列 amap
+cell_enabled: true              # Quectel EC800K 4G 服务小区（AT+QENG）采集
+cell_modem_port: ""             # 留空自动探测 /dev/ttyUSB2、/dev/ttyUSB1
+cell_location_file: ""          # 留空 = <dir_data>/cell_locations.json
+location_reuse_max_age_s: 21600 # 服务小区未变化时复用 data/last_location.json 的最长时限（秒），0 = 不复用
+tencent_key: ""                 # 本地兜底；平台签到响应 data.location(provider=tencent).key 优先
+opencellid_key: ""              # OpenCelliD 控制台 Key；留空跳过该提供方
+# OpenCelliD 数据按 CC BY-SA 4.0 使用：凡向用户展示该坐标处，需保留
+# “Cell tower data from OpenCelliD, licensed under CC BY-SA 4.0” 的来源与许可链接。
+amap_key: ""  # 高德 **Web 服务** key（智能硬件定位）；**仅本地兜底**，平台只下发 tencent 不下发 amap；留空 = 不做高德 WiFi 定位
+wifi_sta_iface: ""              # 取 WiFi 列表的网卡（留空 = nmcli 默认；本机双网卡，STA 侧为 wlan1）
+
+# ── 操作日志 / 错误日志：上报与保留期 ──
+# 上报走 HTTP，**不走 MQTT**（协议 10 册 .doc/mqtt协议/10-HTTP接口.md）：
+#   sys_log / sys_log_err 入库后由后台任务批量 POST 到平台；串行发送、收到整批确认才推进游标，
+#   游标落在 data/log_upload_cursor.json（先落盘再发下一批），故断网 / 重启后顺序补传。
+# 端点路径由协议固定（/api/RosDeviceLog/report），只需配 platform_http_host；明文 http 一律不发。
+platform_log_token: ""          # **由设备签到自动换发并写回本行**（Authorization: Bearer），勿手填
+# 以下键属设备侧实现自由（平台不得依赖其取值，见协议 10 § 协议登记的配置键）
+log_upload_interval: 10         # 每轮间隔（秒）；吞吐上限 ≈ log_upload_batch ÷ 本值
+log_upload_batch: 50            # 单批最多条数（操作日志与错误日志合并成一批）
+log_upload_max_retry: 10        # 4xx（不可自愈：路径错 / 凭据失效）连续被拒几次后丢弃本批；网络 / 429 / 5xx 无限重试
+log_upload_backoff_initial_s: 5 # 失败退避起始（秒），每次 ×2
+log_upload_backoff_max_s: 300   # 退避封顶（秒）；任一批成功即复位到起始值
+log_upload_timeout_connect_s: 5 # 连接超时（秒）
+log_upload_timeout_read_s: 15   # 读超时（秒）
+# 保留期（超过天数自动删除，<=0 表示不自动清理）
+log_retention_days: 30        # 数据库 sys_log / sys_log_err（同时是离线补传窗口）
+log_file_retention_days: 30   # 文件日志 logs/YYYYMMDD/ 目录
+# 日志级别（DEBUG / INFO / WARNING / ERROR）；环境变量 ROBOT_LOG_LEVEL 优先
+log_level: "INFO"
+
+# ── 文件上传（地图存档 / 附件直传 OSS，协议 10 § 地图存档直传）──
+# 串行出队、失败退避重试；大小上限按 MB 计，超过上限的文件直接跳过不上传。
+file_upload_interval: 10            # 串行出队间隔（秒）
+file_upload_backoff_initial_s: 5    # 失败退避起始（秒），每次 ×2
+file_upload_backoff_max_s: 300      # 退避封顶（秒）；成功即复位到起始值
+file_upload_max_retry: 10           # 4xx（不可自愈）连续被拒几次后丢弃该文件；网络 / 429 / 5xx 无限重试
+file_upload_timeout_connect_s: 5    # 连接超时（秒）
+file_upload_timeout_read_s: 120     # 读超时（秒）—— 大文件直传，比日志上报宽
+file_upload_max_raw_mb: 128         # 单文件原始大小上限（MB）
+file_upload_max_gzip_mb: 16         # 单文件 gzip 后大小上限（MB）
+
+# ── 参数上报（协议 10 § 参数上报）──
+# 变更即报、全量快照、不分片：任一来源（平台 MQTT 下发 / 本地界面保存）改了配置项或业务参数，
+# 就把整份快照 POST 到 /api/RosDeviceConfig/report；平台按 (device_no) 覆盖，设备侧只留最新一份。
+# 令牌与日志上报**同一份**（platform_log_token，由签到换发），此处只需配 platform_http_host。
+# 以下键属设备侧实现自由（平台不得依赖其取值，见协议 10 § 协议登记的配置键）
+config_upload_interval: 5         # 轮询检测「值变没变」的间隔（秒）
+config_upload_backoff_initial_s: 5 # 失败退避起始（秒），每次 ×2
+config_upload_backoff_max_s: 300  # 退避封顶（秒）；成功即复位到起始值
+config_upload_max_retry: 10       # 4xx（不可自愈）连续被拒几次后丢弃本次快照；网络 / 429 / 5xx 无限重试
+config_upload_timeout_connect_s: 5 # 连接超时（秒）
+config_upload_timeout_read_s: 15  # 读超时（秒）
+
+# ── 任务上报（协议 10 § 任务上报）──
+# 每个任务分两次上报到 /api/RosDeviceTask/report：开始（best-effort，不重试不入队）/
+# 结束（必达，落 data/task_report_queue.json 离线队列，退避重试、按序补传）。
+# 队列上限 1000 条（溢出丢最旧）、有效期 24h、单条在途 —— 由代码固定，不设配置键。
+task_upload_interval: 10          # 串行出队间隔（秒）
+task_upload_backoff_initial_s: 5  # 失败退避起始（秒），每次 ×2
+task_upload_backoff_max_s: 300    # 退避封顶（秒）；成功即复位到起始值
+task_upload_max_retry: 10         # 队首一条 4xx（不可自愈）连续被拒几次后丢弃；网络 / 429 / 5xx 无限重试
+task_upload_timeout_connect_s: 5  # 连接超时（秒）
+task_upload_timeout_read_s: 15    # 读超时（秒）
+
+# ── 自检结果上报（协议 10 § 自检结果上报）──
+# 每次自检是独立一份（各带 session），上报到 /api/RosDeviceSelfCheck/report：
+# 逐份入队、不合并，断线期间多次触发各留一份、恢复后逐份补传。
+# 队列上限 1000 份（溢出丢最旧）、有效期 24h、单份在途 —— 由代码固定，不设配置键。
+selfcheck_upload_interval: 10          # 串行出队间隔（秒）
+selfcheck_upload_backoff_initial_s: 5  # 失败退避起始（秒），每次 ×2
+selfcheck_upload_backoff_max_s: 300    # 退避封顶（秒）；成功即复位到起始值
+selfcheck_upload_max_retry: 10         # 队首一份 4xx（不可自愈）连续被拒几次后丢弃；网络 / 429 / 5xx 无限重试
+selfcheck_upload_timeout_connect_s: 5  # 连接超时（秒）
+selfcheck_upload_timeout_read_s: 15    # 读超时（秒）
+
+# ── 手动指令看门狗（协议 03 § move 的 1000ms；超时值属设备侧配置，平台不感知）──
+# 必须大于 App 摇杆的保活间隔，否则"按住不放"也会周期性被强制归零：
+#   App 侧 RobotJoystickView.HEARTBEAT_MS = 2000ms（按住时每 2s 重发一次同一速度），
+#   此值若取 1000 会形成"转 1s / 停 1s"的 50% 占空比硬停（现场实测日志确认）。
+# 3000 = 2s 保活 + 1s 余量，与旧 Web 链路(建图与手动控制开发指南 §3.2)的 3s 兜底一致。
+manual_cmd_timeout_ms: 3000

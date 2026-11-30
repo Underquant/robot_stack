@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  加载环（accent 主题色，渐变扫光）
+  solid + rotate 组合：solid 支持 ?attr/，避免 gradient+?attr 崩溃
+-->
+<rotate xmlns:android="http://schemas.android.com/apk/res/android"
+    android:fromDegrees="0"
+    android:pivotX="50%"
+    android:pivotY="50%"
+    android:toDegrees="360">
+    <shape
+        android:innerRadiusRatio="2.5"
+        android:shape="ring"
+        android:thicknessRatio="6"
+        android:useLevel="false">
+        <size
+            android:width="40dp"
+            android:height="40dp" />
+        <solid android:color="?attr/sb_accent_cyan" />
+    </shape>
+</rotate>

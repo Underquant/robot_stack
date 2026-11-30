@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    SbSliderView 内容布局（由 SbSliderView inflate 进自身）
+    左侧标题区：默认名称与单位同一行（如「压力调节 (N)」），ssl_unit_newline 打开时单位另起一行；右侧控件固定在右边不被挤压
+    sslMinus / sslPlus 仅 stepper 模式显示；sslSeekBar 仅 plain 模式显示
+
+    注意：标题列只有 weight=1 的剩余宽度，右侧是加减号 + 数值，宽屏下约能放 5~7 个汉字/行，
+    maxLines 由 SbSliderView.updateTitle() 控制（unitOnNewLine 时 2 行，否则 1 行）。
+    这里刻意不设 ellipsize——标题超长时宁可换行也不要出现「研磨电机转…」这种截断；
+    超长标题请在调用方缩短文案，而不是指望这里挤下。
+-->
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/sslTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:maxLines="1" />
+
+        <TextView
+            android:id="@+id/sslMinus"
+            android:layout_width="@dimen/auto_stepper_btn_size"
+            android:layout_height="@dimen/auto_stepper_btn_size"
+            android:background="@drawable/bg_nav_btn_small"
+            android:gravity="center"
+            android:text="-"
+            android:textColor="?attr/sb_text_primary"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/sslValue"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/spacing_xs"
+            android:layout_marginEnd="@dimen/spacing_xs"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:gravity="center"
+            android:textColor="?attr/sb_accent_cyan" />
+
+        <TextView
+            android:id="@+id/sslPlus"
+            android:layout_width="@dimen/auto_stepper_btn_size"
+            android:layout_height="@dimen/auto_stepper_btn_size"
+            android:background="@drawable/bg_nav_btn_small"
+            android:gravity="center"
+            android:text="+"
+            android:textColor="?attr/sb_text_primary"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <SeekBar
+        android:id="@+id/sslSeekBar"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/sz_24dp"
+        android:layout_marginTop="@dimen/spacing_xxs"
+        android:progressTint="?attr/sb_accent_cyan"
+        android:progressBackgroundTint="?attr/sb_slider_track"
+        android:thumbTint="?attr/sb_accent_cyan" />
+</merge>

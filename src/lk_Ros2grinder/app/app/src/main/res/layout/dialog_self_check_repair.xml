@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 环境自检「一键修复」对话框内容 —— 确认态只有说明文字 + 风险提示；
+     结果态隐藏风险提示，在下方逐条列出本次各项处理结果（复用 item_selfcheck_row） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+    <TextView
+        android:id="@+id/tvRepairMessage"
+        style="@style/TextAppearance.SB.Body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:lineSpacingExtra="@dimen/line_spacing_extra"
+        android:textColor="?attr/sb_text_secondary" />
+
+    <TextView
+        android:id="@+id/tvRepairWarn"
+        style="@style/TextAppearance.SB.Caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_md"
+        android:background="?attr/sb_accent_orange_alpha"
+        android:padding="@dimen/spacing_sm"
+        android:text="@string/self_check_repair_1"
+        android:textColor="?attr/sb_accent_orange" />
+
+    <LinearLayout
+        android:id="@+id/llRepairActions"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_xs"
+        android:orientation="vertical"
+        android:visibility="gone" />
+</LinearLayout>

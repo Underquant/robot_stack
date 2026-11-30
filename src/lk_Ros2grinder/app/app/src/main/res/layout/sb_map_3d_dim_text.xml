@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 地图尺寸芯片 — 左上角浮动卡片（跟随主题） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/dim_container"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:layout_margin="@dimen/spacing_sm"
+    android:orientation="vertical"
+    android:gravity="center_horizontal"
+    android:paddingHorizontal="@dimen/spacing_sm"
+    android:paddingVertical="@dimen/spacing_xs"
+    android:background="@drawable/sb_map_dim_chip_bg"
+    android:alpha="0.0"
+    android:contentDescription="@string/sb_map_3d_dim_text_1">
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/tv_dim_wh"
+            style="@style/TextAppearance.SB.BodySmall"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="--"
+            android:textColor="?attr/sb_text_primary" />
+
+        <View
+            android:id="@+id/dim_div_wh"
+            android:layout_width="@dimen/divider_thickness"
+            android:layout_height="@dimen/border_normal"
+            android:layout_marginHorizontal="@dimen/spacing_sm"
+            android:background="?attr/sb_outline_variant" />
+
+        <TextView
+            android:id="@+id/tv_dim_area"
+            style="@style/TextAppearance.SB.LabelSmall"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="--"
+            android:textColor="?attr/sb_text_secondary" />
+
+        <View
+            android:id="@+id/dim_div_area"
+            android:layout_width="@dimen/divider_thickness"
+            android:layout_height="@dimen/border_normal"
+            android:layout_marginHorizontal="@dimen/spacing_sm"
+            android:background="?attr/sb_outline_variant" />
+
+        <TextView
+            android:id="@+id/tv_dim_scale"
+            style="@style/TextAppearance.SB.Caption"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/sb_map_3d_dim_text_2"
+            android:textColor="?attr/sb_text_secondary" />
+    </LinearLayout>
+
+</LinearLayout>

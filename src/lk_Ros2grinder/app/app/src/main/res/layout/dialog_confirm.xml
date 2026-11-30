@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  统一确认对话框内容布局（SbConfirmDialog 专用）
+
+  结构与其它自定义弹框一致：居中图标头（圆底图标 + 标题同行）+ 居中正文 + 底部双按钮。
+  取代系统 AlertDialog.Builder(title/message/positive/negative) 的原生样式。
+
+  - 危险类操作（danger=true）：确认按钮换 bg_button_danger（主题红），头部图标 "!" 红染
+  - 普通确认：头部图标 "?" 主色染，确认按钮 bg_button_primary
+  - hideCancel=true 时取消按钮隐藏，确认按钮占满整行
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="@dimen/spacing_xl">
+
+    <include
+        layout="@layout/dialog_icon_header"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_md"
+        android:maxHeight="@dimen/sz_280dp"
+        android:fillViewport="true">
+
+        <TextView
+            android:id="@+id/cfmMessage"
+            style="@style/TextAppearance.SB.BodySmall"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:lineSpacingExtra="@dimen/line_spacing_extra"
+            android:textColor="?attr/sb_text_secondary" />
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_xl"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/cfmCancel"
+            style="@style/TextAppearance.SB.Button"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/button_height"
+            android:layout_weight="1"
+            android:background="@drawable/bg_button_secondary"
+            android:gravity="center"
+            android:text="@string/map_manage_area_8"
+            android:textColor="?attr/sb_text_primary" />
+
+        <TextView
+            android:id="@+id/cfmConfirm"
+            style="@style/TextAppearance.SB.Button"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/button_height"
+            android:layout_marginStart="@dimen/spacing_sm"
+            android:layout_weight="1"
+            android:background="@drawable/bg_button_primary"
+            android:gravity="center"
+            android:text="@string/confirm_1"
+            android:textColor="?attr/sb_text_on_primary" />
+    </LinearLayout>
+
+    <!-- 第三个动作（可选）：默认隐藏，只有需要三选一的弹框（如定位异常暂停：
+         继续 / 重新定位 / 结束作业）才显式置为 VISIBLE 并绑定点击 -->
+    <TextView
+        android:id="@+id/cfmExtra"
+        style="@style/TextAppearance.SB.Button"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/button_height"
+        android:layout_marginTop="@dimen/spacing_xs"
+        android:background="?attr/selectableItemBackground"
+        android:gravity="center"
+        android:visibility="gone"
+        android:textColor="?attr/sb_text_secondary" />
+
+</LinearLayout>

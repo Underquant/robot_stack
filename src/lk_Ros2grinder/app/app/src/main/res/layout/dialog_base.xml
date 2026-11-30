@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:background="@drawable/bg_dialog_card"
+    android:backgroundTint="?attr/sb_surface"
+    android:padding="0dp">
+
+    <!-- ── 标题栏：标题 + 关闭 ── -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/sz_52dp"
+        android:gravity="center_vertical"
+        android:paddingStart="@dimen/spacing_lg"
+        android:paddingEnd="@dimen/spacing_md"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/baseTitle"
+            style="@style/TextAppearance.SB.DialogTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textColor="?attr/sb_text_primary"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/baseSubtitle"
+            style="@style/TextAppearance.SB.LabelSmall"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/sz_24dp"
+            android:layout_marginStart="@dimen/spacing_sm"
+            android:layout_marginEnd="@dimen/spacing_xs"
+            android:gravity="center"
+            android:textColor="?attr/sb_text_secondary"
+            android:paddingStart="@dimen/spacing_md"
+            android:paddingEnd="@dimen/spacing_md"
+            android:background="@drawable/bg_dialog_subtitle_chip"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/baseClose"
+            android:layout_width="@dimen/touch_target_min"
+            android:layout_height="@dimen/touch_target_min"
+            android:gravity="center"
+            android:text="✕"
+            android:textSize="@dimen/dialog_close_size"
+            android:textColor="?attr/sb_text_secondary"
+            android:background="?attr/selectableItemBackgroundBorderless" />
+    </LinearLayout>
+
+    <!-- 标题底部装饰线（带主题色） -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/sz_3dp"
+        android:layout_marginStart="@dimen/spacing_lg"
+        android:layout_marginEnd="@dimen/spacing_lg"
+        android:background="?attr/sb_accent_cyan"
+        android:alpha="0.8" />
+
+    <!-- 分隔线 -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/border_normal"
+        android:background="?attr/sb_outline"
+        android:layout_marginStart="@dimen/spacing_lg"
+        android:layout_marginEnd="@dimen/spacing_lg" />
+
+    <!-- ── 内容区域（子对话框填充） ── -->
+    <FrameLayout
+        android:id="@+id/baseContent"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="@dimen/spacing_lg"
+        android:paddingEnd="@dimen/spacing_lg"
+        android:paddingTop="@dimen/spacing_md"
+        android:paddingBottom="@dimen/spacing_md" />
+
+    <!-- ── 底部确认按钮 ── -->
+    <View
+        android:id="@+id/baseDivider"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/border_normal"
+        android:background="?attr/sb_outline"
+        android:layout_marginStart="@dimen/spacing_lg"
+        android:layout_marginEnd="@dimen/spacing_lg"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/baseConfirmLayout"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:paddingHorizontal="@dimen/spacing_lg"
+        android:paddingVertical="@dimen/spacing_md"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/baseConfirm"
+            style="@style/TextAppearance.SB.Button"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/button_height"
+            android:gravity="center"
+            android:text="Confirm"
+            android:textColor="?attr/sb_text_on_primary"
+            android:background="@drawable/bg_button_primary" />
+    </LinearLayout>
+
+</LinearLayout>

@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.subei.ros2grindmaster.widget.common.SbBox
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent" app:boxLevel="L1">
+
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:padding="@dimen/spacing_md">
+
+                <TextView
+                    style="@style/TextAppearance.SB.Title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/device_area_trend"
+                    android:textColor="?attr/sb_text_primary" />
+
+                <!-- 作业面积趋势柱状图（近 7 天） -->
+                <com.subei.ros2grindmaster.widget.common.SbBarChartView
+                    android:id="@+id/chartAreaTrend"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:layout_marginTop="@dimen/spacing_sm" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/spacing_sm"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/TextAppearance.SB.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/device_yest_area"
+                            android:textColor="?attr/sb_text_secondary" />
+
+                        <TextView
+                            android:id="@+id/tvYestArea"
+                            style="@style/TextAppearance.SB.Metric.M"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="0.0 ㎡"
+                            android:textColor="?attr/sb_text_primary" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical"
+                        android:gravity="end">
+
+                        <TextView
+                            style="@style/TextAppearance.SB.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/device_today_area"
+                            android:textColor="?attr/sb_text_secondary" />
+
+                        <TextView
+                            android:id="@+id/tvTodayAreaBig"
+                            style="@style/TextAppearance.SB.Metric.M"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="1303.8 ㎡"
+                            android:textColor="?attr/sb_accent_cyan" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+</com.subei.ros2grindmaster.widget.common.SbBox>

@@ -1,0 +1,46 @@
+# 研磨机 controller 日志轮转（单一规则，2026-10-26 合并）
+#
+# 为什么只能有这一条：
+#   2026-09-10 现场手装过 /etc/logrotate.d/robot-controller（覆盖 logs/*.log 与
+#   logs/ros/*.log）；2026-10-25 起随包又分发 /etc/logrotate.d/human_tracker，两者对
+#   logs/ros/human_tracker.log 同时生效 → logrotate 报 duplicate entry，把后处理的
+#   robot-controller 整条规则跳过，run_loc_online.log 等因而不再轮转
+#   （2026-10-26 在 192.168.90.1 实测：logrotate.service 每天 00:00 failed）。
+#   现在只分发这一份，human_tracker.log 由下面 ros/*.log 的通配接管；install.sh §6.7
+#   与 update.sh 的 _ensure_runtime_essentials 会顺带删掉旧的 human_tracker 规则。
+#
+# 为什么必须有：
+#   run_loc_online.log 增速约 9KB/s（~780MB/天），2026-09 曾涨到 678MB 撑爆根分区；
+#   human_tracker.log 原名 1.3GB/天（逐簇 INFO 已用 --log-level lidar_detector:=WARN
+#   关掉，现约 30MB/天）。
+#
+# 为什么用 copytruncate：
+#   run_loc_online / grinder_remote / ros2 launch 都以 `>>`（O_APPEND）持有 fd，
+#   logrotate 无法通知其重新打开文件。copytruncate = 先复制归档、再把原文件截断为 0；
+#   写入端是 O_APPEND，截断后每次写仍 seek 到末尾，不产生空洞、无需重启节点。
+#
+# 为什么必须带 su linaro linaro：
+#   logs 目录是 2777（setgid linaro）。logrotate 以 root 运行，不加 su 时会以
+#   「parent directory has insecure permissions」跳过这些文件，规则形同不存在。
+#
+# 策略：单文件 50M 触发，保留 5 份并压缩（delaycompress）；dateext 带时间戳避免覆盖。
+#   按 run_loc_online 约 27MB/天估算，稳定占用约 150~250MB。
+#
+# 落位方式：本文件随包分发（deploy/system/… 镜像目标机 /etc/logrotate.d/ 的目标路径），
+#   build.py 的 deploy_files 已入包。幂等：已存在则不覆盖（现场自行调过的策略以现场为准）。
+# 生效依赖系统自带的 logrotate.timer（Ubuntu 默认每日 00:00 触发）。
+# 校验: sudo logrotate -d /etc/logrotate.d/robot-controller
+# 立即轮转: sudo logrotate -f /etc/logrotate.d/robot-controller
+
+/home/linaro/sb/v2.0/logs/*.log /home/linaro/sb/v2.0/logs/ros/*.log {
+    su linaro linaro
+    size 50M
+    rotate 5
+    missingok
+    notifempty
+    copytruncate
+    compress
+    delaycompress
+    dateext
+    dateformat -%Y%m%d-%s
+}

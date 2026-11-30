@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 停障提示对话框内容 — 执行端避障 stop 模式检测到障碍自动停车时弹出，
+     障碍消失后执行端自动续走，对话框随之自动关闭（故不设确认按钮） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:gravity="center_horizontal">
+
+    <FrameLayout
+        android:layout_width="@dimen/dialog_header_icon"
+        android:layout_height="@dimen/dialog_header_icon"
+        android:background="@drawable/circle_bg"
+        android:backgroundTint="?attr/sb_accent_red">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:text="!"
+            android:textColor="?attr/sb_accent_red"
+            android:textSize="@dimen/emoji_xl" />
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/tvObstacleStopDetail"
+        style="@style/TextAppearance.SB.Body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/spacing_lg"
+        android:gravity="center"
+        android:lineSpacingExtra="@dimen/line_spacing_extra"
+        android:text="@string/obstacle_stop_1"
+        android:textColor="?attr/sb_text_secondary" />
+
+</LinearLayout>

@@ -1,0 +1,235 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="?attr/sb_bg_primary">
+
+    <include layout="@layout/include_top_bar" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/divider_height"
+        android:background="?attr/sb_divider" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true"
+        android:overScrollMode="never">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="@dimen/spacing_md"
+            android:paddingTop="@dimen/spacing_sm"
+            android:paddingBottom="@dimen/spacing_lg">
+
+            <!-- 坐标信息卡片 -->
+            <com.subei.ros2grindmaster.widget.common.SbBox
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/spacing_md"
+                app:strokeColor="?attr/sb_accent_cyan"
+            app:boxLevel="L1">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:padding="@dimen/spacing_sm">
+
+                    <FrameLayout
+                        android:layout_width="@dimen/icon_lg"
+                        android:layout_height="@dimen/icon_lg"
+                        android:background="@drawable/circle_bg"
+                        android:layout_marginEnd="@dimen/spacing_sm">
+                        <TextView
+                            style="@style/TextAppearance.SB.LabelSmall"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="center"
+                            android:text="M"
+                            android:textColor="?attr/sb_accent_cyan" />
+                    </FrameLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+                        <TextView
+                            style="@style/TextAppearance.SB.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/map_manage_landmark_add_1"
+                            android:textColor="?attr/sb_text_secondary" />
+                        <TextView
+                            android:id="@+id/tvMapCoord"
+                            style="@style/TextAppearance.SB.TitleSmall"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="@dimen/spacing_xxs"
+                            android:textColor="?attr/sb_accent_cyan" />
+                    </LinearLayout>
+
+                </LinearLayout>
+            </com.subei.ros2grindmaster.widget.common.SbBox>
+
+            <!-- 标点名称 -->
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                style="@style/TextAppearance.SB.Label"
+                android:text="@string/map_manage_landmark_add_2"
+                android:textColor="?attr/sb_text_primary"
+                android:layout_marginBottom="@dimen/spacing_sm" />
+
+            <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/tilName"
+                style="@style/Widget.SB.TextField"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="@dimen/textfield_height"
+                android:layout_marginBottom="@dimen/spacing_md"
+                app:hintEnabled="false"
+                app:boxStrokeColor="?attr/sb_accent_cyan"
+                app:startIconDrawable="@drawable/ic_marker"
+                app:startIconTint="?attr/sb_accent_cyan">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/etLandmarkName"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/textfield_height"
+                    android:gravity="center_vertical"
+                    style="@style/TextAppearance.SB.Body"
+                    android:hint="@string/map_manage_landmark_add_3"
+                    android:textColor="?attr/sb_text_primary"
+                    android:textColorHint="?attr/sb_text_dim"
+                    android:singleLine="true"
+                    android:inputType="text"
+                    android:imeOptions="actionDone"
+                    android:paddingStart="@dimen/spacing_md"
+                    android:paddingEnd="@dimen/spacing_lg" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <!-- 标点类型 -->
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                style="@style/TextAppearance.SB.Label"
+                android:text="@string/map_manage_landmark_add_4"
+                android:textColor="?attr/sb_text_primary"
+                android:layout_marginBottom="@dimen/spacing_sm" />
+
+            <LinearLayout
+                android:id="@+id/layoutTypeGroup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:weightSum="4"
+                android:layout_marginBottom="@dimen/spacing_md">
+
+                <TextView
+                    android:id="@+id/btnTypeCharger"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/sz_40dp"
+                    android:layout_weight="1"
+                    android:layout_marginEnd="@dimen/spacing_sm"
+                    android:gravity="center"
+                    android:text="@string/map_manage_landmark_add_5"
+                    style="@style/TextAppearance.SB.LabelSmall"
+                    android:clickable="true"
+                    android:focusable="true" />
+
+                <TextView
+                    android:id="@+id/btnTypePickup"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/sz_40dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:layout_marginEnd="@dimen/spacing_sm"
+                    android:gravity="center"
+                    android:text="@string/map_manage_landmark_add_6"
+                    style="@style/TextAppearance.SB.LabelSmall"
+                    android:clickable="true"
+                    android:focusable="true" />
+
+                <TextView
+                    android:id="@+id/btnTypeDropoff"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/sz_40dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:layout_marginEnd="@dimen/spacing_sm"
+                    android:gravity="center"
+                    android:text="@string/map_manage_landmark_add_7"
+                    style="@style/TextAppearance.SB.LabelSmall"
+                    android:clickable="true"
+                    android:focusable="true" />
+
+                <TextView
+                    android:id="@+id/btnTypeWaypoint"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/sz_40dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:gravity="center"
+                    android:text="@string/map_manage_landmark_add_8"
+                    style="@style/TextAppearance.SB.LabelSmall"
+                    android:clickable="true"
+                    android:focusable="true" />
+            </LinearLayout>
+
+            <!-- 错误提示 -->
+            <TextView
+                android:id="@+id/tvLandmarkError"
+                style="@style/TextAppearance.SB.BodySmall"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="?attr/sb_accent_red"
+                android:drawablePadding="@dimen/spacing_sm"
+                android:visibility="gone" />
+
+            <!-- 占位 -->
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <!-- 底部按钮 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:layout_marginTop="@dimen/spacing_lg">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnCancel"
+                    style="@style/Widget.SB.Button.Outlined"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/button_height"
+                    android:layout_weight="1"
+                    android:layout_marginEnd="@dimen/spacing_sm"
+                    android:text="@string/map_manage_area_8"
+                    app:strokeColor="?attr/sb_outline" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnConfirm"
+                    style="@style/Widget.SB.Button.Filled"
+                    android:layout_width="0dp"
+                    android:layout_height="@dimen/button_height"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/spacing_sm"
+                    android:text="@string/device_config_12" />
+            </LinearLayout>
+
+        </LinearLayout>
+    </ScrollView>
+
+</LinearLayout>

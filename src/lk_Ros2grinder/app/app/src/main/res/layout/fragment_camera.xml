@@ -1,0 +1,220 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FF050608">
+
+    <ImageView
+        android:id="@+id/ivCamera"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@string/camera_title"
+        android:scaleType="centerCrop" />
+
+    <com.subei.ros2grindmaster.widget.common.RecognitionOverlayView
+        android:id="@+id/recognitionOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clickable="false"
+        android:focusable="false" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="120dp"
+        android:layout_gravity="top"
+        android:background="@drawable/bg_monitor_scrim_top"
+        android:importantForAccessibility="no" />
+
+    <ProgressBar
+        android:id="@+id/progressCamera"
+        android:layout_width="@dimen/loading_spinner_size"
+        android:layout_height="@dimen/loading_spinner_size"
+        android:layout_gravity="center"
+        android:indeterminateTint="?attr/sb_accent_cyan" />
+
+    <TextView
+        android:id="@+id/tvCameraError"
+        style="@style/TextAppearance.SB.Label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_monitor_panel"
+        android:gravity="center"
+        android:maxWidth="@dimen/sz_360dp"
+        android:paddingHorizontal="@dimen/spacing_lg"
+        android:paddingVertical="@dimen/spacing_md"
+        android:text="@string/camera_connecting"
+        android:textColor="#F2FFFFFF"
+        android:visibility="gone" />
+
+    <!-- 只保留一行相机状态，让视频占绝对主体。 -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="48dp"
+        android:layout_gravity="top|start"
+        android:layout_margin="@dimen/spacing_md"
+        android:background="@drawable/bg_monitor_panel"
+        android:elevation="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:contentDescription="@string/camera_title"
+            app:srcCompat="@drawable/ic_nav_camera"
+            app:tint="?attr/sb_accent_cyan" />
+
+        <TextView
+            style="@style/TextAppearance.SB.LabelSmall"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="7dp"
+            android:text="@string/camera_title"
+            android:textColor="#FFFFFFFF"
+            android:textStyle="bold" />
+
+        <View
+            android:id="@+id/dotCameraStatus"
+            android:layout_width="7dp"
+            android:layout_height="7dp"
+            android:layout_marginStart="10dp"
+            android:background="@drawable/bg_conn_dot_off" />
+
+        <TextView
+            android:id="@+id/tvCameraState"
+            style="@style/TextAppearance.SB.Caption"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/camera_status_waiting"
+            android:textColor="#D9FFFFFF" />
+    </LinearLayout>
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnCameraModels"
+        style="@style/Widget.SB.Button.Overlay"
+        android:layout_width="112dp"
+        android:layout_height="38dp"
+        android:layout_gravity="top|end"
+        android:layout_margin="@dimen/spacing_md"
+        android:elevation="6dp"
+        android:minWidth="0dp"
+        android:text="@string/camera_models" />
+
+    <!-- 单条识别摘要；详细配置从右上角进入。 -->
+    <TextView
+        android:id="@+id/tvRecognitionSummary"
+        style="@style/TextAppearance.SB.Caption"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="60dp"
+        android:layout_marginEnd="@dimen/spacing_md"
+        android:background="@drawable/bg_monitor_panel"
+        android:ellipsize="end"
+        android:elevation="6dp"
+        android:maxLines="2"
+        android:maxWidth="320dp"
+        android:paddingHorizontal="11dp"
+        android:paddingVertical="7dp"
+        android:textColor="#F2FFFFFF"
+        android:visibility="gone" />
+
+    <ProgressBar
+        android:id="@+id/progressModelDownload"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="260dp"
+        android:layout_height="4dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="112dp"
+        android:layout_marginEnd="@dimen/spacing_md"
+        android:max="100"
+        android:progressTint="?attr/sb_accent_cyan"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="@drawable/bg_monitor_scrim_bottom"
+        android:orientation="vertical"
+        android:paddingHorizontal="@dimen/spacing_md"
+        android:paddingTop="20dp"
+        android:paddingBottom="@dimen/spacing_md">
+
+        <TextView
+            android:id="@+id/tvPhotoHint"
+            style="@style/TextAppearance.SB.Caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="middle"
+            android:gravity="center"
+            android:maxLines="1"
+            android:textColor="#B3FFFFFF"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_xs"
+            android:background="@drawable/bg_monitor_panel"
+            android:elevation="6dp"
+            android:orientation="horizontal"
+            android:padding="8dp">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCameraPhoto"
+                style="@style/Widget.SB.Button.Overlay"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_weight="1"
+                android:minWidth="0dp"
+                android:text="@string/camera_photo" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCameraFocus"
+                style="@style/Widget.SB.Button.Overlay"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:minWidth="0dp"
+                android:text="@string/camera_focus" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCameraScale"
+                style="@style/Widget.SB.Button.Overlay"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:minWidth="0dp"
+                android:text="@string/camera_fit" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCameraPause"
+                style="@style/Widget.SB.Button.Overlay"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:minWidth="0dp"
+                android:text="@string/camera_pause" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCameraRetry"
+                style="@style/Widget.SB.Button.Overlay.Primary"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:minWidth="0dp"
+                android:text="@string/camera_retry" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

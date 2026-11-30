@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "scripts": [
+    {
+      "id": "loc_diagnostics",
+      "file": "loc_diagnostics.sh",
+      "interpreter": "bash",
+      "timeout_s": 45,
+      "description": "采集定位进程、锁、配置、地图文件和最近日志"
+    }
+  ]
+}

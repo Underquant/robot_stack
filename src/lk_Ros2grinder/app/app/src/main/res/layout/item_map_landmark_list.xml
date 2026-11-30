@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:paddingHorizontal="@dimen/spacing_md"
+    android:paddingVertical="@dimen/spacing_xs">
+
+    <com.subei.ros2grindmaster.widget.common.SbBox
+        android:id="@+id/map_cardLandmark"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        app:boxLevel="L1"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <androidx.constraintlayout.widget.ConstraintLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="@dimen/spacing_sm">
+
+            <TextView
+                android:id="@+id/map_tvLandmarkIndex"
+                style="@style/TextAppearance.SB.TitleSmall"
+                android:layout_width="@dimen/sz_32dp"
+                android:layout_height="@dimen/sz_32dp"
+                android:gravity="center"
+                android:textColor="?attr/sb_text_on_primary"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                tools:ignore="ContentDescription,HardcodedText" />
+
+            <TextView
+                android:id="@+id/map_tvLandmarkType"
+                style="@style/TextAppearance.SB.LabelSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/spacing_sm"
+                android:textColor="?attr/sb_text_on_primary"
+                android:gravity="center"
+                android:paddingHorizontal="@dimen/spacing_sm"
+                android:paddingVertical="@dimen/spacing_xxs"
+                tools:text="路点"
+                tools:ignore="HardcodedText"
+                app:layout_constraintTop_toTopOf="@id/map_tvLandmarkIndex"
+                app:layout_constraintStart_toEndOf="@id/map_tvLandmarkIndex" />
+
+            <TextView
+                android:id="@+id/map_tvLandmarkName"
+                style="@style/TextAppearance.SB.Title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/spacing_sm"
+                android:maxLines="1"
+                android:ellipsize="end"
+                app:layout_constraintTop_toBottomOf="@id/map_tvLandmarkType"
+                app:layout_constraintStart_toEndOf="@id/map_tvLandmarkIndex"
+                app:layout_constraintEnd_toStartOf="@id/map_guidelineActions"
+                tools:text="九号点" />
+
+            <TextView
+                android:id="@+id/map_tvLandmarkCoords"
+                style="@style/TextAppearance.SB.BodySmall"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/spacing_sm"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:textColor="?attr/sb_text_dim"
+                app:layout_constraintTop_toBottomOf="@id/map_tvLandmarkName"
+                app:layout_constraintStart_toEndOf="@id/map_tvLandmarkIndex"
+                app:layout_constraintEnd_toStartOf="@id/map_guidelineActions"
+                tools:text="(7.00, 0.29)  0°" />
+
+            <androidx.constraintlayout.widget.Guideline
+                android:id="@+id/map_guidelineActions"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                app:layout_constraintGuide_end="@dimen/sz_150dp" />
+
+            <LinearLayout
+                android:id="@+id/map_llLandmarkActions"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="end|center_vertical"
+                android:layout_marginStart="@dimen/spacing_sm"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent"
+                app:layout_constraintStart_toStartOf="@id/map_guidelineActions"
+                app:layout_constraintEnd_toEndOf="parent">
+
+                <TextView
+                    android:id="@+id/map_btnLandmarkRename"
+                    style="@style/TextAppearance.SB.LabelSmall"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/button_height_sm"
+                    android:minWidth="@dimen/button_min_width"
+                    android:paddingHorizontal="@dimen/spacing_sm"
+                    android:gravity="center"
+                    android:text="@string/map_area_list_1"
+                    android:textColor="?attr/sb_text_on_primary"
+                    android:background="@drawable/bg_button_primary"
+                    android:clickable="true"
+                    android:focusable="true" />
+
+                <TextView
+                    android:id="@+id/map_btnLandmarkDelete"
+                    style="@style/TextAppearance.SB.LabelSmall"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/button_height_sm"
+                    android:minWidth="@dimen/button_min_width"
+                    android:paddingHorizontal="@dimen/spacing_sm"
+                    android:layout_marginStart="@dimen/spacing_xs"
+                    android:gravity="center"
+                    android:text="@string/map_area_list_2"
+                    android:textColor="?attr/sb_text_on_primary"
+                    android:background="@drawable/bg_button_danger"
+                    android:clickable="true"
+                    android:focusable="true" />
+
+            </LinearLayout>
+
+        </androidx.constraintlayout.widget.ConstraintLayout>
+    </com.subei.ros2grindmaster.widget.common.SbBox>
+
+</androidx.constraintlayout.widget.ConstraintLayout>
