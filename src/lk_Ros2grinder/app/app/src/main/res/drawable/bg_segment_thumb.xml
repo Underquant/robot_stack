@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- SbSegmentedControl 选中段（thumb）：实心主色 + 阴影 + 圆角 -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="?attr/sb_accent_cyan" />
-    <corners android:radius="6dp" />
-</shape>

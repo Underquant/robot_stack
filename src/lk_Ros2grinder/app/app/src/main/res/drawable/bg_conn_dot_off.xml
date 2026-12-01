@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!--
-  工业 LED 状态点（连接-未连接，灰）
-  重定向至统一 LED 体系 dot_led_grey
--->
-<inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:drawable="@drawable/dot_led_grey" />

@@ -1,6 +1,0 @@
-<!-- RecyclerView 列表项错位入场配置
-     顺序入场（normal），每项延迟 6% 总时长，配合 list_item_entrance 形成 5%/项 错位 -->
-<layoutAnimation xmlns:android="http://schemas.android.com/apk/res/android"
-    android:delay="6%"
-    android:animationOrder="normal"
-    android:animation="@anim/list_item_entrance" />

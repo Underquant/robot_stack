@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- 对话框卡片背景 — 用 backgroundTint="?attr/sb_surface" 着色 -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="#00000000" />
-    <corners android:radius="@dimen/dialog_corner_radius" />
-</shape>

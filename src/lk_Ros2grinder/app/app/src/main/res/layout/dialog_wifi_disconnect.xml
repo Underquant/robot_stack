@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- 网络连接：断开 / 删除配置的确认对话框内容（外壳与按钮由 CommonDialog 提供） -->
-<TextView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/tvWifiConfirmMsg"
-    style="@style/TextAppearance.SB.Body"
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:lineSpacingExtra="@dimen/line_spacing_extra"
-    android:textColor="?attr/sb_text_secondary" />
