@@ -8,12 +8,14 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from .auth_store import store
 from .ros_bridge import ros_bridge
-from .routes import calib, chassis, mapping, localization, navigation, region, status, ws
+from .routes import auth, calib, chassis, mapping, localization, navigation, region, status, ws
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    store()  # 初始化账户库，首次启动自动创建 admin/admin
     ros_bridge.start()
     try:
         yield
@@ -23,7 +25,7 @@ async def lifespan(_app: FastAPI):
 
 def create_app() -> FastAPI:
     app = FastAPI(title='robot_stack App Bridge', version='0.1.0', lifespan=lifespan)
-    for module in (mapping, localization, navigation, region, status, ws, chassis, calib):
+    for module in (auth, mapping, localization, navigation, region, status, ws, chassis, calib):
         app.include_router(module.router)
     return app
 

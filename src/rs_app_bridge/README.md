@@ -64,3 +64,23 @@ ros2 run rs_app_bridge app_bridge --host 0.0.0.0 --port 8080
   刷新率如果不一致，调 `routes/ws.py` 的 `_PUSH_HZ`；
 - 没有做鉴权（`get_current_user` 之类的用户态校验），和云端平台的业务系统集成
   时需要在前面套一层网关或者把鉴权中间件补上，本次不在范围内。
+
+
+## 账户与登录
+
+- 账号密码登录，不使用 token，其他接口不做登录校验。
+- 首次启动自动创建默认管理员 **admin / admin**（只有库里没有管理员时才创建）。
+- 账户库：SQLite，默认 `~/.rs_app_bridge/users.db`，可用环境变量 `RS_APP_BRIDGE_DB` 指定。
+- 角色：1=管理员，2=操作员，3=只读（登录返回 role，由 App 自己决定界面权限）。
+- 接口：
+  - `POST /api/v1/auth/login` `{"username","password"}` → `{"status":"ok","data":{"user":{...}}}`，失败返回 401
+  - `PUT /api/v1/auth/password` `{"username","old_password","new_password"}`
+  - password 明文或 MD5 都可以。
+- 加管理员（命令行，在机器人上执行）：
+
+```bash
+ros2 run rs_app_bridge user_admin add deg 密码 --role 1
+ros2 run rs_app_bridge user_admin list
+ros2 run rs_app_bridge user_admin passwd admin 新密码
+ros2 run rs_app_bridge user_admin del deg
+```
