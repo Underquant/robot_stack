@@ -83,7 +83,7 @@ class AuthStore:
 
     @staticmethod
     def to_dict(r) -> dict:
-        return {'user_id': r['id'], 'username': r['username'], 'nickname': r['nickname'],
+        return {'id': r['id'], 'user_id': r['id'], 'username': r['username'], 'nickname': r['nickname'],
                 'role': r['role'], 'status': r['status'],
                 'created_at': r['created_at'], 'updated_at': r['updated_at']}
 

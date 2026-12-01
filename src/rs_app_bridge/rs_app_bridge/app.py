@@ -5,7 +5,12 @@
 """
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from .response import err_result, ok_result
 
 from .auth_store import store
 from .ros_bridge import ros_bridge
@@ -28,6 +33,25 @@ def create_app() -> FastAPI:
     for module in (auth, maps, system, mapping, localization, navigation, region, status, ws,
                    chassis, calib):
         app.include_router(module.router)
+
+    # 错误统一成 {"status":"error","message":...}（乙方 GlobalExceptionHandler 同口径），
+    # 否则 FastAPI 默认返回 {"detail":...}，App 解析不到 message。
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_exc(_req: Request, exc: StarletteHTTPException):
+        return JSONResponse(status_code=exc.status_code, content=err_result(str(exc.detail)))
+
+    @app.exception_handler(RequestValidationError)
+    async def _val_exc(_req: Request, exc: RequestValidationError):
+        return JSONResponse(status_code=422, content=err_result(f'参数错误: {exc.errors()}'))
+
+    @app.exception_handler(Exception)
+    async def _any_exc(_req: Request, exc: Exception):
+        return JSONResponse(status_code=500, content=err_result(f'服务器内部错误: {exc}'))
+
+    # 乙方的健康检查（App/运维可能探测）
+    for prefix in ('', '/api/v1'):
+        app.add_api_route(prefix + '/health/live', lambda: ok_result({'live': True}), methods=['GET'])
+        app.add_api_route(prefix + '/health/ready', lambda: ok_result({'ready': True}), methods=['GET'])
     return app
 
 

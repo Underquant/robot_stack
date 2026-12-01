@@ -26,7 +26,7 @@
   - aux/control：只接"灯光"（/grinder/light），water/fan 这两个设备
     robot_stack 没有对应话题，不支持；grind_lift 接 /grinder/disc_lift。
 """
-import asyncio
+import math
 
 from fastapi import APIRouter
 
@@ -48,6 +48,8 @@ async def move(data: dict):
         angular_z = float(data.get('angular_z', 0.0))
     except (TypeError, ValueError):
         return err_result('linear_x/angular_z 必须是数字')
+    if not all(math.isfinite(v) for v in (linear_x, angular_z)):
+        return err_result('速度必须是有限数值')
     if abs(linear_x) > _SPEED_LIMIT_LINEAR or abs(angular_z) > _SPEED_LIMIT_ANGULAR:
         return err_result(f'速度超出安全层硬限速（线速度 ±{_SPEED_LIMIT_LINEAR} m/s，'
                           f'角速度 ±{_SPEED_LIMIT_ANGULAR} rad/s），已拒绝下发；'
@@ -93,6 +95,8 @@ async def vfd_speed(data: dict):
         speed = float(data['speed'])
     except (KeyError, TypeError, ValueError):
         return err_result('需要 speed（RPM，数值）')
+    if not math.isfinite(speed) or not 0 <= speed <= 32767:
+        return err_result('磨盘转速需要在 0–32767 RPM 之间')
     ros_bridge.node.publish_disc_speed(int(speed))
     return ok_result({'speed_rpm': speed}, message='已发布 /grinder/disc_speed')
 

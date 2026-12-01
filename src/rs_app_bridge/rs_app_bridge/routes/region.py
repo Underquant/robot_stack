@@ -16,12 +16,10 @@ Trigger 服务驱动），没有旧架构的 nav_cmd_group/0x15xx 协议，也�
 顶点的"框选区域"接口——coverage_node 目前只支持矩形框（RegionBox）加"以当前
 位置为起点画一个正方形"（plan_from_pose）两种方式，不支持 App 传任意多边形顶点。
 这里按 coverage_node 实际能力对接：
-  - set_region：接 plan_from_pose（以当前 /global_pose 为起点、按 box_size 画
-    正方形区域并规划），不支持任意多边形——如果 App 传了非矩形顶点，明确报错
-    而不是悄悄降级成矩形；
+  - set_region：空请求调用 plan_from_pose。坐标框选仍通过 RViz 提供。
   - region/start、stop：接 coverage/start、coverage/pause（Trigger）；
     "stop"在旧协议里是暂停语义（可续打），coverage_node 对应的是 pause；
-  - region/abort：接 coverage/clear_region（先 pause 再清区域，近似终止+清除）；
+  - region/abort：调用 coverage/stop 后清除区域；
   - obstacle-mode：coverage_node 没有运行时可切换的避障模式（避障本身走
     enable_collision_monitor 这个启动参数，不是运行时话题），这里如实记录、
     不假装生效；
@@ -41,13 +39,9 @@ router = APIRouter(prefix='/api/v1')
 
 @router.post('/region/selected')
 async def set_region(data: dict):
-    points = data.get('points') or []
-    if len(points) != 0 and len(points) != 4:
-        return err_result(
-            'coverage_node 当前只支持矩形区域（以当前位置为起点按边长自动画框），'
-            '不支持任意多边形顶点；传 4 个点会被忽略具体坐标，直接触发按当前'
-            '位置+box_size 的矩形规划。若需要精确框选，请用 RViz 交互式拖框'
-            '（region_box.py），本接口暂不支持。')
+    points = data.get('points', [])
+    if points != []:
+        return err_result('坐标框选需要 coverage 的区域坐标接口，请使用 RViz 框选')
     ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/plan_from_pose')
     if ok:
         return ok_result({}, message=message)
@@ -94,11 +88,10 @@ async def region_stop():
 
 @router.post('/region/abort')
 async def region_abort():
-    ok1, msg1 = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/pause')
-    ok2, msg2 = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/clear_region')
-    if ok1 and ok2:
-        return ok_result({}, message=f'{msg1}; {msg2}')
-    return err_result(f'{msg1}; {msg2}')
+    ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/stop')
+    if not ok:
+        return err_result(message)
+    return await clear_region()
 
 
 @router.post('/region/obstacle-mode')

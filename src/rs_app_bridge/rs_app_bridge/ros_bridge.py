@@ -23,7 +23,8 @@ from typing import Any, Callable, Optional
 
 import rclpy
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseStamped, Twist
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
+from nav_msgs.msg import OccupancyGrid
 from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -52,6 +53,7 @@ class AppBridgeNode(Node):
 
         # ---- 状态类话题：直接缓存最新一条 ----
         subs = [
+            (OccupancyGrid, 'map', _LATCHED),
             (String, 'robot_mode', 10),                       # 占位：当前栈未发布全局 robot_mode，
                                                                  # 这里先订阅以防后续补上；拿不到时
                                                                  # 由 /api/v1/status 用别的信号推断
@@ -88,6 +90,7 @@ class AppBridgeNode(Node):
         # 不要发 cmd_vel_out：那是 safety_guard 的最终输出话题，手动遥控绕过安全层直接
         # 发那里会跳过急停/限速保护。
         self.cmd_vel_manual_pub = self.create_publisher(Twist, 'cmd_vel_joy', 10)
+        self.initialpose_pub = self.create_publisher(PoseWithCovarianceStamped, 'initialpose', 10)
         self.coverage_empty_pubs = {
             name: self.create_publisher(Empty, f'coverage/{name}', 1)
             for name in ('start', 'pause', 'stop')
@@ -101,7 +104,7 @@ class AppBridgeNode(Node):
         self.grinder_reset_pub = self.create_publisher(Int16, 'grinder/reset', 10)
 
         # ---- 服务客户端 ----
-        self._trigger_clients: dict[str, Any] = {}
+        self._trigger_clients: dict[str, Any] = {'save_map': self.create_client(Trigger, 'save_map')}
         self._mission_cmd_client = self.create_client(
             MissionCommand, 'mission/command', callback_group=cb)
 
@@ -163,11 +166,25 @@ class AppBridgeNode(Node):
 
     # ------------------------------------------------------------------ services
     def _trigger_client(self, service_name: str):
-        client = self._trigger_clients.get(service_name)
-        if client is None:
-            client = self.create_client(Trigger, service_name)
-            self._trigger_clients[service_name] = client
-        return client
+        with self._lock:
+            client = self._trigger_clients.get(service_name)
+            if client is None:
+                client = self.create_client(Trigger, service_name)
+                self._trigger_clients[service_name] = client
+            return client
+
+    def mapping_online(self):
+        return self._trigger_clients['save_map'].service_is_ready()
+
+    def live_grid(self):
+        if not self.mapping_online():
+            return None
+        with self._lock:
+            return self._latest.get('map')
+
+    def clear_grid(self):
+        with self._lock:
+            self._latest.pop('map', None)
 
     def call_trigger(self, service_name: str, timeout: float = 5.0) -> tuple[bool, str]:
         """同步调用一个 std_srvs/Trigger 服务，阻塞调用方线程直到结果或超时。

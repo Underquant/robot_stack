@@ -7,16 +7,16 @@
 #   scripts/robot.sh status
 #   scripts/robot.sh log 模块            tail -f 该模块日志
 #   scripts/robot.sh net                 检查雷达网络（IP / 端口 / 连通性 / 残留进程）
-#   scripts/robot.sh mapping             建图（tf + lidar + lio_map）
+#   scripts/robot.sh mapping             建图（tf + chassis + lidar + lio_map + safety）
 #
 # 模块：tf chassis lidar lio lio_map loc nav safety app(mission+coverage) bridge(App接口服务) rviz
 # 配置：scripts/robot.env（可用环境变量覆盖，例如 PCD=... scripts/robot.sh start）
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-[ -f "$HERE/robot.env" ] && source "$HERE/robot.env"
 WS="${WS:-$(dirname "$HERE")}"
+[ -f "$HERE/robot.env" ] && source "$HERE/robot.env"
 : "${PLATFORM:=rk3588}" "${CHASSIS:=serial_v1}" "${SPEED:=normal}" "${CONTROLLER:=rpp}" "${PCD:=}" "${MAP_YAML:=}"
-: "${LOG_ROOT:=$HOME/robot_logs}" "${LIDAR_IFACE:=eth0}"
+: "${LOG_ROOT:=$HOME/robot_logs}" "${LIDAR_IFACE:=eth0}" "${RS_MAPS_DIR:=$WS/maps}"
 
 set +u
 source /opt/ros/humble/setup.bash
@@ -24,15 +24,17 @@ source "$WS/install/setup.bash"
 set -u
 
 share() { ros2 pkg prefix "$1" 2>/dev/null | sed "s|\$|/share/$1|"; }
-S_BRINGUP=$(share rs_bringup); S_NAV=$(share rs_navigation); S_SAFETY=$(share rs_safety)
-S_DRIVERS=$(share rs_drivers); S_FASTLIO=$(share fast_lio)
-: "${LIVOX_CFG:=$S_BRINGUP/config/mid360s_config.json}"
-if [ "$PLATFORM" = "rk3588" ]; then FASTLIO_CFG="$S_FASTLIO/config/mid360_rk3588.yaml"
-else FASTLIO_CFG="$S_FASTLIO/config/mid360_real.yaml"; fi
-[ -z "$MAP_YAML" ] && [ -n "$PCD" ] && MAP_YAML="${PCD%.*}.yaml"
+configure_modules() {
+  S_BRINGUP=$(share rs_bringup); S_NAV=$(share rs_navigation); S_SAFETY=$(share rs_safety)
+  S_DRIVERS=$(share rs_drivers); S_FASTLIO=$(share fast_lio)
+  : "${LIVOX_CFG:=$S_BRINGUP/config/mid360s_config.json}"
+  if [ "$PLATFORM" = "rk3588" ]; then FASTLIO_CFG="$S_FASTLIO/config/mid360_rk3588.yaml"
+  else FASTLIO_CFG="$S_FASTLIO/config/mid360_real.yaml"; fi
+  if [ -z "$MAP_YAML" ] && [ -n "$PCD" ]; then MAP_YAML="${PCD%.*}.yaml"; fi
+}
 
 RUN_DIR="$LOG_ROOT/current"            # pid 与日志（每次 start 全栈时轮换）
-mkdir -p "$RUN_DIR"
+mkdir -p "$RUN_DIR" || exit 1
 
 c_ok()   { printf '\033[32m%s\033[0m\n' "$*"; }
 c_warn() { printf '\033[33m%s\033[0m\n' "$*"; }
@@ -67,14 +69,17 @@ EOF
 ;;
     lio_map) cat <<EOF
 ros2 run fast_lio fastlio_mapping --ros-args -r __node:=laser_mapping --params-file $FASTLIO_CFG -p publish.tf_en:=false -p publish.scan_publish_en:=true -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
-ros2 run rs_localization lio_bridge --ros-args --params-file $S_BRINGUP/config/map_export.yaml -p mapping:=true -p imu_frame:=imu_link -p base_frame:=base_footprint -p pcd_path:=$WS/maps/map.pcd -p export.directory:=$WS/maps
+ros2 run rs_localization lio_bridge --ros-args --params-file $S_BRINGUP/config/map_export.yaml -p mapping:=true -p imu_frame:=imu_link -p base_frame:=base_footprint -p pcd_path:=$(printf '%q' "$RS_MAPS_DIR/map.pcd") -p export.directory:=$(printf '%q' "$RS_MAPS_DIR")
 EOF
 ;;
     loc)
-      [ -z "$PCD" ] && { c_err "loc: 请设置 PCD（scripts/robot.env 或 PCD=... ）"; return 1; }
+      if [ ! -f "$PCD" ] || [ ! -f "$MAP_YAML" ]; then
+        c_err "loc: PCD 或 MAP_YAML 不存在（scripts/robot.env 或环境变量）" >&2
+        return 1
+      fi
       cat <<EOF
-ros2 run rs_localization relocalization --ros-args --params-file $S_BRINGUP/config/localization.yaml -p pcd_path:=$PCD -p base_frame:=base_footprint -p gate_navigation_commands:=true -r cmd_vel:=cmd_vel_gated
-ros2 run nav2_map_server map_server --ros-args -p yaml_filename:=$MAP_YAML
+ros2 run rs_localization relocalization --ros-args --params-file $S_BRINGUP/config/localization.yaml -p pcd_path:=$(printf '%q' "$PCD") -p base_frame:=base_footprint -p gate_navigation_commands:=true -r cmd_vel:=cmd_vel_gated
+ros2 run nav2_map_server map_server --ros-args -p yaml_filename:=$(printf '%q' "$MAP_YAML")
 ros2 run nav2_lifecycle_manager lifecycle_manager --ros-args -r __node:=lifecycle_manager_localization -p autostart:=true -p node_names:=[map_server]
 EOF
 ;;
@@ -107,7 +112,7 @@ ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-fil
 EOF
 ;;
     bridge) cat <<EOF
-env WS=$WS RS_MAPS_DIR=$WS/maps RS_ROBOT_SH=$WS/scripts/robot.sh RS_LOG_ROOT=$LOG_ROOT ros2 run rs_app_bridge app_bridge --host 0.0.0.0 --port ${APP_BRIDGE_PORT:-8080}
+env WS=$(printf '%q' "$WS") RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host 0.0.0.0 --port ${APP_BRIDGE_PORT:-8080}
 EOF
 ;;
     rviz) cat <<EOF
@@ -118,8 +123,8 @@ EOF
   esac
 }
 
-ALL_NAV=(tf chassis lidar lio loc safety nav app bridge)
-ALL_MAP=(tf lidar lio_map)
+ALL_NAV=(bridge tf chassis lidar lio loc safety nav app)
+ALL_MAP=(tf chassis lidar lio_map safety)
 KNOWN=(tf chassis lidar lio lio_map loc nav safety app bridge rviz)
 
 pidfile() { echo "$RUN_DIR/$1.pid"; }
@@ -129,26 +134,61 @@ is_running() {
   local pf; pf=$(pidfile "$1")
   [ -f "$pf" ] || return 1
   local pg; pg=$(cat "$pf")
-  kill -0 -- "-$pg" 2>/dev/null
+  [[ "$pg" =~ ^[1-9][0-9]*$ ]] || return 1
+  # A session with only zombies can still answer kill -0.
+  ps -eo pgid=,sid=,stat= | awk -v pg="$pg" '$1 == pg && $2 == pg && $3 !~ /^Z/ { live = 1 } END { exit !live }'
 }
 
 start_mod() {
   local m=$1
   if is_running "$m"; then c_warn "[$m] 已在运行"; return 0; fi
+  if { [ "$m" = lio_map ] && { is_running lio || is_running loc || is_running nav; }; } ||
+     { [[ "$m" =~ ^(lio|loc|nav)$ ]] && is_running lio_map; }; then
+    c_err "[$m] 建图与导航互斥，请先停止运行中的模式"
+    return 1
+  fi
   local cmds; cmds=$(mod_cmds "$m") || return 1
   [ -z "$cmds" ] && { c_warn "[$m] 跳过（未启用）"; return 0; }
+  local nodes pattern
+  case "$m" in
+    tf) pattern='robot_state_publisher|base_to_mid360|mid360_to_imu' ;;
+    chassis) pattern='grinder_remote|chassis' ;;
+    lidar) pattern='livox_lidar_publisher' ;;
+    lio|lio_map) pattern='laser_mapping|lio_bridge' ;;
+    loc) pattern='relocalization|map_server|lifecycle_manager_localization' ;;
+    nav) pattern='controller_server|planner_server|bt_navigator|lifecycle_manager_navigation' ;;
+    safety) pattern='twist_mux|safety_guard|goal_hold|speed_manager' ;;
+    app) pattern='mission_manager|coverage' ;;
+    bridge) pattern='app_bridge' ;;
+    *) pattern='' ;;
+  esac
+  if [ -n "$pattern" ]; then
+    nodes=$(timeout 12 ros2 node list --no-daemon --spin-time 1 2>/dev/null) || {
+      c_err "[$m] 无法检查 ROS 节点"
+      return 1
+    }
+    nodes=$(printf '%s\n' "$nodes" | grep -E "^/($pattern)$" || true)
+    if [ -n "$nodes" ]; then
+      c_err "[$m] 已有由其它进程启动的节点: $nodes"
+      return 3
+    fi
+  fi
   local log; log=$(logfile "$m")
   echo "===== $(date '+%F %T') start $m =====" >> "$log"
   # 新会话 = 新进程组：stop 时整组发信号，不留子进程
   setsid bash -c '
-    trap "kill 0" TERM INT
+    trap "exit 0" TERM INT
     while IFS= read -r c; do
       [ -z "$c" ] && continue
       echo "+ $c"
       bash -c "$c" &
     done <<< "$1"
+    # A module with multiple nodes is healthy only while all commands are alive.
+    wait -n
+    trap "" TERM
+    kill -TERM 0
     wait
-  ' _ "$cmds" >> "$log" 2>&1 < /dev/null &
+  ' _ "$cmds" >> "$log" 2>&1 < /dev/null 9>&- &
   echo $! > "$(pidfile "$m")"
   sleep 1
   if is_running "$m"; then c_ok "[$m] 已启动  日志: $log"; else c_err "[$m] 启动失败，看日志: $log"; tail -n 20 "$log"; return 1; fi
@@ -158,10 +198,9 @@ stop_mod() {
   local m=$1 pf; pf=$(pidfile "$m")
   if ! is_running "$m"; then rm -f "$pf"; return 0; fi
   local pg; pg=$(cat "$pf")
-  kill -INT -- "-$pg" 2>/dev/null
-  for _ in $(seq 1 30); do kill -0 -- "-$pg" 2>/dev/null || break; sleep 0.3; done
-  kill -0 -- "-$pg" 2>/dev/null && { kill -TERM -- "-$pg" 2>/dev/null; sleep 1; }
-  kill -0 -- "-$pg" 2>/dev/null && kill -KILL -- "-$pg" 2>/dev/null
+  kill -TERM -- "-$pg" 2>/dev/null
+  for _ in $(seq 1 30); do is_running "$m" || break; sleep 0.3; done
+  if is_running "$m"; then kill -KILL -- "-$pg" 2>/dev/null; fi
   rm -f "$pf"
   c_ok "[$m] 已停止"
 }
@@ -187,8 +226,8 @@ wait_localization() {
 after_start() {   # 关键模块启动后的就绪检查
   case "$1" in
     lidar) wait_topic /livox/imu 15 "雷达 IMU" || { c_err "雷达无数据，先运行: $0 net"; return 1; } ;;
-    lio|lio_map) wait_topic /odom 30 "LIO 里程计" ;;
-    loc) wait_localization ;;
+    lio|lio_map) wait_topic /odom 30 "LIO 里程计" || return $? ;;
+    loc) wait_localization || return $? ;;
   esac
   return 0
 }
@@ -212,6 +251,12 @@ net_check() {
 }
 
 status() {
+  if [ "${1:-}" = --plain ]; then
+    for m in "${KNOWN[@]}"; do
+      if is_running "$m"; then printf '%s\n' "$m"; fi
+    done
+    return 0
+  fi
   printf '%-9s %-8s %s\n' 模块 状态 日志
   for m in "${KNOWN[@]}"; do
     if is_running "$m"; then printf '%-9s \033[32m%-8s\033[0m %s\n' "$m" running "$(logfile "$m")"
@@ -228,21 +273,45 @@ rotate_logs() {
 }
 
 start_seq() {
+  local m code was_running
   for m in "$@"; do
-    start_mod "$m" || { c_err "启动中止于 [$m]"; return 1; }
-    after_start "$m" || { c_err "[$m] 未就绪，后续模块未启动。排查后用 $0 start <剩余模块> 继续"; return 1; }
+    was_running=0
+    if is_running "$m"; then was_running=1; fi
+    start_mod "$m" || { code=$?; c_err "启动中止于 [$m]"; return "$code"; }
+    if ! after_start "$m"; then
+      if [ "$was_running" -eq 0 ]; then stop_mod "$m"; fi
+      c_err "[$m] 未就绪，后续模块未启动。排查后用 $0 start <剩余模块> 继续"
+      return 1
+    fi
   done
 }
 
 cmd=${1:-help}; shift || true
 case "$cmd" in
+  start|stop|restart)
+    for module in "$@"; do
+      [[ " ${KNOWN[*]} " == *" $module "* && -n "$module" ]] ||
+        { c_err "未知模块: $module"; exit 1; }
+    done
+    ;;
+esac
+case "$cmd" in
+  start|mapping|stop|restart)
+    exec 9>"$LOG_ROOT/.robot.lock"
+    flock -w 240 9 || { c_err "robot.sh 正在执行其它启停操作"; exit 1; }
+    ;;
+esac
+case "$cmd" in
+  start|mapping|restart|net) configure_modules ;;
+esac
+case "$cmd" in
   start)   if [ $# -eq 0 ]; then rotate_logs; start_seq "${ALL_NAV[@]}"; else start_seq "$@"; fi ;;
-  mapping) rotate_logs; start_seq "${ALL_MAP[@]}"
+  mapping) rotate_logs; start_seq "${ALL_MAP[@]}" || exit $?
            echo "建图中。保存: ros2 service call /save_map std_srvs/srv/Trigger   停止: $0 stop" ;;
   stop)    if [ $# -eq 0 ]; then for ((i=${#KNOWN[@]}-1; i>=0; i--)); do stop_mod "${KNOWN[$i]}"; done
            else for m in "$@"; do stop_mod "$m"; done; fi ;;
-  restart) for m in "$@"; do stop_mod "$m"; start_mod "$m" && after_start "$m"; done ;;
-  status)  status ;;
+  restart) for m in "$@"; do stop_mod "$m"; start_seq "$m" || exit $?; done ;;
+  status)  status "$@" ;;
   log)     tail -n 200 -f "$(logfile "${1:?用法: $0 log 模块}")" ;;
   net)     net_check ;;
   *)       sed -n '2,15p' "$0" ;;

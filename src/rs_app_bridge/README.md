@@ -1,6 +1,6 @@
 # rs_app_bridge —— App 接口服务（登录 / 地图库 / 进程管理 / 机器人控制）
 
-FastAPI（HTTP + WebSocket）+ rclpy，常驻进程，默认监听 `0.0.0.0:8080`。
+FastAPI（HTTP + WebSocket）+ rclpy，常驻进程，通过 `robot.sh` 启动时默认监听 `0.0.0.0:8080`。
 App 只需要连这一个服务：登录 → 看地图 → 一键拉起建图/导航 → 控制作业。
 
 ## 一、从连上到跑起来（操作流程）
@@ -35,16 +35,17 @@ scripts/robot.sh start bridge          # 或：ros2 run rs_app_bridge app_bridge
 ## 二、接口一览
 
 ### 登录（`routes/auth.py`）
-`POST /auth/login`、`PUT /auth/password`。账号增删改用命令行：`ros2 run rs_app_bridge user_admin --help`。
+`POST /auth/login`、`GET /auth/me`、`PUT /auth/password`、`POST /auth/logout`。账号增删改用命令行：`ros2 run rs_app_bridge user_admin --help`。
 账户库 SQLite：`RS_APP_BRIDGE_DB`，默认 `~/.rs_app_bridge/users.db`。
-**注意：目前只有登录本身做校验，其它接口没有 token 校验**（见"已知限制"）。
+**注意：个人账号接口使用登录返回的 Bearer token，ROS 控制接口尚未接入 token 校验**（见"已知限制"）。
 
 ### 地图库（`routes/maps.py`，读 `$WS/maps/<name>/<name>.{pcd,pgm,yaml}`）
 | 接口 | 说明 |
 |---|---|
 | `GET /slam/maps` | 列表（名称/大小/时间/是否可导航/是否选中） |
 | `GET /slam/map/detail?name=` | 分辨率、原点 |
-| `GET /slam/map/thumbnail?name=` `/nav` | 栅格图 PNG |
+| `GET /slam/map/thumbnail?name=` | 栅格缩略图 PNG |
+| `GET /slam/map/nav?name=` | Android 占据栅格 JSON |
 | `GET /slam/map/pointcloud?name=` | 下载 PCD |
 | `GET|POST /slam/map/select` | 选择地图（GET 兼容接口清单） |
 | `PUT /slam/map/rename` `{name,new_name}` | 改名（同步目录/文件/yaml） |
@@ -58,14 +59,16 @@ scripts/robot.sh start bridge          # 或：ros2 run rs_app_bridge app_bridge
 
 ### 建图（`routes/mapping.py`）
 `POST /slam/start`（= 启动 mapping 模式）、`POST /slam/stop[?save=true]`、`POST /slam/save`（`/save_map`）。
-`GET /slam/map` 实时栅格、`/slam/save/status` 不支持（体量大 / 保存是同步的）。
+Android 收到 WebSocket 的 `map_diff.full=true` 后，通过 `GET /slam/map` 拉取最新栅格。
+实时和导航栅格按从北到南的行序返回 Base64，空闲为 0，占用为 1–100，未知为 255。
+保存接口启动后台导出，客户端轮询 `GET /slam/save/status` 获取进度和地图名。
 
 ### 定位 / 导航 / 作业 / 底盘 / 状态
 与上一版一致，详见各 route 文件头注释：
 `slam/origin`、`slam/origin/auto`、`slam/tf_pose`、`nav/*`、`region/*`、`move`、`stop`、
 `motor/reset`、`vfd/*`、`aux/*`、`robot/lidar-offset-calib/*`、`status`、`mode`、`ws`。
 不支持项（运行时切图以外）：`region/obstacle-mode`、`region/servo-mode`、`path/variants`、
-`vfd/freq`、`lift/*`、`aux` 的 water/fan、任意多边形选区。
+`vfd/freq`、`lift/*`、`aux` 的 water/fan、App 坐标框选。
 
 ## 三、环境变量
 
@@ -93,9 +96,9 @@ scripts/robot.sh start bridge          # 或：ros2 run rs_app_bridge app_bridge
 | 409 建图与导航互斥 | 先 `POST /system/stop` |
 
 ## 五、已知限制
-- 除登录外**没有 token / 角色校验**：账号的角色字段（管理员/操作员/只读）目前只存不用，局域网内任何人知道地址即可调用控制接口。上车前需要补鉴权中间件。
+- ROS 控制和地图接口目前可直接调用。账号会话用于个人信息、改密和退出。
 - WebSocket 是 5 Hz 轮询缓存值。
 - 单进程单 rclpy 节点，无高可用。
 - 进程管理依赖 `robot.sh` 与其 `robot.env` 配置（PCD/PLATFORM/CHASSIS 等）。
-- 依赖：`fastapi`、`uvicorn`、`python3-pil`（缩略图）、`python3-yaml`，`setup_deps.sh` 需补装。
-- 此文档对应的新增接口（地图库、进程管理）在编写时**没有在带 ROS 的真机/仿真环境里跑过**，只做了语法与路由冲突检查，联调时请先走一遍上面第一节的流程。
+- 依赖由 `scripts/setup_deps.sh` 安装，包括 FastAPI、Uvicorn、Pillow 和 PyYAML。
+- 自动化测试覆盖 OpenAPI 中的 HTTP 操作和 WebSocket 地图通知。Gazebo 用于验证实时栅格和落盘导出。

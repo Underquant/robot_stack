@@ -1,78 +1,125 @@
-"""/api/v1/slam/start、/stop、/save、/save/status、/status、/map —— 接口清单「建图」分组。
-
-接口清单对照：
-  GET  /api/v1/slam/status         建图状态：读 /robot_mode                -> slam_status
-  POST /api/v1/slam/start          开始建图：/map_cmd_group 0x1301          -> slam_start
-  POST /api/v1/slam/stop           停止建图（不保存）：0x1303               -> slam_stop
-  POST /api/v1/slam/save           保存地图：0x1302 is_save=1               -> slam_save
-  GET  /api/v1/slam/save/status    保存进度：读保存结果                     -> slam_save_status
-  GET  /api/v1/slam/map            实时地图：读 /map                        -> slam_map
-
-robot_stack 的建图是独立进程组（robot.sh mapping 模块），没有旧架构的
-0x1301~0x1303 协议。start/stop 通过 routes/system.py 调 robot.sh 起停
-tf + lidar + lio_map；save 调 lio_bridge 的 /save_map Trigger，保存后新图
-出现在 /api/v1/slam/maps 列表里。建图与导航互斥，由 system.py 检查。
-"""
+"""Bridge the ROS occupancy grid and save service to the Android SLAM API."""
 import asyncio
+from pathlib import Path
+from subprocess import TimeoutExpired
 
 from fastapi import APIRouter
 
+from .. import map_store as ms
+from ..grid_map import from_ros
 from ..response import err_result, ok_result
 from ..ros_bridge import ros_bridge
+from . import system
 
 router = APIRouter(prefix='/api/v1/slam')
+_save_status = {}
+_save_task = None
 
+
+def _set_save_status(*, saving=False, map_name='', error=''):
+    _save_status.update(saving=saving, saved=bool(map_name and not saving and not error),
+                        failed=bool(error), map_name=map_name, error=error)
+
+
+def clear_grid():
+    ros_bridge.node.clear_grid()
+
+
+def reset():
+    clear_grid()
+    _set_save_status()
+
+
+def is_saving():
+    return _save_task is not None and not _save_task.done()
+
+
+_set_save_status()
 
 
 @router.get('/status')
 async def slam_status():
-    node = ros_bridge.node
-    nav_state = node.get_latest('system/navigation_state', max_age=10.0)
-    return ok_result({
-        'navigation_stack_state': nav_state[0].data if nav_state else None,
-        'note': 'robot_stack 没有专门的建图进程状态话题；如需判断是否在建图，'
-               '请在系统管理层查询 mapping.launch.py 对应进程是否存活。',
-    })
+    active = 'lio_map' in await asyncio.to_thread(system.running_modules)
+    online = ros_bridge.node.mapping_online()
+    return ok_result({'available': True, 'is_mapping': active or online,
+                      'server_online': online, 'map_save_path': ms.maps_dir()})
 
 
 @router.post('/start')
 async def slam_start():
-    """开始建图 = 启动 mapping 模式（tf lidar lio_map），与导航互斥。"""
-    from .system import start
-    return await start({'mode': 'mapping'})
+    return await system.start({'mode': 'mapping'})
+
+
+async def _save(name, stop_after):
+    saved_name = ''
+    try:
+        ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'save_map', 60.0)
+        if not ok:
+            raise ValueError(message)
+        path = Path(message).resolve()
+        if path.parent.parent != Path(ms.maps_dir()).resolve() or not path.is_file():
+            raise ValueError('ROS 保存目录与桥接的地图目录不一致')
+        saved_name = path.parent.name
+        if name and name != saved_name:
+            if ms.exists(name):
+                raise ValueError(f'地图 {name} 已存在，导出地图保存在 {saved_name}')
+            ms.rename(saved_name, name)
+            saved_name = name
+        ms.select(saved_name)
+        if stop_after:
+            async with system._lock:
+                code, output = await asyncio.to_thread(system._run, ['stop', 'lio_map'], 120)
+                if code:
+                    raise ValueError(output or '停止建图失败')
+                clear_grid()
+        _set_save_status(map_name=saved_name)
+    except (OSError, ValueError, RuntimeError, TimeoutExpired) as error:
+        _set_save_status(map_name=saved_name, error=str(error))
+
+
+async def _queue_save(name, stop_after=False):
+    global _save_task
+
+    async with system._lock:
+        if is_saving():
+            return system._err('地图正在保存', 409)
+        if name is not None and (not ms.valid_name(name) or ms.exists(name)):
+            return system._err('地图名称无效或已存在')
+        if stop_after and 'lio_map' not in await asyncio.to_thread(system.running_modules):
+            return system._err('建图由外部 launch 管理，请在对应进程停止', 409)
+        if not ros_bridge.node.mapping_online():
+            return system._err('建图尚未就绪，/save_map 不可用', 409)
+        _set_save_status(saving=True, map_name=name or '')
+        _save_task = asyncio.create_task(_save(name, stop_after))
+    return ok_result({'map_name': name or ''}, '已开始保存地图')
 
 
 @router.post('/stop')
 async def slam_stop(save: bool = False):
-    """停止建图。save=true 先保存再停；默认不保存（接口清单：停止建图（不保存））。"""
-    from .system import stop
     if save:
-        ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'save_map', 60.0)
-        if not ok:
-            return err_result(f'保存失败，未停止建图：{message}')
-    return await stop({'modules': ['tf', 'lidar', 'lio_map']})
+        return await _queue_save(None, stop_after=True)
+    if (ros_bridge.node.mapping_online()
+            and 'lio_map' not in await asyncio.to_thread(system.running_modules)):
+        return system._err('建图由外部 launch 管理，请在对应进程停止', 409)
+    return await system.stop({'modules': ['lio_map']})
 
 
 @router.post('/save')
-async def slam_save():
-    """真正可用的部分：建图模式下 lio_bridge 提供 /save_map（std_srvs/Trigger），
-    保存为 PCD + PGM + YAML。前提是当前确实跑在 mapping.launch.py 下，否则这个
-    服务根本不存在，call_trigger 会超时并如实报告。"""
-    ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'save_map', 60.0)
-    if ok:
-        return ok_result({}, message=message)
-    return err_result(f'{message}（若当前不是建图进程，该服务本就不存在）')
+async def slam_save(data: dict | None = None):
+    return await _queue_save((data or {}).get('name') or (data or {}).get('map_name'))
 
 
 @router.get('/save/status')
 async def slam_save_status():
-    return err_result('robot_stack 的 /save_map 是同步 Trigger（调用即保存完成或失败），'
-                      '没有独立的保存进度可查询；请直接看 /api/v1/slam/save 的调用结果。')
+    return ok_result(dict(_save_status))
 
 
 @router.get('/map')
 async def slam_map():
-    return err_result(
-        '/map（nav_msgs/OccupancyGrid）字段是栅格数组，体量大，不适合塞进 REST JSON；'
-        '建议通过 WebSocket 推送缩略图或走 rosbridge/foxglove 等专门通道。',
-        data={'available': False})
+    frame = ros_bridge.node.live_grid()
+    if frame is None:
+        return err_result('等待实时栅格地图', data={'available': False})
+    try:
+        return ok_result(await asyncio.to_thread(from_ros, frame[0]))
+    except ValueError as error:
+        return err_result(str(error), data={'available': False})

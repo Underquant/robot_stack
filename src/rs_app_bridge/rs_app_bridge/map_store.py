@@ -7,7 +7,11 @@ maps（robot.sh 建图时 export.directory 就是 $WS/maps，两边必须同一�
 """
 import os
 import shutil
-import time
+from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from urllib.parse import urlencode
 
 _BAD_CHARS = set('/\\\0')
 
@@ -41,7 +45,12 @@ def _dir(name):
 
 def files_of(name):
     d = _dir(name)
-    return {ext: os.path.join(d, f'{name}.{ext}') for ext in ('pcd', 'pgm', 'yaml')}
+    paths = {ext: os.path.join(d, f'{name}.{ext}') for ext in ('pcd', 'pgm', 'yaml')}
+    for ext, named_path in paths.items():
+        legacy_path = os.path.join(d, f'map.{ext}')
+        if not os.path.isfile(named_path) and os.path.isfile(legacy_path):
+            paths[ext] = legacy_path
+    return paths
 
 
 def exists(name) -> bool:
@@ -58,7 +67,10 @@ def selected():
 
 
 def select(name):
-    open(os.path.join(maps_dir(), '.selected'), 'w', encoding='utf-8').write(name)
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=maps_dir(), prefix='.selected-',
+                            delete=False) as stream:
+        stream.write(name)
+    os.replace(stream.name, os.path.join(maps_dir(), '.selected'))
 
 
 def list_maps():
@@ -70,13 +82,26 @@ def list_maps():
             continue
         f = files_of(n)
         pcd = f['pcd']
+        size = os.path.getsize(pcd) if os.path.isfile(pcd) else 0
+        modified = os.path.getmtime(_dir(n))
+        grid_info = {}
+        try:
+            from PIL import Image
+
+            metadata = read_yaml(n)
+            with Image.open(image_path(n, metadata)) as image:
+                width, height = image.size
+            resolution = float(metadata['resolution'])
+            grid_info = {'width': width, 'height': height, 'resolution': resolution,
+                         'width_m': width * resolution, 'height_m': height * resolution}
+        except (OSError, KeyError, ValueError, TypeError):
+            pass
         out.append({
-            'name': n,
-            'has_pcd': os.path.isfile(pcd),
-            'has_nav': os.path.isfile(f['pgm']) and os.path.isfile(f['yaml']),
-            'size_mb': round(os.path.getsize(pcd) / 1048576, 2) if os.path.isfile(pcd) else 0,
-            'modified': os.path.getmtime(_dir(n)),
-            'selected': n == sel,
+            'name': n, 'has_pcd': os.path.isfile(pcd), 'has_nav': bool(grid_info),
+            'size_mb': round(size / 1048576, 2), 'size': size, 'modified': modified,
+            'modified_str': datetime.fromtimestamp(modified).strftime('%Y-%m-%d %H:%M:%S'),
+            'thumbnail_url': '/api/v1/slam/map/thumbnail?' + urlencode({'name': n}),
+            'selected': n == sel, **grid_info,
         })
     return out
 
@@ -84,14 +109,43 @@ def list_maps():
 def read_yaml(name):
     import yaml
     with open(files_of(name)['yaml'], encoding='utf-8') as f:
-        return yaml.safe_load(f)
+        try:
+            metadata = yaml.safe_load(f)
+        except yaml.YAMLError as error:
+            raise ValueError('地图 YAML 无效') from error
+    if not isinstance(metadata, dict):
+        raise ValueError('地图 YAML 无效')
+    return metadata
+
+
+def image_path(name, metadata):
+    directory = Path(_dir(name)).resolve()
+    image = (directory / metadata['image']).resolve()
+    if not image.is_relative_to(directory):
+        raise ValueError('地图图像需要位于地图目录内')
+    return image
+
+
+def load_grid(name):
+    map_yaml = Path(files_of(name)['yaml'])
+    metadata = read_yaml(name)
+    image = image_path(name, metadata)
+    return _load_grid(name, map_yaml, map_yaml.stat().st_mtime_ns, image, image.stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=4)
+def _load_grid(name, map_yaml, yaml_mtime, image, image_mtime):
+    from .grid_map import from_image
+
+    return {'name': name, **from_image(image, read_yaml(name))}
 
 
 def pgm_to_png(name) -> bytes:
     from io import BytesIO
     from PIL import Image
     buf = BytesIO()
-    Image.open(files_of(name)['pgm']).save(buf, 'PNG')
+    with Image.open(image_path(name, read_yaml(name))) as image:
+        image.save(buf, 'PNG')
     return buf.getvalue()
 
 

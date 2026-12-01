@@ -25,6 +25,8 @@ robot_stack 已经有一套自己的标定工具（tools/calib/，见其 README�
 由操作员自行决定是否应用。
 """
 import asyncio
+import os
+import signal
 import re
 import subprocess
 import threading
@@ -33,12 +35,11 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
+from ..map_store import _default_ws
 from ..response import err_result, ok_result
 
 router = APIRouter(prefix='/api/v1/robot/lidar-offset-calib')
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]   # src/rs_app_bridge/rs_app_bridge/routes/ -> 仓库根
-_CALIB_SCRIPT = _REPO_ROOT / 'tools' / 'calib' / 'calib_record.sh'
 _MAX_RUNTIME_SEC = 180.0   # calib_record.sh 正常约 2 分钟完成，给到 3 分钟硬超时保护
 
 
@@ -55,9 +56,10 @@ class _CalibJob:
         with self.lock:
             if self.proc is not None and self.proc.poll() is None:
                 return False, 'a calibration run is already in progress'
-            if not _CALIB_SCRIPT.exists():
-                return False, f'calib script not found: {_CALIB_SCRIPT}'
-            cmd = ['bash', str(_CALIB_SCRIPT)] + ([out_dir] if out_dir else [])
+            script = Path(_default_ws()) / 'tools' / 'calib' / 'calib_record.sh'
+            if not script.is_file():
+                return False, f'calib script not found: {script}'
+            cmd = ['bash', str(script)] + ([out_dir] if out_dir else [])
             self.proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, bufsize=1, start_new_session=True)
@@ -100,8 +102,6 @@ class _CalibJob:
         with self.lock:
             if self.proc is None or self.proc.poll() is not None:
                 return False, 'no calibration run in progress'
-            import signal
-            import os
             try:
                 os.killpg(os.getpgid(self.proc.pid), signal.SIGINT)
             except ProcessLookupError:

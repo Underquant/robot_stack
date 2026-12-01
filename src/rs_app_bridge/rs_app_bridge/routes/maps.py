@@ -3,7 +3,7 @@
   GET    /api/v1/slam/maps                地图列表（含当前选中）
   GET    /api/v1/slam/map/detail?name=    地图元数据（分辨率/原点/尺寸）
   GET    /api/v1/slam/map/thumbnail?name= 缩略图 PNG
-  GET    /api/v1/slam/map/nav?name=       导航栅格 PNG（同缩略图原图）
+  GET    /api/v1/slam/map/nav?name=       Android JSON/Base64 占据栅格
   GET    /api/v1/slam/map/pointcloud?name= 点云 PCD 文件下载
   GET    /api/v1/slam/map/select?name=    选择地图（记录为当前地图，导航/定位启动时使用）
   POST   /api/v1/slam/map/select          同上（body {name}）
@@ -16,8 +16,9 @@ auto-gen / add-start-end / erase（地图编辑）与标记点、区域（landma
 robot_stack 里没有这层数据，返回明确的 501，不装作成功。
 """
 import asyncio
+import os
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Body
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .. import map_store as ms
@@ -40,21 +41,27 @@ def _need(name):
 
 @router.get('/slam/maps')
 async def list_maps():
-    return ok_result({'maps': ms.list_maps(), 'selected': ms.selected(), 'maps_dir': ms.maps_dir()})
+    maps = await asyncio.to_thread(ms.list_maps)
+    return ok_result({'maps': maps, 'count': len(maps), 'selected': ms.selected(), 'maps_dir': ms.maps_dir()})
 
 
 @router.get('/slam/map/detail')
-async def detail(name: str):
+async def detail(name: str | None = None):
+    name = name or ms.selected()
     bad = _need(name)
     if bad:
         return bad
-    info = next((m for m in ms.list_maps() if m['name'] == name), {})
+    maps = await asyncio.to_thread(ms.list_maps)
+    info = next((m for m in maps if m['name'] == name), {})
     meta = {}
     try:
         meta = ms.read_yaml(name)
     except Exception as e:  # noqa: BLE001
         info['yaml_error'] = str(e)
-    return ok_result({**info, 'resolution': meta.get('resolution'), 'origin': meta.get('origin')})
+    return ok_result({
+        **info, 'map_name': name, 'available': True, 'resolution': meta.get('resolution'),
+        'origin': meta.get('origin'), 'boundary': None, 'loc_points': [], 'areas': [],
+    })
 
 
 async def _png(name):
@@ -74,8 +81,22 @@ async def thumbnail(name: str):
 
 
 @router.get('/slam/map/nav')
-async def nav(name: str):
-    return await _png(name)
+async def nav(name: str | None = None):
+    if not name:
+        name = ms.selected()
+    if not name:
+        maps = await asyncio.to_thread(ms.list_maps)
+        name = next((entry['name'] for entry in maps if entry['has_nav']), None)
+    if not name:
+        return _err('没有可用的导航地图', 404)
+    bad = _need(name)
+    if bad:
+        return bad
+    try:
+        grid = await asyncio.to_thread(ms.load_grid, name)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return _err(f'栅格图读取失败: {error}', 422)
+    return ok_result(grid)
 
 
 @router.get('/slam/map/pointcloud')
@@ -83,17 +104,20 @@ async def pointcloud(name: str):
     bad = _need(name)
     if bad:
         return bad
-    return FileResponse(ms.files_of(name)['pcd'], filename=f'{name}.pcd')
+    path = ms.files_of(name)['pcd']
+    if not os.path.isfile(path):
+        return _err('该地图没有 PCD 文件', 404)
+    return FileResponse(path, filename=f'{name}.pcd')
 
 
 async def _select(name):
     bad = _need(name)
     if bad:
         return bad
-    if not ms.files_of(name) or not __import__('os').path.isfile(ms.files_of(name)['pcd']):
+    if not os.path.isfile(ms.files_of(name)['pcd']):
         return _err('该地图没有 pcd 点云，无法用于定位')
     ms.select(name)
-    return ok_result({'selected': name},
+    return ok_result({'selected': name, 'name': name},
                      '已选择；导航/定位栈启动（/api/v1/system/start）时会使用该地图，'
                      '已运行的栈需要重启才切换')
 
@@ -109,8 +133,10 @@ async def select_post(data: dict):
 
 
 @router.put('/slam/map/rename')
-async def rename(data: dict):
-    old, new = data.get('name'), data.get('new_name')
+async def rename(old_name: str | None = None, new_name: str | None = None,
+                 data: dict | None = Body(default=None)):
+    old = old_name or (data or {}).get('name')
+    new = new_name or (data or {}).get('new_name')
     bad = _need(old)
     if bad:
         return bad
@@ -128,7 +154,7 @@ async def delete(name: str):
     if bad:
         return bad
     from .system import running_modules
-    if ms.selected() == name and running_modules():
+    if ms.selected() == name and {'lio', 'loc', 'nav'}.intersection(await asyncio.to_thread(running_modules)):
         return _err('该地图正被运行中的栈使用，请先停止再删除', 409)
     await asyncio.to_thread(ms.delete, name)
     return ok_result({}, '已删除')
@@ -170,11 +196,17 @@ async def boundary():
     return _na('地图边界')
 
 
-@router.api_route('/map/landmarks', methods=['GET', 'POST', 'PUT', 'DELETE'])
+@router.get('/map/landmarks')
+@router.post('/map/landmarks')
+@router.put('/map/landmarks')
+@router.delete('/map/landmarks')
 async def landmarks():
     return _na('标记点')
 
 
-@router.api_route('/map/areas', methods=['GET', 'POST', 'PUT', 'DELETE'])
+@router.get('/map/areas')
+@router.post('/map/areas')
+@router.put('/map/areas')
+@router.delete('/map/areas')
 async def areas():
     return _na('作业区域')

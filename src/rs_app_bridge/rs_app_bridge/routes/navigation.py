@@ -13,6 +13,7 @@ mission_manager 的状态机）。这里直接用 NavigateToPose action，因为
 见 README 的接口覆盖说明）。
 """
 import asyncio
+import math
 
 from fastapi import APIRouter
 
@@ -24,16 +25,23 @@ router = APIRouter(prefix='/api/v1/nav')
 
 @router.get('/status')
 async def nav_status():
-    return ok_result(ros_bridge.node.nav_status())
+    data = ros_bridge.node.nav_status()
+    state = data['state']
+    return ok_result({
+        **data, 'active': state in ('sending', 'running', 'canceling'),
+        'stage': state, 'distance': data.get('distance_remaining'), 'strategy': 'action',
+    })
 
 
 @router.post('/goal')
 async def nav_goal(data: dict):
     try:
         x, y = float(data['x']), float(data['y'])
-        yaw = float(data.get('yaw', 0.0))
+        yaw = float(data.get('yaw', data.get('theta', 0.0)))
     except (KeyError, TypeError, ValueError):
         return err_result('需要 x、y（必填）、yaw（可选，默认 0）')
+    if not all(math.isfinite(v) for v in (x, y, yaw)):
+        return err_result('x/y/yaw 必须是有限数值')
     ok, message = await asyncio.to_thread(ros_bridge.node.send_nav_goal, x, y, yaw)
     if ok:
         return ok_result({'x': x, 'y': y, 'yaw': yaw}, message=message)

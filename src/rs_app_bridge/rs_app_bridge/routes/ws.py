@@ -1,60 +1,323 @@
-"""/ws —— 接口清单「状态」分组：实时推送位姿/状态/进度话题。
+"""/ws —— App 的 WebSocket 通道，协议与参考实现（lk_Ros2grinder robot-controller
+routes/ws.py + ws_handlers.py + ws_responder.py）逐字对齐，App 端不用改。
 
-接口清单对照：
-  WS /ws   实时推送：位姿/状态/进度话题   -> 本文件 websocket_endpoint
+连接流程：
+  1. 连上后立刻推一帧全量状态   {"action":"ws_status", "isfull":true, ...}
+  2. 再推一帧升级状态           {"action":"upgrade_status", "update":{...}}
+  3. 之后每 0.5s 推一帧 ws_status（全量；App 按字段合并，全量也能正确显示）
+  4. 同时接收 App 指令（JSON，带 action / request_id）：
+       move        {"action":"move","linear_x":..,"linear_y":..,"angular_z":..}
+                   -> {"action":"move","status":"moving","linear_x",..,"request_id"}
+       stop        {"action":"stop","emergency":false}
+                   -> {"action":"stop","status":"stopped","linear_x":0,"angular_z":0}
+       lift        {"action":"lift","cmd":0|1|2}  -> 磨盘升降 /grinder/disc_lift
+       status      {"action":"status"}            -> 立即回一帧 ws_status（带 request_id）
+       select_map  {"action":"select_map","name":"xxx"}
+     失败统一回 {"action":<action>,"status":"error","message":"..."}
 
-做法：固定周期（默认 5Hz）把几个关键缓存值打包成一条 JSON 推给客户端，
-不是把 ROS 话题原始消息转发（原始消息里有很多 App 不需要的字段，直接转发
-会让客户端自己再做一遍字段映射，没有必要）。字段名和 msg_convert.py 里
-REST 接口用的字段名保持一致，方便 App 端复用同一套解析代码。
+ws_status 字段名/层级照抄参考实现 build_status_data()+update_status()，
+数据来源换成 robot_stack 的话题；本栈没有的字段给安全默认值（见 _build_status）。
 """
 import asyncio
 import json
+import math
+import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from geometry_msgs.msg import Twist
 
-from ..msg_convert import (
-    chassis_state_to_dict, localization_status_to_dict, mission_state_to_dict, pose_stamped_to_dict,
-)
+from .. import map_store as ms
+from ..msg_convert import localization_status_to_dict, pose_stamped_to_dict
 from ..ros_bridge import ros_bridge
+from .chassis import _SPEED_LIMIT_ANGULAR, _SPEED_LIMIT_LINEAR  # 与 HTTP /move 同一限速
 
 router = APIRouter()
 
-_PUSH_HZ = 5.0
+PUSH_PERIOD = 0.5
+_clients: set = set()
+_started = time.time()
 
 
-def _snapshot() -> dict:
-    node = ros_bridge.node
-    out: dict = {}
+# ───────────────────────── 状态帧 ─────────────────────────
+def _latest(key, max_age=5.0):
+    try:
+        v = ros_bridge.node.get_latest(key, max_age=max_age)
+        return v[0] if v else None
+    except Exception:
+        return None
 
-    pose = node.get_latest('global_pose', max_age=2.0)
-    out['pose'] = pose_stamped_to_dict(pose[0]) if pose else None
 
-    loc = node.get_latest('localization/status', max_age=5.0)
-    out['localization'] = localization_status_to_dict(loc[0]) if loc else None
+def _num(key, default=0):
+    m = _latest(key)
+    return getattr(m, 'data', default) if m is not None else default
 
-    cov = node.get_latest('coverage/state', max_age=5.0)
-    out['coverage_state'] = cov[0].data if cov else None
 
-    mission = node.get_latest('mission/state', max_age=5.0)
-    out['mission'] = mission_state_to_dict(mission[0]) if mission else None
+_JOB_STATE = {'IDLE': 'idle', 'PLANNED': 'ready', 'RUNNING': 'running', 'PAUSED': 'paused',
+              'DONE': 'idle', 'FAILED': 'idle'}
+_LOC_STATE = {'TRACKING': 'healthy', 'INITIALIZING': 'initializing', 'LOST': 'lost'}
+_LOC_STATUS = {'TRACKING': 2, 'INITIALIZING': 1, 'LOST': 4}
 
-    chassis = node.get_latest('chassis/state', max_age=5.0)
-    out['chassis'] = chassis_state_to_dict(chassis[0]) if chassis else None
 
-    safety = node.get_latest('safety/state', max_age=5.0)
-    out['safety_state'] = safety[0].data if safety else None
+def _build_status() -> dict:
+    pose_msg = _latest('global_pose', 2.0)
+    pose = pose_stamped_to_dict(pose_msg) if pose_msg is not None else None
+    loc_msg = _latest('localization/status')
+    loc = localization_status_to_dict(loc_msg) if loc_msg is not None else {}
+    loc_state = loc.get('state') or getattr(_latest('localization/state'), 'data', '') or ''
+    conf = float(loc.get('confidence', 0.0) or 0.0)
+    cov = getattr(_latest('coverage/state'), 'data', '') or ''
+    job_state = _JOB_STATE.get(cov.upper(), 'idle')
+    mode = getattr(_latest('robot_mode'), 'data', '') or ''
+    nav_state = getattr(_latest('system/navigation_state'), 'data', '') or ''
+    ch = _latest('chassis/state')
 
-    return out
+    try:
+        nav_raw = ros_bridge.node.nav_status() or {}
+    except Exception:
+        nav_raw = {}
+    nav_active = nav_raw.get('state') in ('sending', 'running', 'canceling')
+
+    xy = {'x': pose['x'], 'y': pose['y'], 'yaw': pose['yaw'], 'yaw_deg': pose['yaw_deg']} \
+        if pose else {'x': 0.0, 'y': 0.0, 'yaw': 0.0, 'yaw_deg': 0.0}
+    server_online = ros_bridge.node.mapping_online()
+    is_mapping = server_online or 'mapping' in mode.lower() or 'mapping' in nav_state.lower()
+    sel = ms.selected() or ''
+    estop = bool(getattr(ch, 'estop_pressed', False)) if ch is not None else False
+    loc_ok = loc_state.upper() == 'TRACKING'
+
+    data = {
+        'linear_x': 0.0, 'angular_z': 0.0,
+        'uptime': int(time.time() - _started),
+        'message_count': 0,
+        'client_count': len(_clients),
+        'odom': {**xy, 'linear_actual': 0.0, 'angular_actual': 0.0, 'total_distance': 0.0},
+        'map_pose': {**xy, 'available': pose is not None},
+        'robot_mode': mode or ('mapping' if is_mapping else ('navigation' if nav_active else 'idle')),
+        'robot_status': 'ok',
+        'robot_status_reason': '',
+        'motion_state': 'moving' if nav_active or job_state == 'running' else 'stopped',
+        'robot_direction': '',
+        'ros2': {'running': ros_bridge.node is not None},
+        'nav': {
+            'strategy': 'action', 'active': nav_active,
+            'stage': nav_raw.get('state', 'idle'),
+            'goal_x': nav_raw.get('goal_x', 0), 'goal_y': nav_raw.get('goal_y', 0),
+            'distance': round(float(nav_raw.get('distance_remaining', 0.0)), 3),
+            'obstacle_detected': False, 'obstacle_distance': 0, 'obstacle_direction': '',
+            'progress': 100 if nav_raw.get('state') == 'succeeded' else 0,
+            'action_stage': nav_raw.get('state', ''), 'message': nav_raw.get('message', ''),
+        },
+        'slam': {'available': True, 'is_mapping': is_mapping, 'server_online': server_online},
+        'lift': {'state': 0},
+        'chassis_fb': {
+            'ctrl_fb': {'gear': 0, 'velocity': 0.0},
+            'bms_fb': {'soc': int(getattr(ch, 'battery_percent', 0) or 0),
+                       'voltage': float(getattr(ch, 'battery_voltage', 0.0) or 0.0),
+                       'charging': False},
+            'error_fb': {'error_fb_level': 1 if ch is not None and (ch.motor_fault or ch.error_code) else 0,
+                         'error_code': int(getattr(ch, 'error_code', 0) or 0)},
+        },
+        'selected_map': sel,
+        'selected_map_display_name': sel,
+        'origin_required': not loc_ok,
+        'estop_active': estop,
+        'map_view_yaw_deg': 0.0,
+        'vfd': {
+            'disc_rpm': _num('grinder/disc_rpm'), 'run_speed_rpm': _num('grinder/disc_rpm'),
+            'target_speed_rpm': 0, 'current_a': _num('grinder/vfd_current'),
+            'bus_voltage_v': _num('grinder/bus_voltage'),
+            'left_voltage_v': _num('grinder/left_voltage'), 'right_voltage_v': _num('grinder/right_voltage'),
+            'left_current_a': _num('grinder/left_current'), 'right_current_a': _num('grinder/right_current'),
+            'left_fault': _num('grinder/left_fault'), 'right_fault': _num('grinder/right_fault'),
+            'cmd': '', 'status': 'running' if _num('grinder/disc_rpm') else 'stopped',
+        },
+        'wheel_rpm': [float(_num('grinder/left_speed')), float(_num('grinder/right_speed'))],
+        'path_variant': 1,
+        'segment_progress': '',
+        'job_state': job_state,
+        'resume_pending': False,
+        'localization': {'state': _LOC_STATE.get(loc_state.upper(), 'unknown'),
+                         'source': loc.get('source', ''),
+                         'loc_status': _LOC_STATUS.get(loc_state.upper(), 0)},
+        'ndt_confidence': {'raw_score': round(conf, 3), 'confidence_percent': round(conf, 1),
+                           'start_navigation_allowed': loc_ok},
+        'grinder': {
+            'path_variant': 1, 'edge_sweep': False, 'working_width': 2.0, 'robot_width': 2.5,
+            'work_speed': 0.0, 'turn_speed': 0.0, 'obstacle_mode': 'stop', 'servo_mode': 'manual',
+            'segment_progress': '', 'job_state': job_state, 'resume_pending': False,
+            'ndt_confidence_raw': round(conf, 3), 'ndt_confidence_percent': round(conf, 1),
+            'start_navigation_allowed': loc_ok,
+            'full_path_pts': [], 'full_path_variant': 1, 'segment_labels': [], 'region_polygon': [],
+            'vfd_status': '', 'head_lift_state': 0, 'grinder_runtime_min': 0.0,
+            'grinder_wear_pct': 0.0, 'pressure_level': 0, 'current_pressure': 0.0,
+        },
+        'aux': {}, 'io': {}, 'region_stats': {},
+        'params_rev': 0,
+        'safety_state': getattr(_latest('safety/state'), 'data', '') or '',
+        'coverage_state': cov,
+    }
+    return _clean(data)
+
+
+def _clean(o):
+    if isinstance(o, float):
+        if math.isnan(o) or math.isinf(o):
+            return None
+        return round(o, 4)
+    if isinstance(o, dict):
+        return {k: _clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_clean(v) for v in o]
+    return o
+
+
+# ───────────────────────── 回复工具（对齐 WsResponder） ─────────────────────────
+class _Conn:
+    def __init__(self, ws: WebSocket):
+        self.ws = ws
+        self.lock = asyncio.Lock()
+        self.last_grid = None
+
+    async def send(self, msg: dict):
+        async with self.lock:
+            await self.ws.send_text(json.dumps(msg, ensure_ascii=False))
+
+    async def reply(self, action, status, data=None, request_id=None):
+        msg = {'action': action, 'status': status}
+        if data:
+            msg.update(data)
+        if request_id:
+            msg['request_id'] = request_id
+        await self.send(msg)
+
+    async def ok(self, action, message='', data=None, request_id=None):
+        payload = {'message': message} if message else {}
+        payload.update(data or {})
+        await self.reply(action, 'success', payload, request_id)
+
+    async def err(self, action, message, request_id=None):
+        await self.reply(action, 'error', {'message': message}, request_id)
+
+    async def push_status(self, data):
+        data['action'] = 'ws_status'
+        frame = ros_bridge.node.live_grid()
+        if frame is not None and frame[1] != self.last_grid:
+            grid, sequence = frame
+            self.last_grid = sequence
+            info = grid.info
+            # Android fetches /slam/map when a new full frame has no changed cells.
+            data['map_diff'] = {
+                'full': True, 'changed': [], 'seq': int(sequence * 1_000_000),
+                'w': info.width, 'h': info.height, 'res': info.resolution,
+                'ox': info.origin.position.x, 'oy': info.origin.position.y,
+            }
+        await self.send(data)
+
+
+# ───────────────────────── 指令处理 ─────────────────────────
+def _publish_twist(lx, az):
+    t = Twist()
+    t.linear.x = float(lx)
+    t.angular.z = float(az)
+    ros_bridge.node.cmd_vel_manual_pub.publish(t)
+
+
+async def _h_move(c: _Conn, m, rid):
+    try:
+        lx = float(m.get('linear_x', 0.0)); ly = float(m.get('linear_y', 0.0))
+        az = float(m.get('angular_z', 0.0))
+    except (TypeError, ValueError):
+        return await c.err('move', 'linear_x/angular_z 必须是数字', rid)
+    if not all(math.isfinite(v) for v in (lx, ly, az)) or abs(lx) > _SPEED_LIMIT_LINEAR or abs(az) > _SPEED_LIMIT_ANGULAR:
+        return await c.err('move', f'速度超限（线速度±{_SPEED_LIMIT_LINEAR}，角速度±{_SPEED_LIMIT_ANGULAR}）', rid)
+    try:
+        _publish_twist(lx, az)
+    except Exception as e:
+        return await c.err('move', f'ROS 不可用: {e}', rid)
+    await c.reply('move', 'moving', {'linear_x': lx, 'linear_y': ly, 'angular_z': az}, rid)
+
+
+async def _h_stop(c: _Conn, m, rid):
+    try:
+        _publish_twist(0.0, 0.0)
+    except Exception as e:
+        return await c.err('stop', f'ROS 不可用，请尝试重启 ROS: {e}', rid)
+    await c.reply('stop', 'stopped', {'linear_x': 0.0, 'angular_z': 0.0}, rid)
+
+
+async def _h_lift(c: _Conn, m, rid):
+    try:
+        cmd = int(m.get('cmd', 0))
+    except (TypeError, ValueError):
+        cmd = -1
+    if cmd not in (0, 1, 2):
+        return await c.err('lift', 'cmd must be 0(停止), 1(升起) or 2(下降)', rid)
+    try:
+        ros_bridge.node.publish_disc_lift(cmd)   # /grinder/disc_lift
+    except Exception as e:
+        return await c.err('lift', f'ROS 不可用: {e}', rid)
+    await c.ok('lift', data={'state': cmd}, request_id=rid)
+
+
+async def _h_status(c: _Conn, m, rid):
+    data = _build_status()
+    if rid:
+        data['request_id'] = rid
+    await c.push_status(data)
+
+
+async def _h_select_map(c: _Conn, m, rid):
+    name = m.get('name', '')
+    if not name:
+        return await c.err('select_map', '缺少地图名称', rid)
+    if not ms.exists(name):
+        return await c.err('select_map', f'地图 {name} 不存在', rid)
+    ms.select(name)
+    await c.ok('select_map', f'已切换到地图: {name}', {'name': name}, rid)
+
+
+_HANDLERS = {'move': _h_move, 'stop': _h_stop, 'lift': _h_lift,
+             'status': _h_status, 'select_map': _h_select_map}
+
+
+# ───────────────────────── 端点 ─────────────────────────
+async def _push_loop(c: _Conn):
+    while True:
+        await asyncio.sleep(PUSH_PERIOD)
+        await c.push_status(_build_status())
 
 
 @router.websocket('/ws')
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
-    period = 1.0 / _PUSH_HZ
+    c = _Conn(websocket)
+    _clients.add(c)
+    pusher = None
     try:
+        first = _build_status()
+        first['isfull'] = True
+        await c.push_status(first)
+        await c.send({'action': 'upgrade_status', 'update': {'status': 'idle'}})
+        pusher = asyncio.create_task(_push_loop(c))
         while True:
-            await websocket.send_text(json.dumps(_snapshot(), ensure_ascii=False))
-            await asyncio.sleep(period)
+            raw = await websocket.receive_text()
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                await c.err('unknown', '无效的 JSON 格式')
+                continue
+            action = msg.get('action')
+            rid = msg.get('request_id')
+            h = _HANDLERS.get(action)
+            if h is None:
+                await c.err(action or 'unknown', f'未知 action: {action}', rid)
+            else:
+                await h(c, msg, rid)
     except WebSocketDisconnect:
         pass
+    except Exception:
+        pass
+    finally:
+        _clients.discard(c)
+        if pusher:
+            pusher.cancel()

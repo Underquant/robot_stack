@@ -8,7 +8,7 @@
 
 mode=navigation：机器人栈全套（tf chassis lidar lio loc safety nav app），
                  使用当前选中的地图（/api/v1/slam/map/select）作为 PCD/MAP_YAML。
-mode=mapping   ：建图（tf lidar lio_map）。建图和导航互斥——有对方模块在跑就拒绝，
+mode=mapping   ：建图（tf chassis lidar lio_map safety）。建图和导航互斥——有对方模块在跑就拒绝，
                  这样不会出现两个 FAST-LIO 抢雷达端口、TF 打架（见 system_logic_review.md）。
 
 robot.sh 里 bridge 模块就是本服务自己：接口不会启停它，避免把自己停掉；
@@ -17,7 +17,9 @@ robot.sh 的位置：环境变量 RS_ROBOT_SH，默认 <仓库根>/scripts/robot
 """
 import asyncio
 import os
+import re
 import subprocess
+from collections import deque
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -29,7 +31,7 @@ from ..response import err_result, ok_result
 router = APIRouter(prefix='/api/v1/system')
 
 NAV_MODULES = ['tf', 'chassis', 'lidar', 'lio', 'loc', 'safety', 'nav', 'app']
-MAP_MODULES = ['tf', 'lidar', 'lio_map']
+MAP_MODULES = ['tf', 'chassis', 'lidar', 'lio_map', 'safety']
 KNOWN = {'tf', 'chassis', 'lidar', 'lio', 'lio_map', 'loc', 'nav', 'safety', 'app', 'rviz'}
 _lock = asyncio.Lock()
 
@@ -49,93 +51,107 @@ def _err(msg, code=400):
 def _run(args, timeout=240, extra_env=None):
     env = dict(os.environ)
     env.update(extra_env or {})
+    env.setdefault('LOG_ROOT', os.environ.get('RS_LOG_ROOT', os.path.expanduser('~/robot_logs')))
     p = subprocess.run(['bash', robot_sh(), *args], capture_output=True, text=True,
                        timeout=timeout, env=env)
-    return p.returncode, (p.stdout + p.stderr)[-4000:]
+    output = (p.stdout + p.stderr)[-4000:]
+    return p.returncode, re.sub(r'\x1b\[[0-9;]*m', '', output)
 
 
 def running_modules():
-    try:
-        _, out = _run(['status'], timeout=30)
-    except Exception:  # noqa: BLE001
-        return []
-    mods = []
-    for line in out.splitlines()[1:]:
-        parts = line.split()
-        if len(parts) >= 2 and parts[1] == 'running':
-            mods.append(parts[0])
-    return mods
+    code, out = _run(['status', '--plain'], timeout=15)
+    if code:
+        raise OSError(out)
+    return [module for module in out.splitlines() if module in KNOWN | {'bridge'}]
+
+
+def _valid_modules(modules):
+    return (isinstance(modules, list) and bool(modules)
+            and all(isinstance(m, str) and m in KNOWN for m in modules))
 
 
 @router.get('/status')
 async def status():
-    if not os.path.isfile(robot_sh()):
-        return _err(f'找不到 robot.sh: {robot_sh()}（用环境变量 RS_ROBOT_SH 指定）', 500)
-    mods = await asyncio.to_thread(running_modules)
+    try:
+        mods = await asyncio.to_thread(running_modules)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return _err(f'无法读取模块状态: {error}', 503)
     nav_on = any(m in mods for m in ('lio', 'loc', 'nav'))
     map_on = 'lio_map' in mods
     return ok_result({'running': mods, 'mode': 'mapping' if map_on else ('navigation' if nav_on else 'idle'),
                       'selected_map': ms.selected()})
 
 
+def _conflict(modules):
+    return 'lio_map' in modules and bool({'lio', 'loc', 'nav'}.intersection(modules))
+
+
+async def _change(command, modules, timeout):
+    if modules is not None and not _valid_modules(modules):
+        return _err('modules 需要非空有效模块列表（不含 bridge）')
+    async with _lock:
+        from . import mapping
+
+        try:
+            cur = await asyncio.to_thread(running_modules)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return _err(f'无法读取模块状态: {error}', 503)
+        if modules is None:
+            modules = [m for m in reversed(cur) if m != 'bridge']
+        modules = list(dict.fromkeys(modules))
+        if not modules:
+            return ok_result({}, '没有需要停止的模块')
+        if ({'lio_map', 'lidar', 'tf'}.intersection(modules)
+                and command != 'start' and mapping.is_saving()):
+            return _err('地图正在保存', 409)
+        if command != 'stop' and _conflict(set(modules) | set(cur)):
+            return _err('建图与导航互斥，请先停止当前模式', 409)
+        env = {}
+        if 'loc' in modules and command != 'stop' and (command == 'restart' or 'loc' not in cur):
+            name = ms.selected()
+            if not name:
+                return _err('还没选择地图，请先 /api/v1/slam/map/select')
+            files = ms.files_of(name)
+            if not all(os.path.isfile(files[k]) for k in ('pcd', 'yaml')):
+                return _err('选中的地图需要 PCD 和 YAML')
+            env = {'PCD': files['pcd'], 'MAP_YAML': files['yaml']}
+        if 'lio_map' in modules and (command == 'restart' or (command == 'start' and 'lio_map' not in cur)):
+            mapping.reset()
+        try:
+            code, out = await asyncio.to_thread(_run, [command, *modules], timeout, env)
+        except subprocess.TimeoutExpired:
+            return _err('操作超时，请用 /system/status 与 /system/log 查看', 504)
+        if code != 0:
+            return _err(out or f'{command} 失败', 409 if code == 3 else 500)
+        if command == 'stop' and 'lio_map' in modules:
+            mapping.clear_grid()
+    key = {'start': 'started', 'stop': 'stopped', 'restart': 'restarted'}[command]
+    return ok_result({key: modules, 'output': out})
+
+
 @router.post('/start')
 async def start(data: dict):
-    mode = data.get('mode')
     modules = data.get('modules')
     if modules is None:
-        if mode == 'navigation':
-            modules = NAV_MODULES
-        elif mode == 'mapping':
-            modules = MAP_MODULES
-        else:
-            return _err("需要 mode: 'navigation'|'mapping'，或显式 modules 列表")
-    bad = [m for m in modules if m not in KNOWN]
-    if bad:
-        return _err(f'未知模块: {bad}')
-    env = {}
-    if 'loc' in modules:
-        sel = ms.selected()
-        if not sel:
-            return _err('还没选择地图，请先 /api/v1/slam/map/select')
-        env['PCD'] = ms.files_of(sel)['pcd']
-        env['MAP_YAML'] = ms.files_of(sel)['yaml']
-    async with _lock:
-        cur = await asyncio.to_thread(running_modules)
-        if ('lio_map' in modules and any(m in cur for m in ('lio', 'loc', 'nav'))) or \
-                (any(m in modules for m in ('lio', 'loc', 'nav')) and 'lio_map' in cur):
-            return _err('建图与导航互斥：请先 /api/v1/system/stop 停掉对方', 409)
-        real = [m for m in modules if not (m == 'app' and 'app' in cur)]
-        try:
-            code, out = await asyncio.to_thread(_run, ['start', *real], 600, env)
-        except subprocess.TimeoutExpired:
-            return _err('启动超时（等待定位就绪可能需要较长时间），请用 /system/status 与 /system/log 查看', 504)
-    if code != 0:
-        return _err(f'启动失败: {out}', 500)
-    return ok_result({'started': real, 'output': out}, '已启动')
+        modules = {'navigation': NAV_MODULES, 'mapping': MAP_MODULES}.get(str(data.get('mode')))
+    if modules is None:
+        return _err('需要有效的 mode 或 modules')
+    return await _change('start', modules, 600)
 
 
 @router.post('/stop')
 async def stop(data: dict | None = None):
     modules = (data or {}).get('modules')
-    async with _lock:
-        if modules is None:
-            modules = [m for m in await asyncio.to_thread(running_modules) if m != 'bridge']
-        if not modules:
-            return ok_result({}, '没有需要停止的模块')
-        if 'bridge' in modules:
-            return _err('bridge 就是本接口服务自身，不能通过接口停止', 409)
-        code, out = await asyncio.to_thread(_run, ['stop', *modules], 120)
-    return ok_result({'stopped': modules, 'output': out}) if code == 0 else _err(out, 500)
+    if isinstance(modules, list) and 'bridge' in modules:
+        return _err('bridge 是当前接口服务', 409)
+    if modules == []:
+        return ok_result({}, '没有需要停止的模块')
+    return await _change('stop', modules, 360)
 
 
 @router.post('/restart')
 async def restart(data: dict):
-    modules = data.get('modules') or []
-    if not modules or 'bridge' in modules:
-        return _err('需要 modules，且不能包含 bridge（本服务自身）')
-    async with _lock:
-        code, out = await asyncio.to_thread(_run, ['restart', *modules], 600)
-    return ok_result({'output': out}) if code == 0 else _err(out, 500)
+    return await _change('restart', data.get('modules') or [], 600)
 
 
 @router.get('/log')
@@ -146,6 +162,8 @@ async def log(module: str, lines: int = 100):
     p = os.path.join(root, 'current', f'{module}.log')
     if not os.path.isfile(p):
         return _err('没有该模块日志', 404)
-    with open(p, encoding='utf-8', errors='replace') as f:
-        tail = f.readlines()[-max(1, min(lines, 1000)):]
-    return ok_result({'module': module, 'log': ''.join(tail)})
+    def tail():
+        with open(p, encoding='utf-8', errors='replace') as stream:
+            return ''.join(deque(stream, maxlen=max(1, min(lines, 1000))))
+
+    return ok_result({'module': module, 'log': await asyncio.to_thread(tail)})

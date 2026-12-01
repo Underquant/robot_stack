@@ -2,4 +2,4 @@ cd ~  #进入home目录
 mv .zsh_history .zsh_history_bad #移动.zsh_history文件至.zsh_history_bad （这里是指重命名）
 strings .zsh_history_bad > .zsh_history #strings 命令，输出.zsh_history_bad文件中的字符至.zsh_history中
 
-
+INFO:     192.168.1.8:48068 - "GET /api/v1/statistics/dashboard HTTP/1.1" 404 Not Found

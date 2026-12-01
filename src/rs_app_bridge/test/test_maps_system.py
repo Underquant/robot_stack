@@ -1,9 +1,10 @@
 """无 ROS 环境下的集成测试：登录、地图库、进程管理（用假的 robot.sh）。
 ros_bridge 用 monkeypatch 替成空实现，避免需要 rclpy。"""
-import os
+import base64
 import stat
-import sys
 import types
+from array import array
+from pathlib import Path
 
 import pytest
 
@@ -15,8 +16,8 @@ from PIL import Image  # noqa: E402
 FAKE_ROBOT = """#!/usr/bin/env bash
 STATE=${FAKE_STATE:?}
 case "$1" in
-  status) echo "模块 状态 日志"; [ -f $STATE ] && while read m; do echo "$m running x"; done < $STATE; exit 0;;
-  start) shift; for m in "$@"; do echo $m >> $STATE; done; echo "PCD=$PCD"; exit 0;;
+  status) [ -f "$STATE" ] && cat "$STATE"; exit 0;;
+  start|restart) shift; for m in "$@"; do grep -qx "$m" "$STATE" 2>/dev/null || echo "$m" >> "$STATE"; done; echo "PCD=$PCD"; exit 0;;
   stop) shift; if [ $# -eq 0 ]; then rm -f $STATE; else for m in "$@"; do sed -i "/^$m$/d" $STATE; done; fi; exit 0;;
 esac
 """
@@ -39,10 +40,30 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv('FAKE_STATE', str(tmp_path / 'state'))
     monkeypatch.setenv('RS_APP_BRIDGE_DB', str(tmp_path / 'u.db'))
     from rs_app_bridge import auth_store
-    auth_store._store = None if hasattr(auth_store, '_store') else None
-    fake = types.SimpleNamespace(start=lambda: None, stop=lambda: None)
-    import rs_app_bridge.ros_bridge as rb
-    monkeypatch.setattr(rb, 'ros_bridge', fake, raising=False)
+    from rs_app_bridge.ros_bridge import ros_bridge
+
+    monkeypatch.setattr(auth_store, '_store', None)
+    monkeypatch.setattr(ros_bridge, 'start', lambda: None)
+    monkeypatch.setattr(ros_bridge, 'stop', lambda: None)
+    grid = types.SimpleNamespace(
+        data=array('b', [-1, 0, 100, 0]),
+        info=types.SimpleNamespace(width=2, height=2, resolution=0.05,
+                                   origin=types.SimpleNamespace(position=types.SimpleNamespace(x=-2., y=1.))))
+    node = types.SimpleNamespace(
+        clear_grid=lambda: None,
+        mapping_online=lambda: False,
+        live_grid=lambda: (grid, 1.0),
+        get_latest=lambda *_args, **_kwargs: None,
+        nav_status=lambda: {'state': 'idle'},
+        count_subscribers=lambda _topic: 1,
+        cmd_vel_manual_pub=types.SimpleNamespace(publish=lambda _msg: None),
+        initialpose_pub=types.SimpleNamespace(publish=lambda _msg: None),
+        publish_motor_reset=lambda _value: None, publish_disc_speed=lambda _value: None,
+        publish_disc_switch=lambda _value: None, publish_light=lambda _value: None,
+        publish_disc_lift=lambda _value: None, call_trigger=lambda *_args: (True, 'ok'),
+        send_nav_goal=lambda *_args: (True, 'ok'), cancel_nav_goal=lambda: (True, 'ok'),
+    )
+    monkeypatch.setattr(ros_bridge, '_node', node)
     from rs_app_bridge.app import create_app
     with TestClient(create_app()) as c:
         yield c
@@ -87,3 +108,153 @@ def test_start_navigation_needs_map_and_is_exclusive_with_mapping(client):
 
 def test_cannot_stop_bridge(client):
     assert client.post('/api/v1/system/stop', json={'modules': ['bridge']}).status_code == 409
+
+
+def test_app_grid_wire_format_and_websocket(client):
+    fixture_image = Image.new('L', (2, 2))
+    fixture_image.putdata((0, 254, 205, 254))
+    listing = client.get('/api/v1/slam/maps').json()['data']
+    fixture_image.save(Path(listing['maps_dir']) / 'map_a/map_a.pgm')
+
+    for route, params in (('map', {}), ('map/nav', {'name': 'map_a'})):
+        response = client.get(f'/api/v1/slam/{route}', params=params)
+        grid = response.json()['data']
+        assert (grid['width'], grid['height']) == (2, 2)
+        assert base64.b64decode(grid['data']) == bytes((100, 0, 255, 0))
+    with client.websocket_connect('/ws') as ws:
+        status = ws.receive_json()
+        assert status['action'] == 'ws_status'
+        assert status['map_diff']['full'] and status['map_diff']['changed'] == []
+        assert ws.receive_json()['action'] == 'upgrade_status'
+
+
+def test_repeat_start_and_invalid_module_lists(client):
+    url = '/api/v1/system'
+    for _ in range(2):
+        assert client.post(url + '/start', json={'modules': ['tf', 'tf']}).status_code == 200
+    assert client.get(url + '/status').json()['data']['running'] == ['tf']
+    for fields in (['unknown'], ['lio_map', 'lio'], [{'module': 'tf'}], 'tf', []):
+        assert client.post(url + '/start', json={'modules': fields}).status_code in (400, 409)
+
+
+def test_android_account_session(client):
+    login = client.post('/api/v1/auth/login', json={'username': 'admin', 'password': 'admin'})
+    headers = {'Authorization': 'Bearer ' + login.json()['data']['token']}
+    assert client.get('/api/v1/auth/me', headers=headers).json()['data']['user']['id'] > 0
+    assert client.put('/api/v1/auth/password', headers=headers,
+                      json={'old_password': 'admin', 'new_password': 'new'}).status_code == 200
+    assert client.post('/api/v1/auth/logout', headers=headers).status_code == 200
+    assert client.get('/api/v1/auth/me', headers=headers).status_code == 401
+
+
+def test_every_registered_http_operation(client, monkeypatch):
+    from collections import Counter
+
+    from rs_app_bridge.routes import calib
+
+    monkeypatch.setattr(calib._job, 'start', lambda _path: (True, 'started'))
+    monkeypatch.setattr(calib._job, 'abort', lambda: (True, 'stopped'))
+    cases = [
+        ('GET', '/health/live', 200),
+        ('GET', '/health/ready', 200),
+        ('GET', '/api/v1/health/live', 200),
+        ('GET', '/api/v1/health/ready', 200),
+        ('POST', '/api/v1/auth/login', 401, {'username': 'unknown', 'password': 'wrong'}),
+        ('GET', '/api/v1/auth/me', 401),
+        ('POST', '/api/v1/auth/logout', 200),
+        ('PUT', '/api/v1/auth/password', 401, {}),
+        ('GET', '/api/v1/system/status', 200),
+        ('GET', '/api/v1/system/log?module=loc', 404),
+        ('POST', '/api/v1/system/start', 200, {'modules': ['tf']}),
+        ('POST', '/api/v1/system/restart', 200, {'modules': ['tf']}),
+        ('POST', '/api/v1/system/stop', 200, {}),
+        ('POST', '/api/v1/slam/start', 200),
+        ('POST', '/api/v1/slam/stop', 200),
+        ('POST', '/api/v1/slam/save', 409),
+        ('GET', '/api/v1/slam/save/status', 200),
+        ('GET', '/api/v1/slam/status', 200),
+        ('GET', '/api/v1/slam/map', 200),
+        ('GET', '/api/v1/slam/maps', 200),
+        ('GET', '/api/v1/slam/map/detail?name=map_a', 200),
+        ('GET', '/api/v1/slam/map/nav?name=map_a', 200),
+        ('GET', '/api/v1/slam/map/thumbnail?name=map_a', 200),
+        ('GET', '/api/v1/slam/map/pointcloud?name=map_a', 200),
+        ('GET', '/api/v1/slam/map/select?name=map_a', 200),
+        ('POST', '/api/v1/slam/map/select', 200, {'name': 'map_b'}),
+        ('PUT', '/api/v1/slam/map/rename?old_name=map_a&new_name=renamed', 200),
+        ('DELETE', '/api/v1/slam/map?name=renamed', 200),
+        ('POST', '/api/v1/slam/map/generate-all-thumbnails', 200),
+        ('POST', '/api/v1/slam/map/auto-gen', 501),
+        ('POST', '/api/v1/slam/map/add-start-end', 501),
+        ('POST', '/api/v1/slam/map/erase', 501),
+        ('GET', '/api/v1/slam/map/boundary', 501),
+        ('POST', '/api/v1/slam/origin', 200, {'x': 1, 'y': 2, 'theta': 0}),
+        ('POST', '/api/v1/slam/origin/auto', 200),
+        ('GET', '/api/v1/slam/tf_pose', 200),
+        ('GET', '/api/v1/slam/scan', 200),
+        ('GET', '/api/v1/nav/status', 200),
+        ('POST', '/api/v1/nav/goal', 200, {'x': 1, 'y': 2, 'theta': 0}),
+        ('POST', '/api/v1/nav/cancel', 200),
+        ('GET', '/api/v1/region/current', 200),
+        ('POST', '/api/v1/region/selected', 200, {}),
+        ('DELETE', '/api/v1/region/selected', 200),
+        ('POST', '/api/v1/region/start', 200),
+        ('POST', '/api/v1/region/stop', 200),
+        ('POST', '/api/v1/region/abort', 200),
+        ('POST', '/api/v1/region/obstacle-mode', 200, {}),
+        ('POST', '/api/v1/region/servo-mode', 200, {}),
+        ('GET', '/api/v1/path/variants', 200),
+        ('GET', '/api/v1/segment_progress', 200),
+        ('GET', '/api/v1/status', 200),
+        ('GET', '/api/v1/mode', 200),
+        ('POST', '/api/v1/mode', 200),
+        ('POST', '/api/v1/move', 200, {'linear_x': 0, 'angular_z': 0}),
+        ('POST', '/api/v1/stop', 200),
+        ('POST', '/api/v1/motor/reset', 200, {'side': 'both'}),
+        ('POST', '/api/v1/vfd/cmd', 200, {'cmd': 'stop'}),
+        ('POST', '/api/v1/vfd/speed', 200, {'speed': 0}),
+        ('POST', '/api/v1/vfd/freq', 200),
+        ('GET', '/api/v1/vfd/status', 200),
+        ('GET', '/api/v1/lift/status', 200),
+        ('POST', '/api/v1/lift/control', 200),
+        ('POST', '/api/v1/aux/control', 200, {'device': 'light', 'on': False}),
+        ('GET', '/api/v1/aux/status', 200),
+        ('POST', '/api/v1/robot/lidar-offset-calib/start', 200),
+        ('GET', '/api/v1/robot/lidar-offset-calib/status', 200),
+        ('POST', '/api/v1/robot/lidar-offset-calib/abort', 200),
+        *[(method, f'/api/v1/map/{resource}', 501)
+          for resource in ('landmarks', 'areas') for method in ('GET', 'POST', 'PUT', 'DELETE')],
+    ]
+    for method, url, expected, *body in cases:
+        response = client.request(method, url, json=body[0] if body else None)
+        assert response.status_code == expected, (method, url, response.text)
+    openapi = client.get('/openapi.json').json()
+    registered = Counter((method.upper(), path) for path, operations in openapi['paths'].items()
+                         for method in operations)
+    exercised = Counter((method, url.partition('?')[0]) for method, url, *_ in cases)
+    assert exercised == registered
+
+
+def test_large_grid_preserves_thin_obstacles_and_top_row_origin(monkeypatch):
+    from rs_app_bridge import grid_map
+
+    monkeypatch.setattr(grid_map, '_MAX_CELLS', 4)
+    grid = grid_map.encode_grid(bytes((0, 100, 255, 0, 0, 255, 255, 255, 255, 0, 0, 255)),
+                                3, 4, 0.05, 1.0, 2.0)
+    assert (grid['width'], grid['height'], grid['resolution']) == (2, 2, 0.1)
+    assert grid['origin_y'] == pytest.approx(2.05)
+    assert base64.b64decode(grid['data']) == bytes((100, 255, 0, 255))
+
+
+def test_saved_map_supports_legacy_filenames(client):
+    root = Path(client.get('/api/v1/slam/maps').json()['data']['maps_dir'])
+    directory = root / 'legacy'
+    directory.mkdir()
+    (directory / 'map.pcd').write_bytes(b'PCD')
+    (directory / 'map.yaml').write_text('image: map.pgm\nresolution: 0.05\norigin: [0, 0, 0]\n')
+    Image.new('L', (3, 2), 254).save(directory / 'map.pgm')
+
+    saved = client.get('/api/v1/slam/map/nav', params={'name': 'legacy'}).json()['data']
+    assert (saved['width'], saved['height']) == (3, 2)
+    assert base64.b64decode(saved['data']) == bytes(6)
+    assert client.get('/api/v1/slam/map/pointcloud', params={'name': 'legacy'}).content == b'PCD'

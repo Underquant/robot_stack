@@ -46,7 +46,9 @@ async def get_mode():
     node = ros_bridge.node
     cov = node.get_latest('coverage/state', max_age=5.0)
     nav_state = node.get_latest('system/navigation_state', max_age=10.0)
-    if cov and cov[0].data == 'RUNNING':
+    if node.mapping_online():
+        mode = 'mapping'
+    elif cov and cov[0].data == 'RUNNING':
         mode = 'region_grinding'
     elif nav_state and nav_state[0].data == 'RUNNING':
         mode = 'navigation'

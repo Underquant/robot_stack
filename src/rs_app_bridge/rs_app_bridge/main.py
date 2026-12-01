@@ -10,7 +10,7 @@ import uvicorn
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--host', default='0.0.0.0')
-    parser.add_argument('--port', type=int, default=8080)
+    parser.add_argument('--port', type=int, default=8000)
     parser.add_argument('--log-level', default='info')
     # 允许 ros2 run 额外传 --ros-args ... 而不报错（rclpy 内部自己会再解析一次）
     args, _unknown = parser.parse_known_args()
