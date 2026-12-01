@@ -9,7 +9,7 @@
 #   scripts/robot.sh net                 检查雷达网络（IP / 端口 / 连通性 / 残留进程）
 #   scripts/robot.sh mapping             建图（tf + lidar + lio_map）
 #
-# 模块：tf chassis lidar lio lio_map loc nav safety app rviz
+# 模块：tf chassis lidar lio lio_map loc nav safety app(mission+coverage) bridge(App接口服务) rviz
 # 配置：scripts/robot.env（可用环境变量覆盖，例如 PCD=... scripts/robot.sh start）
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -104,7 +104,10 @@ EOF
     app) cat <<EOF
 ros2 run rs_mission mission_manager
 ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-file $S_NAV/config/coverage.yaml
-ros2 run rs_app_bridge app_bridge --host 0.0.0.0 --port ${APP_BRIDGE_PORT:-8080}
+EOF
+;;
+    bridge) cat <<EOF
+env WS=$WS RS_MAPS_DIR=$WS/maps RS_ROBOT_SH=$WS/scripts/robot.sh RS_LOG_ROOT=$LOG_ROOT ros2 run rs_app_bridge app_bridge --host 0.0.0.0 --port ${APP_BRIDGE_PORT:-8080}
 EOF
 ;;
     rviz) cat <<EOF
@@ -115,9 +118,9 @@ EOF
   esac
 }
 
-ALL_NAV=(tf chassis lidar lio loc safety nav app)
+ALL_NAV=(tf chassis lidar lio loc safety nav app bridge)
 ALL_MAP=(tf lidar lio_map)
-KNOWN=(tf chassis lidar lio lio_map loc nav safety app rviz)
+KNOWN=(tf chassis lidar lio lio_map loc nav safety app bridge rviz)
 
 pidfile() { echo "$RUN_DIR/$1.pid"; }
 logfile() { echo "$RUN_DIR/$1.log"; }

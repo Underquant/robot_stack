@@ -1,0 +1,26 @@
+[Unit]
+Description=robot_stack App 接口服务（登录/地图库/进程管理；其余节点由 App 调接口拉起）
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+# 按实际修改：运行用户、仓库路径（WS）
+User=%USER%
+Environment=WS=/home/%USER%/robot_stack
+Environment=HOME=/home/%USER%
+WorkingDirectory=/home/%USER%/robot_stack
+# 只拉起 bridge；robot.sh 内部会 source ROS 与 install/setup.bash
+ExecStart=/bin/bash -lc '/home/%USER%/robot_stack/scripts/robot.sh start bridge && exec tail -f /home/%USER%/robot_logs/current/bridge.log'
+ExecStop=/bin/bash -lc '/home/%USER%/robot_stack/scripts/robot.sh stop'
+Restart=on-failure
+RestartSec=10
+# 子进程是 robot.sh 自己 setsid 出来的，不让 systemd 在 stop 时误杀整个 cgroup 之外的东西
+KillMode=process
+# 避免建图进程 OOM 时把整个服务拆掉（参考 lk_Ros2grinder 的做法）
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

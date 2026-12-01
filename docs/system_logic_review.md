@@ -112,6 +112,15 @@ FAST-LIO→lio_bridge→relocalization 整条链路）。等接口联调完、�
 - 建图/导航模式互斥保护（等 App 侧确认模式切换的触发方式后一起做）；
 - 避障（`enable_collision_monitor`）的点云延迟根因排查。
 
+## 七、2026-12-01 后续更新（登录 / 地图库 / 进程管理）
+
+- **互斥保护**：第二节指出的"建图与导航无互斥"，通过 App 接口启停时已加检查
+  （`routes/system.py`，409）；直接命令行起停仍无保护。
+- **谁来起其它节点**：`robot.sh` 的 `app` 拆成 `app` 与 `bridge`；开机只需要起 `bridge`，
+  其余由 App 调 `/api/v1/system/start` 拉起。这也让"开机自启动"的范围缩到一个服务——
+  systemd 单元只需要 `robot.sh start bridge`，单元已写在 `deploy/robot-stack-bridge.service`，未在真机验证。
+- 其余缺口（systemd 单元、避障）状态不变。
+
 ## 六、接口桥接（`rs_app_bridge`）接入位置
 
 新增的 `rs_app_bridge` 包跟着 `app` 模块一起启动（`robot.sh`/`system.sh`/

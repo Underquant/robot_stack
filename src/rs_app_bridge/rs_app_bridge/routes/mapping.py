@@ -8,13 +8,10 @@
   GET  /api/v1/slam/save/status    保存进度：读保存结果                     -> slam_save_status
   GET  /api/v1/slam/map            实时地图：读 /map                        -> slam_map
 
-robot_stack 的建图是单独的 launch 文件（mapping.launch.py），不是运行时指令
-（没有 0x1301/0x1302/0x1303 这套协议，也没有在导航栈运行时"切换到建图模式"的
-服务）。启停建图本质是起停一个独立的进程组，这件事不适合由常驻的 FastAPI
-进程自己 fork 子进程来做（权限、日志、生命周期管理都更适合交给进程管理器），
-所以这里不假装能"一键开始建图"，而是如实告知需要走哪个命令，并把"保存地图"
-这个唯一的运行时服务（lio_bridge 建图模式下提供的 /save_map Trigger）接好——
-这是建图流程里真正可以从 App 触发的部分。
+robot_stack 的建图是独立进程组（robot.sh mapping 模块），没有旧架构的
+0x1301~0x1303 协议。start/stop 通过 routes/system.py 调 robot.sh 起停
+tf + lidar + lio_map；save 调 lio_bridge 的 /save_map Trigger，保存后新图
+出现在 /api/v1/slam/maps 列表里。建图与导航互斥，由 system.py 检查。
 """
 import asyncio
 
@@ -25,9 +22,6 @@ from ..ros_bridge import ros_bridge
 
 router = APIRouter(prefix='/api/v1/slam')
 
-_HOW_TO_START = ('robot_stack 的建图是独立进程（ros2 launch rs_bringup mapping.launch.py '
-                 '或 scripts/robot.sh mapping），不是导航栈运行时可切换的指令；'
-                 '请通过系统管理层（而不是本接口）拉起对应的 launch/脚本。')
 
 
 @router.get('/status')
@@ -43,12 +37,20 @@ async def slam_status():
 
 @router.post('/start')
 async def slam_start():
-    return err_result(_HOW_TO_START)
+    """开始建图 = 启动 mapping 模式（tf lidar lio_map），与导航互斥。"""
+    from .system import start
+    return await start({'mode': 'mapping'})
 
 
 @router.post('/stop')
-async def slam_stop():
-    return err_result(_HOW_TO_START)
+async def slam_stop(save: bool = False):
+    """停止建图。save=true 先保存再停；默认不保存（接口清单：停止建图（不保存））。"""
+    from .system import stop
+    if save:
+        ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'save_map', 60.0)
+        if not ok:
+            return err_result(f'保存失败，未停止建图：{message}')
+    return await stop({'modules': ['tf', 'lidar', 'lio_map']})
 
 
 @router.post('/save')

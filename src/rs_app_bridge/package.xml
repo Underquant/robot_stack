@@ -19,9 +19,9 @@
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>nav2_msgs</exec_depend>
   <exec_depend>rs_interfaces</exec_depend>
-  <exec_depend>python3-fastapi</exec_depend>
-  <exec_depend>python3-uvicorn</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-pil</exec_depend>
+  <!-- fastapi / uvicorn 通过 scripts/setup_deps.sh 的 pip 安装，不走 rosdep -->
   <test_depend>python3-pytest</test_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

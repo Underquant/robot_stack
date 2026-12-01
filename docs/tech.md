@@ -725,7 +725,7 @@ write_rate × 0.04 + poll_rate × 0.04 < 0.8   （留 20% 余量给故障码/诊
 | RViz | 不在机载运行，放远端 PC（同 `ROS_DOMAIN_ID`，关闭 `ROS_LOCALHOST_ONLY`） |
 | 内存 | 先验地图体素 0.25；FAST-LIO 局部立方体 200 m |
 | CPU 绑核 | 可将 `fastlio_mapping` 绑 A76 大核（`taskset -c 4-7`） |
-| 自启动 | 建议用 systemd 调用 `src/rs_bringup/scripts/system.sh ...`；**仓库里目前没有现成的 `.service` 文件，这是设计意图，尚未落地**，交付前需要单独补一个（参考 `src/lk_Ros2grinder/robot-controller/deploy/robot-controller.service` 的写法） |
+| 自启动 | 建议用 systemd 调用 `src/rs_bringup/scripts/system.sh ...`；已提供 `deploy/robot-stack-bridge.service`（只拉起 `bridge`，其余由 App 调接口起），安装步骤见 `deploy/README.md`；**未在真机验证** |
 
 验收：`top -H` 记录各进程 CPU；往返 30 min z 漂移；`/localization/state` 长时间 `TRACKING`；无 `LIO falling behind`；无"原地摆动不收敛"现象。
 
@@ -841,23 +841,29 @@ small_gicp 整条定位链路，直接用 Gazebo 的 `/ground_truth/odom` 当
 真实 Livox 点云差异大，KISS-Matcher 全局初始化经常收不到足够内点，这一轮的目标
 是把 App 接口跑通，不是验证定位算法鲁棒性，没必要被这个拖慢。
 
-### 16.4 新增 `rs_app_bridge`：App 接口桥接层
-新增独立 ROS2 包 `rs_app_bridge`：FastAPI（HTTP + WebSocket）+ 内部 rclpy
-节点常驻进程，参考 `lk_Ros2grinder/robot-controller` 的实现方式，但目标
-话题/服务/action 全部对接 robot_stack 自己的实现，不复用旧架构的
-`sbRosPackage`/`0x1301~0x1509` cmd_id 协议。只实现《App接口联调清单》里
-"驱动ROS"的条目，业务系统（登录/任务库/统计/日志等）不在范围内。
+### 16.4 新增 `rs_app_bridge`：App 接口服务
+独立 ROS2 包：FastAPI（HTTP + WebSocket）+ 内部 rclpy 节点常驻进程，参考
+`lk_Ros2grinder/robot-controller`，但对接 robot_stack 自己的话题/服务/action，不复用旧的
+`0x1301~0x1509` 协议。包含：
+- **登录**（`routes/auth.py`，SQLite 账户库，默认 admin/admin，命令行 `user_admin` 管理账号）；
+- **地图库**（`routes/maps.py`，读 `$WS/maps/<name>/<name>.{pcd,pgm,yaml}`：列表/详情/缩略图/选择/改名/删除）；
+- **进程管理**（`routes/system.py`，包装 `scripts/robot.sh`：一键启动建图/导航、停止、状态、日志；
+  建图与导航互斥）；
+- 驱动 ROS 的各路由：定位、导航、区域作业、底盘/磨盘、雷达标定（包装 `tools/calib`）、状态、WS。
 
-覆盖范围、每个接口对应的真实 ROS 话题/服务、以及明确标注"不支持"的条目
-（运行时切地图、原子级分段进度百分比、任意多边形选区等），完整对照表见
+`robot.sh` 的 `app` 模块拆成 `app`（mission_manager + coverage_node）与 `bridge`（本服务），
+这样接口可以启停 `app` 而不会把自己停掉。完整接口、操作流程、环境变量与排障见
 [`rs_app_bridge.md`](rs_app_bridge.md)。
 
+**验证状态**：地图库/进程管理/建图启停这批接口只做了语法和路由冲突检查，
+**尚未在带 ROS 的真机或仿真环境里运行验证**。
+
 ### 16.5 本次没有动的已知缺口
-- 开机自启动 systemd 单元（见第 13 节表格的更正说明）；
-- 建图/导航模式互斥保护（两个 launch 文件可以被同时跑起来，没有互斥检查，
-  纯靠操作流程避免）；
-- 地图文件管理（增删查改/缩略图/标记点/区域）——robot_stack 没有这层服务，
-  地图就是 `pcd_path`/`map_yaml` 两个启动参数指向的文件，不是"地图库"。
+- 建图/导航互斥：**只在通过 App 接口启停时有检查**（`system.py` 返回 409）；
+  直接手敲 `ros2 launch` 或 `robot.sh` 仍无保护；
+- 地图的标记点/作业区域/擦除/自动生成（`/map/landmarks`、`/map/areas`、`erase` 等）——
+  robot_stack 没有这层数据，接口返回 501；
+- 除登录外，其它接口没有 token / 角色校验。
 
 ---
 

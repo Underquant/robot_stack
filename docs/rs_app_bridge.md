@@ -1,66 +1,101 @@
-# rs_app_bridge
+# rs_app_bridge —— App 接口服务（登录 / 地图库 / 进程管理 / 机器人控制）
 
-App 接口联调桥接层：FastAPI（HTTP + WebSocket）+ rclpy，常驻进程，参考
-`lk_Ros2grinder/robot-controller` 的实现方式（FastAPI 常驻 + 内部 ROS2 桥接节点），
-但目标话题/服务/action 全部对接 robot_stack 自己的实现，不复用旧架构的
-`sbRosPackage`/`0x1301~0x1509` cmd_id 协议。
+FastAPI（HTTP + WebSocket）+ rclpy，常驻进程，默认监听 `0.0.0.0:8080`。
+App 只需要连这一个服务：登录 → 看地图 → 一键拉起建图/导航 → 控制作业。
 
-## 范围边界
+## 一、从连上到跑起来（操作流程）
 
-只实现《App接口联调清单(接口清单).csv》里"对接ROS"列标注"驱动ROS"的条目。
-"无关ROS"（登录鉴权、任务库增删改查、统计报表、日志、WiFi、相机、变频器等）
-的条目不在本包范围——那些是业务系统/云端平台的职责，robot_stack 本身不持有
-用户、任务、日志这些业务数据。
-
-## 对照表（节选，完整对照见各 route 文件头部注释）
-
-| 接口清单条目 | 本包实现 | 说明 |
-|---|---|---|
-| `GET /api/v1/slam/status` | `routes/mapping.py` | 无专用建图状态话题，返回导航栈状态 |
-| `POST /api/v1/slam/start`\|`stop` | `routes/mapping.py` | **不支持**：建图是独立 launch 进程，不是运行时指令 |
-| `POST /api/v1/slam/save` | `routes/mapping.py` | 接 `/save_map` Trigger（真实可用） |
-| `GET /api/v1/slam/map` | `routes/mapping.py` | **不支持**：OccupancyGrid 太大，不适合塞 REST |
-| `GET /api/v1/slam/map/select` | `routes/localization.py` | **不支持**：地图是启动参数，不支持运行时切换 |
-| `POST /api/v1/slam/origin` | `routes/localization.py` | 发 `/initialpose`，真实可用 |
-| `POST /api/v1/slam/origin/auto` | `routes/localization.py` | 接 `/relocalization/correct`，语义不完全等价，见注释 |
-| `GET /api/v1/slam/tf_pose` | `routes/status.py` | 用 `/global_pose` 代替旧话题 `/odom_base` |
-| `GET /api/v1/slam/scan` | `routes/localization.py` | **不支持**：点云数据建议走专门通道，不走 REST |
-| `GET /api/v1/nav/status`\|`POST .../goal`\|`.../cancel` | `routes/navigation.py` | 接标准 Nav2 `NavigateToPose` action |
-| `POST /api/v1/region/selected` | `routes/region.py` | 接 `coverage/plan_from_pose`，只支持矩形，不支持任意多边形 |
-| `DELETE /api/v1/region/selected` | `routes/region.py` | 接 `coverage/clear_region` |
-| `GET /api/v1/region/current` | `routes/region.py` | 读 `coverage/state` + `coverage/active` |
-| `POST /api/v1/region/start`\|`stop`\|`abort` | `routes/region.py` | 接 `coverage/start`\|`pause`\|(`pause`+`clear_region`) |
-| `POST /api/v1/region/obstacle-mode`\|`servo-mode` | `routes/region.py` | **不生效**：无对应运行时话题，仅记录 |
-| `GET /api/v1/path/variants`\|`variant-info` | `routes/region.py` | **不支持**：路径是算法自动求解，没有预置方案列表 |
-| `GET /api/v1/segment_progress` | `routes/region.py` | 无百分比进度，只有整体状态 |
-| `GET /api/v1/status` | `routes/status.py` | 聚合定位/清扫/导航栈/底盘/安全状态 |
-| `GET/POST /api/v1/mode` | `routes/status.py` | 只读（推断值），**不支持**写入 |
-| `WS /ws` | `routes/ws.py` | 5Hz 推送位姿/定位/清扫/任务/底盘/安全快照 |
-| `POST /api/v1/move`\|`/stop` | `routes/chassis.py` | 发 `/cmd_vel_joy`（twist_mux 优先级 100，走 safety_guard 保护，不绕过安全层） |
-| `POST /api/v1/motor/reset` | `routes/chassis.py` | 接 `/grinder/reset`（grinder_remote.py 已有订阅，1=左 2=右） |
-| `POST/GET /api/v1/vfd/cmd`\|`speed`\|`status` | `routes/chassis.py` | 接 `/grinder/disc_speed`\|`disc_switch`（真实话题名，和参考项目文档里的 `/vfd/*` 不同） |
-| `POST /api/v1/vfd/freq` | `routes/chassis.py` | **不支持**：grinder_remote 只接受 RPM 指令，没有独立频率话题 |
-| `POST/GET /api/v1/lift/status`\|`control` | `routes/chassis.py` | **不支持**：没有独立升降平台硬件；磨盘升降走 `aux/control` 的 `grind_lift` |
-| `POST/GET /api/v1/aux/control`\|`status` | `routes/chassis.py` | 只接 `light`（`/grinder/light`）和 `grind_lift`（`/grinder/disc_lift`）；`water`/`fan` 无对应硬件 |
-| `POST/GET /api/v1/robot/lidar-offset-calib/*` | `routes/calib.py` | 不是参考项目那套实时双步协议，是把 `tools/calib/calib_record.sh`（离线录包+求解，约 2 分钟）包成子进程管理+状态查询；求解结果是否写回 `mount.yaml` 需要人工用 `calib_solve.py --apply` 确认，不自动应用 |
-| 地图文件管理（增删查改/缩略图/标记点/区域） | 未实现 | robot_stack 没有地图文件服务层（`maps_dir` 读写），需要先在 robot_stack 侧补一个地图文件管理节点才有可对接的 ROS 侧实现——这是本次仍未覆盖的唯一一组 |
-| 业务系统（auth/tasks/config/statistics/log/system/camera/ros 管理） | 不在范围内 | 接口清单标注"无关ROS"，由云端平台负责 |
-
-## 运行
+只有这个服务（`bridge` 模块）需要人工/开机先起来，其余节点都由它拉起：
 
 ```bash
-colcon build --packages-select rs_app_bridge
-source install/setup.bash
-ros2 run rs_app_bridge app_bridge --host 0.0.0.0 --port 8080
+scripts/robot.sh start bridge          # 或：ros2 run rs_app_bridge app_bridge
 ```
 
-依赖 `fastapi`、`uvicorn`（python3-fastapi/python3-uvicorn，`scripts/setup_deps.sh`
-需要补充安装这两个 apt/pip 包，本次未改 `setup_deps.sh`，请在实际部署前确认）。
+之后 **App 端按这个顺序调接口**：
 
-## 已知限制
+| 步骤 | 接口 | 说明 |
+|---|---|---|
+| 1 登录 | `POST /api/v1/auth/login` `{username,password}` | 默认账号 `admin/admin`，首次登录后改密 |
+| 2 看地图 | `GET /api/v1/slam/maps` | 地图列表 + 当前选中 |
+| 3a 建图 | `POST /api/v1/slam/start` → 遥控走一圈（`/move`） → `POST /api/v1/slam/save` → `POST /api/v1/slam/stop` | 建完新图自动出现在列表里 |
+| 3b 导航 | `GET /api/v1/slam/map/select?name=<图>` → `POST /api/v1/system/start` `{"mode":"navigation"}` | 拉起 tf/chassis/lidar/lio/loc/safety/nav/app |
+| 4 等就绪 | `GET /api/v1/status` 看 `localization.state=="TRACKING"`、`confidence` | 没就绪前下发作业会被拒 |
+| 5 必要时给初始位姿 | `POST /api/v1/slam/origin` `{x,y,theta}` | 对应 `/initialpose` |
+| 6 作业 | `POST /api/v1/region/selected` → `/region/start` / `/stop` / `/abort`；或 `/nav/goal` | |
+| 7 实时状态 | `WS /ws`（5 Hz） | 位姿/定位/清扫/任务/底盘/安全 |
+| 8 停止 | `POST /api/v1/system/stop` | 不带模块 = 停掉全部（不会停掉本服务） |
 
-- 单进程内一个 rclpy 节点常驻，没有做多副本/高可用；
-- WebSocket 推送是轮询缓存值，不是按话题更新事件驱动，默认 5Hz，和 App 需要的
-  刷新率如果不一致，调 `routes/ws.py` 的 `_PUSH_HZ`；
-- 没有做鉴权（`get_current_user` 之类的用户态校验），和云端平台的业务系统集成
-  时需要在前面套一层网关或者把鉴权中间件补上，本次不在范围内。
+要点：
+- **建图与导航互斥**：一边在跑时启动另一边会返回 409，先 `system/stop`。
+- 换地图：先 `map/select`，再 `system/stop` + `system/start`，已运行的栈不会热切换。
+- 启动导航最长可能等 180 s（等定位就绪），接口超时 600 s；超时返回 504，用
+  `GET /api/v1/system/status` 与 `GET /api/v1/system/log?module=loc` 继续看。
+- `bridge` 就是本服务自己，不能通过接口停止/重启。
+
+## 二、接口一览
+
+### 登录（`routes/auth.py`）
+`POST /auth/login`、`PUT /auth/password`。账号增删改用命令行：`ros2 run rs_app_bridge user_admin --help`。
+账户库 SQLite：`RS_APP_BRIDGE_DB`，默认 `~/.rs_app_bridge/users.db`。
+**注意：目前只有登录本身做校验，其它接口没有 token 校验**（见"已知限制"）。
+
+### 地图库（`routes/maps.py`，读 `$WS/maps/<name>/<name>.{pcd,pgm,yaml}`）
+| 接口 | 说明 |
+|---|---|
+| `GET /slam/maps` | 列表（名称/大小/时间/是否可导航/是否选中） |
+| `GET /slam/map/detail?name=` | 分辨率、原点 |
+| `GET /slam/map/thumbnail?name=` `/nav` | 栅格图 PNG |
+| `GET /slam/map/pointcloud?name=` | 下载 PCD |
+| `GET|POST /slam/map/select` | 选择地图（GET 兼容接口清单） |
+| `PUT /slam/map/rename` `{name,new_name}` | 改名（同步目录/文件/yaml） |
+| `DELETE /slam/map?name=` | 删除；正被运行中的栈使用时 409 |
+| `POST /slam/map/generate-all-thumbnails` | 校验所有栅格可读 |
+| `auto-gen` `add-start-end` `erase` `boundary`、`/map/landmarks` `/map/areas` | **501 未实现**：robot_stack 没有这层数据 |
+
+### 进程管理（`routes/system.py`，包装 `scripts/robot.sh`）
+`GET /system/status`、`POST /system/start|stop|restart`、`GET /system/log?module=&lines=`。
+`start` 参数：`{"mode":"navigation"|"mapping"}` 或 `{"modules":[...]}`。
+
+### 建图（`routes/mapping.py`）
+`POST /slam/start`（= 启动 mapping 模式）、`POST /slam/stop[?save=true]`、`POST /slam/save`（`/save_map`）。
+`GET /slam/map` 实时栅格、`/slam/save/status` 不支持（体量大 / 保存是同步的）。
+
+### 定位 / 导航 / 作业 / 底盘 / 状态
+与上一版一致，详见各 route 文件头注释：
+`slam/origin`、`slam/origin/auto`、`slam/tf_pose`、`nav/*`、`region/*`、`move`、`stop`、
+`motor/reset`、`vfd/*`、`aux/*`、`robot/lidar-offset-calib/*`、`status`、`mode`、`ws`。
+不支持项（运行时切图以外）：`region/obstacle-mode`、`region/servo-mode`、`path/variants`、
+`vfd/freq`、`lift/*`、`aux` 的 water/fan、任意多边形选区。
+
+## 三、环境变量
+
+| 变量 | 默认 | 用途 |
+|---|---|---|
+| `WS` | 源码树仓库根，否则 `~/robot_stack` | 仓库根；地图与 robot.sh 的推断基准 |
+| `RS_MAPS_DIR` | `$WS/maps` | 地图库；**必须与 robot.sh 建图输出同目录** |
+| `RS_ROBOT_SH` | `$WS/scripts/robot.sh` | 进程管理调用的脚本 |
+| `RS_LOG_ROOT` | `~/robot_logs` | `/system/log` 读取目录 |
+| `RS_APP_BRIDGE_DB` | `~/.rs_app_bridge/users.db` | 账户库 |
+
+`robot.sh start bridge` 已自动带上 `WS`/`RS_MAPS_DIR`/`RS_ROBOT_SH`/`RS_LOG_ROOT`。
+若用 `colcon build` 不带 `--symlink-install` 后手动 `ros2 run`，包在 `install/` 里，推不出仓库根，
+**务必手动设置 `WS`**，否则会出现"列表为空"。
+
+## 四、排障
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| 登录后地图列表为空 | `RS_MAPS_DIR` 与建图输出目录不一致；看 `GET /slam/maps` 返回的 `maps_dir` |
+| 列表接口 404 | 跑的是旧版本包（没有 `maps.py`），重新 `colcon build --packages-select rs_app_bridge` |
+| `system/start` 报找不到 robot.sh | 设 `RS_ROBOT_SH` |
+| `system/start` 报"还没选择地图" | 先 `slam/map/select` |
+| 导航起来但一直没定位 | `GET /system/log?module=loc`；必要时 `slam/origin` 给初始位姿 |
+| 409 建图与导航互斥 | 先 `POST /system/stop` |
+
+## 五、已知限制
+- 除登录外**没有 token / 角色校验**：账号的角色字段（管理员/操作员/只读）目前只存不用，局域网内任何人知道地址即可调用控制接口。上车前需要补鉴权中间件。
+- WebSocket 是 5 Hz 轮询缓存值。
+- 单进程单 rclpy 节点，无高可用。
+- 进程管理依赖 `robot.sh` 与其 `robot.env` 配置（PCD/PLATFORM/CHASSIS 等）。
+- 依赖：`fastapi`、`uvicorn`、`python3-pil`（缩略图）、`python3-yaml`，`setup_deps.sh` 需补装。
+- 此文档对应的新增接口（地图库、进程管理）在编写时**没有在带 ROS 的真机/仿真环境里跑过**，只做了语法与路由冲突检查，联调时请先走一遍上面第一节的流程。

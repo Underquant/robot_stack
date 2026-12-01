@@ -1,0 +1,180 @@
+"""地图文件管理 —— 接口清单「地图文件」分组。
+
+  GET    /api/v1/slam/maps                地图列表（含当前选中）
+  GET    /api/v1/slam/map/detail?name=    地图元数据（分辨率/原点/尺寸）
+  GET    /api/v1/slam/map/thumbnail?name= 缩略图 PNG
+  GET    /api/v1/slam/map/nav?name=       导航栅格 PNG（同缩略图原图）
+  GET    /api/v1/slam/map/pointcloud?name= 点云 PCD 文件下载
+  GET    /api/v1/slam/map/select?name=    选择地图（记录为当前地图，导航/定位启动时使用）
+  POST   /api/v1/slam/map/select          同上（body {name}）
+  PUT    /api/v1/slam/map/rename          {name, new_name}
+  DELETE /api/v1/slam/map?name=           删除
+  POST   /api/v1/slam/map/generate-all-thumbnails  逐张校验栅格可读
+
+接口清单里 select 写的是 GET，这里 GET/POST 都收，哪种 App 都能调。
+auto-gen / add-start-end / erase（地图编辑）与标记点、区域（landmarks/areas）
+robot_stack 里没有这层数据，返回明确的 501，不装作成功。
+"""
+import asyncio
+
+from fastapi import APIRouter
+from fastapi.responses import FileResponse, JSONResponse, Response
+
+from .. import map_store as ms
+from ..response import err_result, ok_result
+
+router = APIRouter(prefix='/api/v1')
+
+
+def _err(msg, code=400):
+    return JSONResponse(status_code=code, content=err_result(msg))
+
+
+def _need(name):
+    if not ms.valid_name(name):
+        return _err('地图名称不合法')
+    if not ms.exists(name):
+        return _err(f'地图不存在: {name}', 404)
+    return None
+
+
+@router.get('/slam/maps')
+async def list_maps():
+    return ok_result({'maps': ms.list_maps(), 'selected': ms.selected(), 'maps_dir': ms.maps_dir()})
+
+
+@router.get('/slam/map/detail')
+async def detail(name: str):
+    bad = _need(name)
+    if bad:
+        return bad
+    info = next((m for m in ms.list_maps() if m['name'] == name), {})
+    meta = {}
+    try:
+        meta = ms.read_yaml(name)
+    except Exception as e:  # noqa: BLE001
+        info['yaml_error'] = str(e)
+    return ok_result({**info, 'resolution': meta.get('resolution'), 'origin': meta.get('origin')})
+
+
+async def _png(name):
+    bad = _need(name)
+    if bad:
+        return bad
+    try:
+        data = await asyncio.to_thread(ms.pgm_to_png, name)
+    except Exception as e:  # noqa: BLE001
+        return _err(f'栅格图读取失败: {e}', 500)
+    return Response(content=data, media_type='image/png')
+
+
+@router.get('/slam/map/thumbnail')
+async def thumbnail(name: str):
+    return await _png(name)
+
+
+@router.get('/slam/map/nav')
+async def nav(name: str):
+    return await _png(name)
+
+
+@router.get('/slam/map/pointcloud')
+async def pointcloud(name: str):
+    bad = _need(name)
+    if bad:
+        return bad
+    return FileResponse(ms.files_of(name)['pcd'], filename=f'{name}.pcd')
+
+
+async def _select(name):
+    bad = _need(name)
+    if bad:
+        return bad
+    if not ms.files_of(name) or not __import__('os').path.isfile(ms.files_of(name)['pcd']):
+        return _err('该地图没有 pcd 点云，无法用于定位')
+    ms.select(name)
+    return ok_result({'selected': name},
+                     '已选择；导航/定位栈启动（/api/v1/system/start）时会使用该地图，'
+                     '已运行的栈需要重启才切换')
+
+
+@router.get('/slam/map/select')
+async def select_get(name: str):
+    return await _select(name)
+
+
+@router.post('/slam/map/select')
+async def select_post(data: dict):
+    return await _select(data.get('name') or data.get('map_name'))
+
+
+@router.put('/slam/map/rename')
+async def rename(data: dict):
+    old, new = data.get('name'), data.get('new_name')
+    bad = _need(old)
+    if bad:
+        return bad
+    if not ms.valid_name(new):
+        return _err('新名称不合法（仅限中英文/数字/下划线/横线/点）')
+    if ms.exists(new):
+        return _err('新名称已存在', 409)
+    ms.rename(old, new)
+    return ok_result({'name': new})
+
+
+@router.delete('/slam/map')
+async def delete(name: str):
+    bad = _need(name)
+    if bad:
+        return bad
+    from .system import running_modules
+    if ms.selected() == name and running_modules():
+        return _err('该地图正被运行中的栈使用，请先停止再删除', 409)
+    await asyncio.to_thread(ms.delete, name)
+    return ok_result({}, '已删除')
+
+
+@router.post('/slam/map/generate-all-thumbnails')
+async def gen_thumbs():
+    ok, bad = 0, []
+    for m in ms.list_maps():
+        try:
+            await asyncio.to_thread(ms.pgm_to_png, m['name'])
+            ok += 1
+        except Exception as e:  # noqa: BLE001
+            bad.append({'name': m['name'], 'error': str(e)})
+    return ok_result({'ok': ok, 'failed': bad})
+
+
+def _na(what):
+    return _err(f'{what}：robot_stack 没有对应的数据层，未实现', 501)
+
+
+@router.post('/slam/map/auto-gen')
+async def auto_gen():
+    return _na('地图自动生成')
+
+
+@router.post('/slam/map/add-start-end')
+async def add_start_end():
+    return _na('添加起止点')
+
+
+@router.post('/slam/map/erase')
+async def erase():
+    return _na('地图擦除')
+
+
+@router.get('/slam/map/boundary')
+async def boundary():
+    return _na('地图边界')
+
+
+@router.api_route('/map/landmarks', methods=['GET', 'POST', 'PUT', 'DELETE'])
+async def landmarks():
+    return _na('标记点')
+
+
+@router.api_route('/map/areas', methods=['GET', 'POST', 'PUT', 'DELETE'])
+async def areas():
+    return _na('作业区域')

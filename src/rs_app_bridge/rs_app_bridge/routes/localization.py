@@ -32,16 +32,6 @@ from ..ros_bridge import ros_bridge
 router = APIRouter(prefix='/api/v1/slam')
 
 
-@router.get('/map/select')
-async def map_select():
-    node = ros_bridge.node
-    has_map = node.get_latest('coverage/state') is not None  # 代理信号：订阅过 /map 相关的节点已起
-    return err_result(
-        'robot_stack 的地图是启动参数（pcd_path/map_yaml），不支持运行时切换地图；'
-        '如需换图，需要用新的 pcd_path 重启定位/导航栈。',
-        data={'runtime_switch_supported': False})
-
-
 @router.post('/origin')
 async def set_origin(data: dict):
     try:
