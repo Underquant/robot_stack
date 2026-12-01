@@ -1,0 +1,164 @@
+"""/api/v1/move、/stop、/motor/reset、/vfd/* —— 接口清单「运动底盘」分组。
+
+接口清单对照：
+  POST /api/v1/move、/api/v1/stop           手动遥控：/cmd_vel_manual          -> move/stop
+  POST /api/v1/motor/reset                  电机复位：无（接口清单写"无"）      -> motor_reset
+  POST/GET /api/v1/vfd/cmd、speed、freq、status  变频器：无                    -> vfd_cmd/vfd_speed/vfd_status
+  POST/GET /api/v1/robot/lidar-offset-calib/*    雷达标定：无                  -> 见 routes/calib.py
+  POST/GET /api/v1/lift/status、control     升降：无                          -> 不支持，见下方说明
+  POST/GET /api/v1/aux/control、status      辅助设备：无                      -> 只对接"灯光"，其余不支持
+
+接口清单这几项备注"未对接，需确认"，这次对着 grinder_remote.py 的真实话题表
+（不是 lk_Ros2grinder 参考项目文档里写的 /vfd/run_speed、/vfd/status 等旧硬件
+接口名——这版 grinder_remote.py 用的是 /grinder/disc_speed、/grinder/disc_switch）
+一一核实后对接：
+  - move/stop：发 /cmd_vel_joy（twist_mux 里优先级 100，走 safety_guard 的急停/
+    限速保护，不是直接发到 /cmd_vel_out 绕过安全层）；
+  - motor/reset：/grinder/reset（Int16，1=左 2=右），grinder_remote.py 已经
+    订阅了这个话题（_reset_cb），能直接接；
+  - vfd/*：robot_stack 没有独立的"变频器"抽象，磨盘转速/开关就是 grinder_remote
+    的 /grinder/disc_speed（RPM）、/grinder/disc_switch（开/关），按这两个话题
+    对接，字段名沿用接口清单的 "vfd" 措辞方便 App 对照；
+  - lift/control：robot_stack 没有升降平台这个硬件概念（磨盘升降用的是
+    disc_lift，不是独立升降平台），接口清单的 lift 如果指的是磨盘升降，
+    应该用 /api/v1/aux/control 的 grind_lift，这里不重复定义同名语义；如果
+    指的是别的升降硬件，robot_stack 目前没有对应话题，不支持；
+  - aux/control：只接"灯光"（/grinder/light），water/fan 这两个设备
+    robot_stack 没有对应话题，不支持；grind_lift 接 /grinder/disc_lift。
+"""
+import asyncio
+
+from fastapi import APIRouter
+
+from geometry_msgs.msg import Twist
+
+from ..response import err_result, ok_result
+from ..ros_bridge import ros_bridge
+
+router = APIRouter(prefix='/api/v1')
+
+_SPEED_LIMIT_LINEAR = 0.6   # 跟 rs_safety/config/safety.yaml 的 max_v 对齐，仅做入口粗校验
+_SPEED_LIMIT_ANGULAR = 0.6
+
+
+@router.post('/move')
+async def move(data: dict):
+    try:
+        linear_x = float(data.get('linear_x', 0.0))
+        angular_z = float(data.get('angular_z', 0.0))
+    except (TypeError, ValueError):
+        return err_result('linear_x/angular_z 必须是数字')
+    if abs(linear_x) > _SPEED_LIMIT_LINEAR or abs(angular_z) > _SPEED_LIMIT_ANGULAR:
+        return err_result(f'速度超出安全层硬限速（线速度 ±{_SPEED_LIMIT_LINEAR} m/s，'
+                          f'角速度 ±{_SPEED_LIMIT_ANGULAR} rad/s），已拒绝下发；'
+                          f'真正的硬限速仍由 safety_guard 兜底，这里只是提前拦截明显超范围的输入。')
+    twist = Twist()
+    twist.linear.x = linear_x
+    twist.angular.z = angular_z
+    ros_bridge.node.cmd_vel_manual_pub.publish(twist)
+    return ok_result({'linear_x': linear_x, 'angular_z': angular_z},
+                     message='已发布 /cmd_vel_joy（经 twist_mux→safety_guard）')
+
+
+@router.post('/stop')
+async def stop():
+    ros_bridge.node.cmd_vel_manual_pub.publish(Twist())
+    return ok_result({}, message='已发布零速到 /cmd_vel_joy')
+
+
+@router.post('/motor/reset')
+async def motor_reset(data: dict):
+    side = str(data.get('side', '')).strip().lower()
+    mapping = {'left': 1, 'right': 2}
+    if side not in ('left', 'right', 'both'):
+        return err_result("side 必须是 'left'、'right' 或 'both'")
+    targets = (1, 2) if side == 'both' else (mapping[side],)
+    for v in targets:
+        ros_bridge.node.publish_motor_reset(v)
+    return ok_result({'side': side, 'values': list(targets)}, message='已发布 /grinder/reset')
+
+
+@router.post('/vfd/cmd')
+async def vfd_cmd(data: dict):
+    cmd = str(data.get('cmd', '')).strip().lower()
+    if cmd not in ('fwd', 'stop'):
+        return err_result("cmd 必须是 'fwd'（启动）或 'stop'（停止）")
+    ros_bridge.node.publish_disc_switch(cmd == 'fwd')
+    return ok_result({'cmd': cmd}, message='已发布 /grinder/disc_switch')
+
+
+@router.post('/vfd/speed')
+async def vfd_speed(data: dict):
+    try:
+        speed = float(data['speed'])
+    except (KeyError, TypeError, ValueError):
+        return err_result('需要 speed（RPM，数值）')
+    ros_bridge.node.publish_disc_speed(int(speed))
+    return ok_result({'speed_rpm': speed}, message='已发布 /grinder/disc_speed')
+
+
+@router.post('/vfd/freq')
+async def vfd_freq():
+    return err_result('grinder_remote 没有独立的频率话题（磨盘只接受 RPM 指令 '
+                      '/grinder/disc_speed），请改用 /api/v1/vfd/speed。')
+
+
+@router.get('/vfd/status')
+async def vfd_status():
+    node = ros_bridge.node
+    fields = {
+        'disc_rpm': 'grinder/disc_rpm', 'bus_voltage': 'grinder/bus_voltage',
+        'vfd_current': 'grinder/vfd_current', 'left_speed_rpm': 'grinder/left_speed',
+        'right_speed_rpm': 'grinder/right_speed', 'left_fault': 'grinder/left_fault',
+        'right_fault': 'grinder/right_fault', 'left_voltage': 'grinder/left_voltage',
+        'right_voltage': 'grinder/right_voltage', 'left_current': 'grinder/left_current',
+        'right_current': 'grinder/right_current',
+    }
+    data = {}
+    for key, topic in fields.items():
+        entry = node.get_latest(topic, max_age=5.0)
+        data[key] = entry[0].data if entry else None
+    return ok_result(data)
+
+
+@router.get('/lift/status')
+async def lift_status():
+    return err_result(
+        'robot_stack 没有独立的升降平台硬件/话题；若指的是磨盘升降，请用 '
+        '/api/v1/aux/control {"device": "grind_lift"}（对应 /grinder/disc_lift）。')
+
+
+@router.post('/lift/control')
+async def lift_control():
+    return err_result(
+        'robot_stack 没有独立的升降平台硬件/话题；若指的是磨盘升降，请用 '
+        '/api/v1/aux/control {"device": "grind_lift"}（对应 /grinder/disc_lift）。')
+
+
+@router.post('/aux/control')
+async def aux_control(data: dict):
+    device = str(data.get('device', '')).strip().lower()
+    on = data.get('on')
+    if not isinstance(on, bool):
+        return err_result('on 必须是布尔值 true/false')
+    if device == 'light':
+        ros_bridge.node.publish_light(on)
+        return ok_result({'device': device, 'on': on}, message='已发布 /grinder/light')
+    if device == 'grind_lift':
+        ros_bridge.node.publish_disc_lift(1 if on else 0)
+        return ok_result({'device': device, 'on': on}, message='已发布 /grinder/disc_lift')
+    return err_result(
+        f"device={device!r} 不支持：robot_stack 只有 'light'（/grinder/light）和 "
+        f"'grind_lift'（/grinder/disc_lift）两个可控设备；'water'/'fan' 在这版硬件上"
+        f"没有对应话题。")
+
+
+@router.get('/aux/status')
+async def aux_status():
+    node = ros_bridge.node
+    disc_rpm = node.get_latest('grinder/disc_rpm', max_age=5.0)
+    return ok_result({
+        'note': "robot_stack 没有灯光/升降的回读状态话题（均为单向指令，无反馈）；"
+               "disc_rpm 可间接反映磨盘是否在转。",
+        'disc_rpm': disc_rpm[0].data if disc_rpm else None,
+    })

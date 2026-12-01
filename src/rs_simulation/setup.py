@@ -12,4 +12,5 @@ setup(name=pkg, version='0.1.0', packages=find_packages(exclude=['test']),
     ],
     install_requires=['setuptools'], zip_safe=True, tests_require=['pytest'],
     entry_points={'console_scripts': [
+        'ground_truth_localizer = rs_simulation.ground_truth_localizer:main',
     ]})

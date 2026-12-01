@@ -9,7 +9,7 @@ src/
 ├── rs_localization                 lio_bridge / relocalization（内置配准库源码）
 ├── rs_bringup                      launch + 配置
 ├── rs_navigation                   Nav2 配置 + 覆盖规划 + 运动控制（docs/coverage.md）
-├── rs_description  rs_drivers  rs_safety  rs_mission  rs_simulation  rs_interfaces
+├── rs_description  rs_drivers  rs_safety  rs_mission  rs_simulation  rs_interfaces  rs_app_bridge
 tools/pcd2pgm_clean.py   docker/   docs/
 ```
 

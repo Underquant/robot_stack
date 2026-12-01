@@ -1,0 +1,75 @@
+"""/api/v1/status、/api/v1/mode、定位状态/置信度 —— 对应接口清单「状态」「定位」分组里
+驱动ROS的只读/简单读写部分。
+
+接口清单对照：
+  GET  /api/v1/status                机器人状态：读 /robot_mode 等       -> 本文件 get_status
+  GET  /api/v1/mode  POST /api/v1/mode 读写模式：/robot_mode             -> 本文件 get_mode/set_mode
+  GET  /api/v1/slam/tf_pose          当前位姿：读 /odom_base             -> 本文件 tf_pose
+                                      （本栈用 /global_pose，语义等价，见下方说明）
+
+说明：接口清单写的 /robot_mode、/odom_base 是旧架构（lk_Ros2grinder）的话题名，
+robot_stack 没有这两个话题——定位用 /global_pose，栈内没有统一的"机器人顶层模式"
+话题（mapping/navigation 由跑哪个 launch 文件决定，不是一个运行时可切换的话题）。
+这里按 robot_stack 的真实信号源重新实现，字段名尽量贴近接口清单，方便 App 对照。
+"""
+from fastapi import APIRouter
+
+from ..msg_convert import chassis_state_to_dict, localization_status_to_dict, pose_stamped_to_dict
+from ..response import err_result, ok_result
+from ..ros_bridge import ros_bridge
+
+router = APIRouter(prefix='/api/v1')
+
+
+@router.get('/status')
+async def get_status():
+    node = ros_bridge.node
+    data = {}
+    loc = node.get_latest('localization/status', max_age=5.0)
+    data['localization'] = localization_status_to_dict(loc[0]) if loc else None
+    cov = node.get_latest('coverage/state', max_age=5.0)
+    data['coverage_state'] = cov[0].data if cov else None
+    nav = node.get_latest('system/navigation_state', max_age=10.0)
+    data['navigation_stack_state'] = nav[0].data if nav else None
+    chassis = node.get_latest('chassis/state', max_age=5.0)
+    data['chassis'] = chassis_state_to_dict(chassis[0]) if chassis else None
+    safety = node.get_latest('safety/state', max_age=5.0)
+    data['safety_state'] = safety[0].data if safety else None
+    return ok_result(data)
+
+
+@router.get('/mode')
+async def get_mode():
+    """robot_stack 没有统一的"顶层模式"话题——当前处于建图还是导航由跑哪个
+    launch 文件决定，不是运行时可读写的状态。这里把能反映"当前在做什么"的信号
+    拼成一个近似值，供 App 展示用；不支持 POST 切换（见下方 set_mode）。"""
+    node = ros_bridge.node
+    cov = node.get_latest('coverage/state', max_age=5.0)
+    nav_state = node.get_latest('system/navigation_state', max_age=10.0)
+    if cov and cov[0].data == 'RUNNING':
+        mode = 'region_grinding'
+    elif nav_state and nav_state[0].data == 'RUNNING':
+        mode = 'navigation'
+    else:
+        mode = 'idle'
+    return ok_result({'mode': mode, 'note': 'robot_stack 无运行时可切换的顶层模式话题，此为推断值'})
+
+
+@router.post('/mode')
+async def set_mode():
+    return err_result(
+        'robot_stack 没有可写的顶层模式话题（建图/导航由启动哪个 launch 文件决定）；'
+        '如需切换，请通过系统管理接口重启到对应的 launch 配置，而不是运行时下发模式指令。')
+
+
+@router.get('/slam/tf_pose')
+async def tf_pose():
+    node = ros_bridge.node
+    entry = node.get_latest('global_pose', max_age=1.0)
+    if entry is None:
+        return ok_result({'available': False, 'x': 0.0, 'y': 0.0, 'yaw': 0.0, 'yaw_deg': 0.0})
+    msg, age = entry
+    data = pose_stamped_to_dict(msg)
+    data['available'] = True
+    data['age_sec'] = round(age, 3)
+    return ok_result(data)

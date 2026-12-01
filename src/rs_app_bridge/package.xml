@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rs_app_bridge</name>
+  <version>0.1.0</version>
+  <description>
+    App 接口联调桥接层：FastAPI + rclpy，参考 lk_Ros2grinder/robot-controller 的实现方式
+    （FastAPI 常驻进程 + 内部 ROS2 节点），把 App接口联调清单(接口清单).csv 里标注
+    "驱动ROS"的部分对接到 robot_stack 自己的话题/服务/action 上。业务系统部分
+    （登录鉴权、任务库增删改查、统计报表、日志、WiFi/相机等与 ROS 无关的功能）不在本包范围内，
+    留给云端平台（lk_web_api）或后续业务层处理。
+  </description>
+  <maintainer email="dev@example.com">dev</maintainer>
+  <license>Apache-2.0</license>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend>
+  <exec_depend>rs_interfaces</exec_depend>
+  <exec_depend>python3-fastapi</exec_depend>
+  <exec_depend>python3-uvicorn</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

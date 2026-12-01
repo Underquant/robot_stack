@@ -1,0 +1,298 @@
+"""ROS2 桥接核心：在独立线程里跑一个 rclpy 节点，FastAPI 路由通过本模块的
+同步/异步封装调用 ROS 话题、服务、action，不直接接触 rclpy 的 executor。
+
+设计上完全对标 lk_Ros2grinder/robot-controller 的"FastAPI + ROS2 常驻桥接"模式
+（见 app/lifespan.py、app/services/location.py 等），但目标话题/服务/action
+全部换成 robot_stack 自己的实现（coverage_node、relocalization、mission_manager、
+grinder_remote 等），不依赖 lk_Ros2grinder 的 sbRosPackage/robot_actions 协议层
+（0x1301~0x1509 的 cmd_id 体系是旧架构的协议，这里不复用，只在接口清单里对照
+"这个 App 接口原来对应哪个动作"，新的实现直接打到 robot_stack 的话题/服务上）。
+
+线程模型：
+  - 一个 rclpy.Node（AppBridgeNode）常驻，用 MultiThreadedExecutor 跑在后台线程；
+  - 所有订阅的最新消息缓存在 self._latest 字典里，FastAPI 路由用 get_latest() 读，
+    不会阻塞、不会在高频话题上造成积压；
+  - 服务调用（Trigger 等）和话题发布用 call_service_sync()/publish() 做了
+    "从任意线程安全调用 rclpy" 的包装（用 concurrent.futures 等 executor 调度完成，
+    不在 FastAPI 的 asyncio loop 里直接跑 rclpy 阻塞调用）。
+"""
+import threading
+import time
+from concurrent.futures import Future
+from typing import Any, Callable, Optional
+
+import rclpy
+from action_msgs.msg import GoalStatus
+from geometry_msgs.msg import PoseStamped, Twist
+from nav2_msgs.action import NavigateToPose
+from rclpy.action import ActionClient
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Bool, Empty, Int16, String
+from std_srvs.srv import Trigger
+
+from rs_interfaces.msg import ChassisState, LocalizationStatus, MissionState
+from rs_interfaces.srv import MissionCommand
+
+
+_LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                      reliability=ReliabilityPolicy.RELIABLE)
+
+
+class AppBridgeNode(Node):
+    """缓存关键话题的最新值，提供发话题/调服务/发 action 的统一入口。"""
+
+    def __init__(self):
+        super().__init__('app_bridge')
+        self._latest: dict[str, Any] = {}
+        self._lock = threading.RLock()
+        cb = ReentrantCallbackGroup()
+
+        # ---- 状态类话题：直接缓存最新一条 ----
+        subs = [
+            (String, 'robot_mode', 10),                       # 占位：当前栈未发布全局 robot_mode，
+                                                                 # 这里先订阅以防后续补上；拿不到时
+                                                                 # 由 /api/v1/status 用别的信号推断
+            (String, 'coverage/state', _LATCHED),
+            (Bool, 'coverage/active', _LATCHED),
+            (String, 'localization/state', _LATCHED),
+            (Bool, 'localization/ready', _LATCHED),
+            (LocalizationStatus, 'localization/status', _LATCHED),
+            (PoseStamped, 'global_pose', 10),
+            (MissionState, 'mission/state', _LATCHED),
+            (ChassisState, 'chassis/state', 10),
+            (Int16, 'grinder/left_speed', 10),
+            (Int16, 'grinder/right_speed', 10),
+            (Int16, 'grinder/left_fault', 10),
+            (Int16, 'grinder/right_fault', 10),
+            (Int16, 'grinder/left_voltage', 10),
+            (Int16, 'grinder/right_voltage', 10),
+            (Int16, 'grinder/left_current', 10),
+            (Int16, 'grinder/right_current', 10),
+            (Int16, 'grinder/bus_voltage', 10),
+            (Int16, 'grinder/vfd_current', 10),
+            (Int16, 'grinder/disc_rpm', 10),
+            (String, 'safety/state', _LATCHED),
+            (String, 'speed/current', _LATCHED),
+            (String, 'system/navigation_state', _LATCHED),
+        ]
+        for msg_type, topic, qos in subs:
+            self.create_subscription(
+                msg_type, topic, self._make_cache_cb(topic), qos, callback_group=cb)
+
+        # ---- 发布者：手动遥控、建图/区域打磨相关的空指令触发等 ----
+        # 手动遥控走 cmd_vel_joy（twist_mux 里优先级 100，最高——发了就能抢到控制权，
+        # 比导航的 cmd_vel_gated（优先级 10）高；safety_guard 的急停/限速仍在后面生效）。
+        # 不要发 cmd_vel_out：那是 safety_guard 的最终输出话题，手动遥控绕过安全层直接
+        # 发那里会跳过急停/限速保护。
+        self.cmd_vel_manual_pub = self.create_publisher(Twist, 'cmd_vel_joy', 10)
+        self.coverage_empty_pubs = {
+            name: self.create_publisher(Empty, f'coverage/{name}', 1)
+            for name in ('start', 'pause', 'stop')
+        }
+        # 运动底盘：磨盘转速/开关走 grinder_remote 真实订阅的话题名（不是参考项目的
+        # /vfd/run_speed、/vfd/status——那套名字这版 grinder_remote.py 没有用）。
+        self.disc_speed_pub = self.create_publisher(Int16, 'grinder/disc_speed', 10)
+        self.disc_switch_pub = self.create_publisher(Int16, 'grinder/disc_switch', 10)
+        self.disc_lift_pub = self.create_publisher(Int16, 'grinder/disc_lift', 10)
+        self.light_pub = self.create_publisher(Int16, 'grinder/light', 10)
+        self.grinder_reset_pub = self.create_publisher(Int16, 'grinder/reset', 10)
+
+        # ---- 服务客户端 ----
+        self._trigger_clients: dict[str, Any] = {}
+        self._mission_cmd_client = self.create_client(
+            MissionCommand, 'mission/command', callback_group=cb)
+
+        # ---- Nav2 NavigateToPose action（单点导航）----
+        self._nav_action_client = ActionClient(self, NavigateToPose, 'navigate_to_pose',
+                                               callback_group=cb)
+        self._nav_goal_handle = None
+        self._nav_status = {'state': 'idle', 'message': ''}
+
+    # ------------------------------------------------------------------ cache
+    def _make_cache_cb(self, key):
+        def _cb(msg):
+            with self._lock:
+                self._latest[key] = (msg, time.monotonic())
+        return _cb
+
+    def get_latest(self, key, max_age: Optional[float] = None):
+        """返回 (msg, age_sec) 或 None（没收到过/太旧）。"""
+        with self._lock:
+            entry = self._latest.get(key)
+        if entry is None:
+            return None
+        msg, t = entry
+        age = time.monotonic() - t
+        if max_age is not None and age > max_age:
+            return None
+        return msg, age
+
+    # ------------------------------------------------------------------ publish
+    def publish_cmd_vel_manual(self, linear_x: float, angular_z: float):
+        t = Twist()
+        t.linear.x = float(linear_x)
+        t.angular.z = float(angular_z)
+        self.cmd_vel_manual_pub.publish(t)
+
+    def publish_coverage_empty(self, name: str) -> bool:
+        pub = self.coverage_empty_pubs.get(name)
+        if pub is None:
+            return False
+        pub.publish(Empty())
+        return True
+
+    # ------------------------------------------------------------------ chassis / grinder (运动底盘)
+    def publish_disc_speed(self, rpm: int):
+        self.disc_speed_pub.publish(Int16(data=int(rpm)))
+
+    def publish_disc_switch(self, on: bool):
+        self.disc_switch_pub.publish(Int16(data=1 if on else 0))
+
+    def publish_disc_lift(self, value: int):
+        self.disc_lift_pub.publish(Int16(data=int(value)))
+
+    def publish_light(self, on: bool):
+        self.light_pub.publish(Int16(data=1 if on else 0))
+
+    def publish_motor_reset(self, side: int):
+        """side: 1=左电机复位, 2=右电机复位（见 grinder_remote.py 的 /grinder/reset 约定）。"""
+        self.grinder_reset_pub.publish(Int16(data=int(side)))
+
+    # ------------------------------------------------------------------ services
+    def _trigger_client(self, service_name: str):
+        client = self._trigger_clients.get(service_name)
+        if client is None:
+            client = self.create_client(Trigger, service_name)
+            self._trigger_clients[service_name] = client
+        return client
+
+    def call_trigger(self, service_name: str, timeout: float = 5.0) -> tuple[bool, str]:
+        """同步调用一个 std_srvs/Trigger 服务，阻塞调用方线程直到结果或超时。
+        仅能从非 rclpy executor 线程调用（FastAPI 的线程池里调用是安全的）。"""
+        client = self._trigger_client(service_name)
+        if not client.wait_for_service(timeout_sec=timeout):
+            return False, f'service {service_name} not available'
+        future = client.call_async(Trigger.Request())
+        done = threading.Event()
+        future.add_done_callback(lambda _f: done.set())
+        if not done.wait(timeout=timeout):
+            return False, f'service {service_name} timed out'
+        res = future.result()
+        if res is None:
+            return False, f'service {service_name} returned no result'
+        return bool(res.success), res.message
+
+    def call_mission_command(self, command: str, payload: str, timeout: float = 5.0):
+        if not self._mission_cmd_client.wait_for_service(timeout_sec=timeout):
+            return False, 'mission/command service not available'
+        req = MissionCommand.Request(command=command, payload=payload)
+        future = self._mission_cmd_client.call_async(req)
+        done = threading.Event()
+        future.add_done_callback(lambda _f: done.set())
+        if not done.wait(timeout=timeout):
+            return False, 'mission/command timed out'
+        res = future.result()
+        if res is None:
+            return False, 'mission/command returned no result'
+        return bool(res.success), res.message
+
+    # ------------------------------------------------------------------ nav2 single-point action
+    def send_nav_goal(self, x: float, y: float, yaw: float) -> tuple[bool, str]:
+        if not self._nav_action_client.wait_for_server(timeout_sec=2.0):
+            return False, 'navigate_to_pose action server not available'
+        goal = NavigateToPose.Goal()
+        goal.pose.header.frame_id = 'map'
+        goal.pose.header.stamp = self.get_clock().now().to_msg()
+        goal.pose.pose.position.x = float(x)
+        goal.pose.pose.position.y = float(y)
+        import math
+        goal.pose.pose.orientation.z = math.sin(yaw / 2.0)
+        goal.pose.pose.orientation.w = math.cos(yaw / 2.0)
+
+        self._nav_status = {'state': 'sending', 'message': ''}
+        send_future = self._nav_action_client.send_goal_async(
+            goal, feedback_callback=self._on_nav_feedback)
+
+        def _on_goal_response(fut):
+            handle = fut.result()
+            if handle is None or not handle.accepted:
+                self._nav_status = {'state': 'rejected', 'message': 'goal rejected'}
+                return
+            self._nav_goal_handle = handle
+            self._nav_status = {'state': 'running', 'message': ''}
+            handle.get_result_async().add_done_callback(self._on_nav_result)
+
+        send_future.add_done_callback(_on_goal_response)
+        return True, 'goal sent'
+
+    def _on_nav_feedback(self, feedback_msg):
+        fb = feedback_msg.feedback
+        self._nav_status = {
+            'state': 'running',
+            'message': '',
+            'distance_remaining': float(getattr(fb, 'distance_remaining', 0.0)),
+        }
+
+    def _on_nav_result(self, fut):
+        result = fut.result()
+        status = result.status if result is not None else GoalStatus.STATUS_UNKNOWN
+        state = {
+            GoalStatus.STATUS_SUCCEEDED: 'succeeded',
+            GoalStatus.STATUS_CANCELED: 'canceled',
+            GoalStatus.STATUS_ABORTED: 'aborted',
+        }.get(status, 'unknown')
+        self._nav_status = {'state': state, 'message': ''}
+        self._nav_goal_handle = None
+
+    def cancel_nav_goal(self) -> tuple[bool, str]:
+        if self._nav_goal_handle is None:
+            return False, 'no active navigation goal'
+        self._nav_goal_handle.cancel_goal_async()
+        self._nav_status = {'state': 'canceling', 'message': ''}
+        return True, 'cancel requested'
+
+    def nav_status(self):
+        return dict(self._nav_status)
+
+
+class RosBridge:
+    """FastAPI 侧的单例封装：拥有后台 executor 线程，暴露给路由调用的方法
+    都是普通同步方法（FastAPI 路由里用 `await asyncio.to_thread(...)` 调用，
+    和参考实现的 `asyncio.to_thread(invoke, ...)` 风格一致）。"""
+
+    def __init__(self):
+        self._node: Optional[AppBridgeNode] = None
+        self._executor: Optional[MultiThreadedExecutor] = None
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self):
+        if self._node is not None:
+            return
+        if not rclpy.ok():
+            rclpy.init(args=None)
+        self._node = AppBridgeNode()
+        self._executor = MultiThreadedExecutor(num_threads=4)
+        self._executor.add_node(self._node)
+        self._thread = threading.Thread(target=self._executor.spin, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        if self._executor is not None:
+            self._executor.shutdown()
+        if self._node is not None:
+            self._node.destroy_node()
+        if rclpy.ok():
+            rclpy.try_shutdown()
+        self._node = self._executor = self._thread = None
+
+    @property
+    def node(self) -> AppBridgeNode:
+        if self._node is None:
+            raise RuntimeError('RosBridge not started')
+        return self._node
+
+
+ros_bridge = RosBridge()

@@ -1,11 +1,11 @@
 coverage:
   ros__parameters:
     rate: 50.0                     # 控制频率 Hz
-    # 2026-11-29：架构调整，暂时屏蔽安全层（safety_guard/twist_mux/collision_monitor），
-    # 只看控制输出本身，先调参数。cmd_topic 改为直接发到底盘输入话题，不经过安全链路。
-    # 重新接入安全层清扫作业前，必须改回 cmd_vel_smoothed（经 collision_monitor→定位门控→
-    # twist_mux→safety_guard 的完整链路），不能让这个临时配置被当作正式运行状态。
-    cmd_topic: cmd_vel_out
+    # 2026-12-01：进入交付/App联调阶段，安全层（safety_guard/twist_mux）默认打开，
+    # cmd_topic 改回 cmd_vel_smoothed，重新经 collision_monitor(旁路)→定位门控→
+    # twist_mux→safety_guard 的完整链路。collision_monitor 本身仍关闭（enable_collision_monitor
+    # 默认 false），点云避障待点云延迟根因排查清楚后再开。
+    cmd_topic: cmd_vel_smoothed
     imu_topic: /livox/imu          # 高频航向积分源（替代 /wheel/odom，见 fusion.py 注释）
     pose_timeout: 0.3              # 全局位姿超过此时间未更新 → 原地等待
     imu_timeout: 0.3               # IMU 超过此时间未更新 → 完成判定退化为"指令是否为零"

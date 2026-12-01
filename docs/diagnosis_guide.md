@@ -22,7 +22,7 @@ Mid-360 IMU  ──/livox/imu(200Hz)──┼──▶ FAST-LIO ──/Odometry,
                                    ▼
                             coverage_node（横向控制器）──cmd_topic（见下）──▶
                                    │
-                        （enable_safety=true）              （enable_safety=false，当前默认）
+                        （enable_safety=true，2026-12-01 起默认）    （enable_safety=false，需显式传）
                                    ▼                                  ▼
                  collision_monitor(若启用)/twist_relay              直接 cmd_vel_out
                                    ▼
@@ -60,7 +60,7 @@ Mid-360 IMU  ──/livox/imu(200Hz)──┼──▶ FAST-LIO ──/Odometry,
 
 这是最常用的排障路径——"车不动/乱动"时，从后往前（或从前往后）逐层查看对应话题是否有数据、数值是否合理。
 
-### 2.1 `enable_safety=false`（当前默认，架构调整后用于调参）
+### 2.1 `enable_safety=false`（旧的调参模式，现在需要显式传才会用到）
 ```
 coverage_node ──cmd_vel_out──▶ grinder_remote ──串口──▶ 底盘
 ```
@@ -70,7 +70,7 @@ ros2 topic hz /cmd_vel_out
 ros2 topic echo /cmd_vel_out --field linear.x
 ```
 
-### 2.2 `enable_safety=true`（正式作业，含完整保护）
+### 2.2 `enable_safety=true`（2026-12-01 起默认，正式作业，含完整保护）
 ```
 coverage_node ──cmd_vel_smoothed（需手动改回，见下）──▶
   [enable_collision_monitor=true] collision_monitor ──cmd_vel_localized──▶
@@ -80,10 +80,14 @@ twist_mux(优先级：遥控100 > 导航10) ──cmd_vel_mux──▶
 safety_guard(急停/限速/看门狗) ──cmd_vel_out──▶
 grinder_remote ──串口──▶ 底盘
 ```
-**注意**：架构调整后 `coverage.yaml` 里 `cmd_topic` 默认已改成 `cmd_vel_out`（直连，跳过以上整条链路）。要走完整安全链路，必须同时做两件事：
-1. 启动参数加 `enable_safety:=true`（和/或 `enable_collision_monitor:=true`）；
-2. 把 `coverage.yaml` 的 `cmd_topic` 改回 `cmd_vel_smoothed`。
-只改第 1 项、不改第 2 项，coverage 仍会跳过安全层直接写 `cmd_vel_out`，`twist_mux`/`safety_guard` 等于空转。
+**注意**：2026-12-01 起 `enable_safety` 默认已是 `true`，`coverage.yaml` 的 `cmd_topic`
+也已同步改回 `cmd_vel_smoothed`，默认就走完整安全链路（见本节 2.2）。避障
+（`enable_collision_monitor`）仍默认 `false`，待点云延迟根因排查清楚后再开。
+如果要临时切回旧的"只调参数、无安全保护"模式，需要同时做两件事：
+1. 启动参数显式加 `enable_safety:=false`；
+2. 把 `coverage.yaml` 的 `cmd_topic` 改回 `cmd_vel_out`。
+只改第 1 项、不改第 2 项，coverage 仍会走 `cmd_vel_smoothed`，但安全层的几个节点不会被启动，
+`twist_mux`/`safety_guard` 等于空转。
 
 逐层排查命令：
 ```zsh
@@ -160,7 +164,7 @@ ros2 topic echo /cmd_vel_out        --field linear.x   # ⑤ safety_guard 之后
 
 ### 3.7 coverage_node（覆盖规划 + 运动控制，2026-11-29 架构调整后）
 - **输入**：`/map`、`global_costmap/costmap`、`/global_pose`、`/livox/imu`（高频航向积分，替代原来的 `/wheel/odom`）、`/localization/ready`、`/speed/current`
-- **输出**：`cmd_topic`（默认 `cmd_vel_out`）、`/coverage/path`、`/coverage/markers`、`/coverage/state`、`/coverage/active`
+- **输出**：`cmd_topic`（2026-12-01 起默认 `cmd_vel_smoothed`，走完整安全链路）、`/coverage/path`、`/coverage/markers`、`/coverage/state`、`/coverage/active`
 - **架构要点（与旧版的关键区别）**：
   - 不再做纵向速度闭环：直行段恒定速度 `v_cmd`，假设电机瞬间到位（电机自带 PID）
   - 原地旋转独立成状态："先转圈再直行"，不再是连续轨迹跟踪

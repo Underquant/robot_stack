@@ -1,0 +1,61 @@
+﻿模块,方法,接口路径,作用,对接ROS（Action / cmd_id / 话题）,类别,联调状态,备注
+建图,GET,/api/v1/slam/status,建图状态,读 /robot_mode,驱动ROS,未测,
+建图,POST,/api/v1/slam/start,开始建图,/map_cmd_group 0x1301,驱动ROS,未测,超时30s
+建图,POST,/api/v1/slam/stop,停止建图（不保存）,/map_cmd_group 0x1303,驱动ROS,未测,
+建图,POST,/api/v1/slam/save,保存地图,/map_cmd_group 0x1302 is_save=1,驱动ROS,未测,超时60s，保存后自动切换新地图
+建图,GET,/api/v1/slam/save/status,保存进度,读保存结果,驱动ROS,未测,
+建图,GET,/api/v1/slam/map,实时地图,读 /map,驱动ROS,未测,
+定位,GET,/api/v1/slam/map/select,选择地图,/loc_cmd_group 0x1407,驱动ROS,未测,
+定位,POST,/api/v1/slam/origin,给初始位姿,/loc_cmd_group 0x1405,驱动ROS,未测,超时60s
+定位,POST,/api/v1/slam/origin/auto,自动重定位,/loc_cmd_group 0x1405 / 0x1408,驱动ROS,未测,
+定位,GET,/api/v1/slam/tf_pose,当前位姿,读 /odom_base,驱动ROS,未测,确认 base_link 与 base_footprint
+定位,GET,/api/v1/slam/scan,点云/激光,读话题,驱动ROS,未测,
+导航,GET,/api/v1/nav/status,导航状态,读 /robot_mode,驱动ROS,未测,
+导航,POST,/api/v1/nav/goal,单点导航,/nav_cmd_group 0x1401,驱动ROS,未测,
+导航,POST,/api/v1/nav/cancel,取消导航,/nav_cmd_group 0x1404,驱动ROS,未测,
+区域打磨,POST,/api/v1/region/selected,设置区域,/nav_cmd_group 0x1501,驱动ROS,未测,多边形转外接矩形
+区域打磨,DELETE,/api/v1/region/selected,清除区域,/nav_cmd_group 0x1501（空点列表）,驱动ROS,未测,
+区域打磨,GET,/api/v1/region/current,当前区域,App本地数据,驱动ROS,未测,
+区域打磨,POST,/api/v1/region/start,开始打磨,/nav_cmd_group 0x1503,驱动ROS,未测,
+区域打磨,POST,/api/v1/region/stop,停止打磨,/nav_cmd_group 0x1506,驱动ROS,未测,
+区域打磨,POST,/api/v1/region/abort,终止并清除区域,/nav_cmd_group 0x1509,驱动ROS,未测,
+区域打磨,POST,/api/v1/region/obstacle-mode,避障模式,/nav_cmd_group 0x1508,驱动ROS,未测,目前只记录
+区域打磨,POST,/api/v1/region/servo-mode,伺服模式,/nav_cmd_group 0x1508,驱动ROS,未测,目前只记录
+路径,GET,/api/v1/path/variants,路径方案列表,App本地数据,驱动ROS,未测,
+路径,GET,/api/v1/path/variant-info,方案详情,App本地数据,驱动ROS,未测,
+路径,POST,/api/v1/path/set-variant,选择路径方案,/nav_cmd_group 0x1502,驱动ROS,未测,角度=(variant%12)*15°
+路径,POST,/api/v1/path/next-variant,下一个方案,/nav_cmd_group 0x1502,驱动ROS,未测,
+路径,POST,/api/v1/working/params,作业参数,/nav_cmd_group 0x1507,驱动ROS,未测,清扫宽度/线速度/角速度
+路径,POST,/api/v1/region/stats,区域统计,App本地数据,驱动ROS,未测,
+任务,PUT,/api/v1/tasks/{id}/pause,暂停作业,/nav_cmd_group 0x1504,驱动ROS,未测,
+任务,PUT,/api/v1/tasks/{id}/resume,继续作业,/nav_cmd_group 0x1505,驱动ROS,未测,需处于暂停状态
+续扫,POST,/api/v1/resume/start,断点续扫,/nav_cmd_group 0x1505,驱动ROS,未测,重启后不支持续扫
+续扫,GET/POST,/api/v1/resume/status、save、clear,续扫记录,App本地数据,驱动ROS,未测,
+状态,GET,/api/v1/segment_progress,分段进度,读 /segment_progress,驱动ROS,未测,
+状态,POST,/api/v1/segment_progress/set,手动设进度,App本地数据,驱动ROS,未测,
+状态,GET,/api/v1/tasks/current/progress,当前任务进度,读 /job_state,驱动ROS,未测,
+状态,GET,/api/v1/status,机器人状态,读 /robot_mode 等,驱动ROS,未测,
+状态,GET/POST,/api/v1/mode,读写模式,/robot_mode,驱动ROS,未测,
+状态,WS,/ws,实时推送,位姿/状态/进度话题,驱动ROS,未测,
+运动底盘,POST,/api/v1/move、/api/v1/stop,手动遥控,/cmd_vel_manual,驱动ROS,未对接,需确认话题
+运动底盘,POST,/api/v1/motor/reset,电机复位,无,驱动ROS,未对接,需确认
+运动底盘,POST/GET,/api/v1/robot/lidar-offset-calib/start、status、abort,雷达标定,无,驱动ROS,未对接,需确认
+运动底盘,GET/POST,/api/v1/lift/status、control,升降,无,驱动ROS,未对接,需确认
+运动底盘,POST/GET,/api/v1/vfd/cmd、speed、freq、status,变频器,无,驱动ROS,未对接,需确认
+运动底盘,POST/GET,/api/v1/aux/control、status,辅助设备,无,驱动ROS,未对接,需确认
+地图文件,GET,/api/v1/slam/maps,地图列表,读 maps_dir,地图文件,未测,目录 <maps>/<名称>/map.*
+地图文件,GET,/api/v1/slam/map/nav、boundary、pointcloud、detail、thumbnail,地图数据,读 maps_dir,地图文件,未测,
+地图文件,POST,/api/v1/slam/map/auto-gen、add-start-end、erase,地图编辑,读写 maps_dir,地图文件,未测,
+地图文件,DELETE/PUT,/api/v1/slam/map、map/rename,删除/重命名,读写 maps_dir,地图文件,未测,
+地图文件,POST,/api/v1/slam/map/generate-all-thumbnails,生成缩略图,读 maps_dir,地图文件,未测,
+地图文件,增删改查,/api/v1/map/landmarks,标记点,无,地图文件,未测,
+地图文件,增删改查,/api/v1/map/areas,区域,无,地图文件,未测,
+业务系统,多个,/api/v1/auth/*,登录/用户/密码/安全校验,无,无关ROS,未测,
+业务系统,多个,/api/v1/tasks/*（其余）,任务增删改查/开始/结束/报告,无,无关ROS,未测,
+业务系统,多个,/api/v1/config/params/*,作业参数配置,无,无关ROS,未测,
+业务系统,GET,/api/v1/statistics/dashboard、/api/v1/sweep/records,统计/记录,无,无关ROS,未测,
+业务系统,多个,/api/v1/log/*,日志,无,无关ROS,未测,
+业务系统,多个,/api/v1/system/*、/system/wifi/*,版本/自检/升级/WiFi,无,无关ROS,未测,
+业务系统,多个,/api/v1/robot/info、device-options、type、lidar-type、restart,设备信息,无,无关ROS,未测,
+业务系统,多个,/api/v1/camera/*,相机,无,无关ROS,未测,
+业务系统,GET/POST,/api/v1/ros/status、ros/restart,ROS管理,无,无关ROS,未测,

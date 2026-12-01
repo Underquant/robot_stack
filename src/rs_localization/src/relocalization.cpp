@@ -24,6 +24,7 @@
 #include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <tf2_ros/transform_broadcaster.h>
+#include <rs_interfaces/msg/localization_status.hpp>
 
 namespace rs_localization
 {
@@ -162,8 +163,11 @@ public:
     }
     state_pub_ = create_publisher<std_msgs::msg::String>("localization/state",
       rclcpp::QoS(1).reliable().transient_local());
+    status_pub_ = create_publisher<rs_interfaces::msg::LocalizationStatus>("localization/status",
+      rclcpp::QoS(1).reliable().transient_local());
     set_ready(false);
     publish_state("INITIALIZING");
+    publish_confidence();
     scan_sub_ = create_subscription<Scan>("registered_scan", rclcpp::SensorDataQoS(),
       [this](Scan::ConstSharedPtr message) { receive_scan(message); });
     correct_srv_ = create_service<std_srvs::srv::Trigger>("relocalization/correct",
@@ -196,6 +200,7 @@ public:
       if ((!is_tracking(now) && !dead_reckoning_valid()) || now - last_pose_ > timeout_) {
         set_ready(false);
       }
+      publish_confidence();   // DEAD_RECKONING 下按时间衰减，这里负责按 10Hz 把衰减值发出去
     });
   }
 
@@ -319,6 +324,42 @@ private:
     std_msgs::msg::String m;
     m.data = state;
     state_pub_->publish(m);
+    publish_confidence();
+  }
+
+  // confidence 换算（见 rs_interfaces/msg/LocalizationStatus.msg 注释）：
+  //   TRACKING：按 overlap 线性映射到 90~100，刚达到 min_overlap（刚通过验证）= 90，
+  //             overlap=1.0 时 = 100。没有默认 100% 这种说法——只要在跟踪，就是这个区间里的一个数。
+  //   DEAD_RECKONING：以进入推退时冷冻的 confidence 为基准，按推退时间向 60 线性衰减，
+  //                   衰减到 dr_timeout_ 时恰好是 60（仍有 TF 可用，只是精度下降）。
+  //   INITIALIZING / LOST：confidence = 0。
+  float compute_confidence() const
+  {
+    if (loc_state_ == "TRACKING") {
+      const double span = std::max(1e-6, 1.0 - overlap_);
+      const double frac = std::clamp((last_overlap_ - overlap_) / span, 0.0, 1.0);
+      return static_cast<float>(90.0 + frac * 10.0);
+    }
+    if (loc_state_ == "DEAD_RECKONING") {
+      const double dt = std::chrono::duration<double>(Clock::now() - dr_start_).count();
+      const double frac = std::clamp(dt / std::max(1e-6, dr_timeout_), 0.0, 1.0);
+      return static_cast<float>(dr_entry_confidence_ - frac * (dr_entry_confidence_ - 60.0));
+    }
+    return 0.0f;
+  }
+
+  void publish_confidence()
+  {
+    rs_interfaces::msg::LocalizationStatus m;
+    m.header.stamp = get_clock()->now();
+    m.header.frame_id = "map";
+    m.state = loc_state_;
+    m.ready = ready_.value_or(false);
+    m.confidence = compute_confidence();
+    m.overlap = static_cast<float>(last_overlap_);
+    m.source = loc_state_ == "TRACKING" ? "gicp_tracking" :
+      loc_state_ == "DEAD_RECKONING" ? "dead_reckoning" : "none";
+    status_pub_->publish(m);
   }
 
   // 进入 LIO 递推（调用方持锁）
@@ -330,6 +371,7 @@ private:
     dr_start_odom_ = last_odom_from_base_ ? Eigen::Vector3d(last_odom_from_base_->translation()) : Eigen::Vector3d::Zero().eval();
     map_from_odom_.reset();
     last_dr_attempt_ = Clock::time_point{};
+    dr_entry_confidence_ = compute_confidence();   // 进入推退前还是 TRACKING，此时算的是进入点的 confidence
     publish_state("DEAD_RECKONING");
     RCLCPP_WARN(get_logger(), "GICP tracking lost: LIO dead reckoning, re-matching around the last pose");
   }
@@ -397,6 +439,7 @@ private:
     robot_path_.append(pose);
     last_pose_ = now;
     set_ready(true);
+    publish_confidence();   // TRACKING 下跟着每帧位姿更新 overlap 驱动的置信度
   }
 
   static Eigen::Isometry3d planarize(const Eigen::Isometry3d & transform)
@@ -663,6 +706,7 @@ private:
   std::optional<Eigen::Isometry3d> map_from_base_hint_, hint_seed_, last_odom_from_base_;
   std::vector<double> hint_yaw_offsets_;
   double last_overlap_ = 0.0;
+  float dr_entry_confidence_ = 90.0f;
   Eigen::Vector3d hint_pivot_ = Eigen::Vector3d::Zero();
   std::optional<Eigen::Isometry3d> dr_map_from_odom_;
   Clock::time_point dr_start_{}, last_dr_attempt_{};
@@ -679,6 +723,7 @@ private:
   std::chrono::duration<double> dr_retry_{0.5};
   std::string loc_state_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr state_pub_;
+  rclcpp::Publisher<rs_interfaces::msg::LocalizationStatus>::SharedPtr status_pub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initialpose_sub_;
   bool hold_tf_when_lost_ = true, planar_ = false;
   double tf_future_offset_ = 0.0;

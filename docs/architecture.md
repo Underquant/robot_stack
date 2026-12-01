@@ -39,8 +39,9 @@ mission_manager ─NavigateToPose─> Nav2；订阅 /localization/ready，失定
 | rs_drivers | 底盘抽象（serial_v1 / mock），/wheel/odom（预留融合） |
 | rs_safety | twist_mux 配置 + safety_guard |
 | rs_mission | 任务状态机 + Nav2 执行器 |
-| rs_simulation | Gazebo Fortress 厂房、ros_gz 桥接 |
-| rs_interfaces | MissionState / ChassisState / MissionCommand |
+| rs_simulation | Gazebo Fortress 厂房、ros_gz 桥接；新增 ground_truth_localizer（仿真直通真值定位，用于 App 接口联调） |
+| rs_interfaces | MissionState / ChassisState / MissionCommand / LocalizationStatus（新增，定位置信度） |
+| rs_app_bridge | 新增：FastAPI + rclpy 的 App 接口桥接层，对接《App接口联调清单》里"驱动ROS"的条目，详见 [`rs_app_bridge.md`](rs_app_bridge.md) |
 
 ## 可替换点
 - LIO：任何发布 `/Odometry`(camera_init→body) + `/cloud_registered`(camera_init) 的实现

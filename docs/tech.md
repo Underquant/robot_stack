@@ -1,6 +1,6 @@
 # robot_stack 系统技术文档
 
-> 版本：v0.4（仿真模块已移除，专注实车部署；运动控制 2026-11-29 架构调整版 + 原地摆动修复）
+> 版本：v0.5（2026-12-01：进入交付/App联调阶段——默认开启安全层，新增仿真直通真值定位，新增 rs_app_bridge 接口桥接层；运动控制沿用 2026-11-29 架构调整版 + 原地摆动修复）
 > 适用：Ubuntu 22.04 + ROS 2 Humble；Livox Mid-360；三轮差速研磨/清扫机器人（前置两驱动轮 + 后置万向轮）
 > 平台：x86 开发机（调试）/ RK3588（8 GB，实车机载）
 
@@ -22,6 +22,7 @@
 13. 部署到 RK3588
 14. 故障排查
 15. 变更记录（2026-11-29 架构调整与原地摆动修复）
+16. 变更记录（2026-12-01 交付/App联调准备：安全层默认开启、仿真直通定位、rs_app_bridge、定位置信度）
 
 ---
 
@@ -42,7 +43,7 @@
 - **电机自带速度闭环，上层不再做底层闭环**（2026-11-29 架构调整）：直行恒速阶跃给定，原地旋转恒定角速度（或 P 控制）给定，上层只做"贴线"的横向微调和到位判断，不再有 S 型/梯形轨迹规划、不再有速度环 PI、不再有摩擦前馈。
 - **找根因，不掩盖**：例如这次"原地摆动不收敛"问题，没有简单加大容差掩盖，而是追到 `_line_step` 对准分支缺执行延迟补偿的根因（详见第 15 节）。
 
-> 本版本已移除仿真（Gazebo/Ignition）相关的全部代码与配置：`rs_simulation` 包、`sim_overrides.yaml`、`mount_sim.yaml`、`mid360_sim.yaml`、URDF 里的 Gazebo 传感器插件、`system.sh`/`system.launch.py` 里的 `mode:=sim` 分支均已删除，只保留实车路径。`use_sim_time` 作为 Nav2 的标准参数接口被保留，但代码中已没有任何路径会把它设为 `true`。
+> 2026-12-01 起恢复仿真支持：`rs_simulation` 包（Gazebo Fortress 工厂场景、ros_gz 桥接）、`system.sh`/`system.launch.py` 的 `mode:=sim` 分支均保留并继续维护，用于和 App 的接口联调（不用去厂房对接真实硬件）。新增 `ground_truth_localizer`（仿真直通真值定位，见第 16 节）：跳过 FAST-LIO/KISS-Matcher/small_gicp 整条链路，直接用 Gazebo 真值当 `/global_pose`，只在 `mode:=sim` 且显式 `ground_truth_localization:=true` 时启用，默认关闭；实车路径不受影响。详见 [`simulation.md`](simulation.md)。
 
 ---
 
@@ -83,7 +84,7 @@ flowchart TB
     loc --> drv
 ```
 
-当前默认配置下 `enable_safety=false`、`enable_collision_monitor=false`（见第 15 节变更记录），`coverage_node` 的 `cmd_topic` 直接指向 `cmd_vel_out`，跳过安全层直连底盘——这是 2026-11-29 架构调整后用于现场调参的临时状态，正式上车清扫前必须改回安全链路（第 8 节有检查清单）。
+2026-12-01 起默认配置为 `enable_safety=true`（见第 16 节变更记录），`coverage_node` 的 `cmd_topic` 已改回 `cmd_vel_smoothed`，走完整安全链路。`enable_collision_monitor` 仍默认 `false`（点云延迟根因未查清，第 8 节有状态表）。
 
 ### 2.2 包列表
 | 包 | 类型 | 内容 |
@@ -183,22 +184,25 @@ flowchart LR
 
 ### 4.2 速度链
 
-**当前默认（`enable_safety=false`，调参阶段）：**
-```
-coverage_node ──cmd_vel_out──▶ grinder_remote ──串口──▶ 底盘
-```
-
-**正式作业（`enable_safety=true` 时应恢复的完整链路）：**
+**2026-12-01 起默认（`enable_safety=true`，完整安全链路）：**
 ```
 coverage_node ──cmd_vel_smoothed──▶
   [enable_collision_monitor=true] collision_monitor ──cmd_vel_localized──▶
-  [否则] twist_relay（绕过 collision_monitor）──cmd_vel_localized──▶
+  [否则，默认] twist_relay（绕过 collision_monitor）──cmd_vel_localized──▶
 relocalization 门控(ready) ──cmd_vel_gated──▶
 twist_mux(优先级：遥控100 > 导航10) ──cmd_vel_mux──▶
 safety_guard(急停/限速/看门狗) ──cmd_vel_out──▶
 grinder_remote ──串口──▶ 底盘
 ```
-切回完整链路需要同时做两件事：① 启动参数加 `enable_safety:=true`（和/或 `enable_collision_monitor:=true`）；② 把 `coverage.yaml` 的 `cmd_topic` 改回 `cmd_vel_smoothed`。只改第①项、不改第②项，coverage 仍会跳过安全层直接写 `cmd_vel_out`。
+
+**旧的调参模式（`enable_safety:=false` 时，跳过安全层，仅用于调试）：**
+```
+coverage_node ──cmd_vel_out──▶ grinder_remote ──串口──▶ 底盘
+```
+切回这个旧模式需要同时做两件事：① 启动参数显式加 `enable_safety:=false`；
+② 把 `coverage.yaml` 的 `cmd_topic` 改回 `cmd_vel_out`。只改第①项、不改第②项，
+coverage 仍会走 `cmd_vel_smoothed`，但安全层的几个节点不会被启动，`twist_mux`/
+`safety_guard` 等于空转。
 
 ### 4.3 关键频率/延迟一览
 | 话题 | 期望频率 | 允许延迟 | 由谁判定超时 |
@@ -225,6 +229,7 @@ grinder_remote ──串口──▶ 底盘
 | `/global_pose` | PoseStamped | relocalization | — | map 系 |
 | `/localization/ready` | Bool | relocalization | latched | 导航门控 |
 | `/localization/state` | String | relocalization | latched | INITIALIZING / TRACKING / DEAD_RECKONING / LOST |
+| `/localization/status` | rs_interfaces/LocalizationStatus | relocalization | latched | 聚合 state/ready/confidence(90~100,DR衰减到60,其余0)/overlap/source，2026-12-01 新增，供 App 展示置信度用 |
 | `/map` | OccupancyGrid | map_server / lio_bridge(建图) | latched | 栅格地图 |
 | `/coverage/path` | Path | coverage_node | latched | 完整规划路线 |
 | `/coverage/markers` | MarkerArray | coverage_node | latched | 行/横移/转移/已完成/起终点/框 |
@@ -519,14 +524,18 @@ flowchart TD
 
 | 组件 | 功能 | 当前默认状态 |
 |---|---|---|
-| 定位门控 | relocalization 在 `ready=false` 时拦截导航速度 | 随安全层一起关闭 |
-| collision_monitor | 直接读点云：停车区立即停，减速区 40% | **关闭**（`enable_collision_monitor=false`，2026-11-28 点云延迟根因未查清，临时绕过） |
-| twist_mux | 遥控（100）> 导航（10）；锁：`safety/pause`（255）、`nav_hold`（50） | **不启动**（`enable_safety=false`） |
-| goal_hold | 无任务时锁导航；`/coverage/active=true` 时解锁 | 不启动 |
-| safety_guard | 0.25s 看门狗；硬限速；急停/故障/雷达掉线/无定位停车 | 不启动 |
-| speed_manager | 统一下发 RPP、Nav2 speed_limit、旋转速度、safety_guard、coverage 的速度档位 | 不启动 |
+| 定位门控 | relocalization 在 `ready=false` 时拦截导航速度 | 随安全层一起开启 |
+| collision_monitor | 直接读点云：停车区立即停，减速区 40% | **关闭**（`enable_collision_monitor=false`，2026-11-28 点云延迟根因未查清，待排查后再开） |
+| twist_mux | 遥控（100）> 导航（10）；锁：`safety/pause`（255）、`nav_hold`（50） | **默认启动**（`enable_safety=true`，2026-12-01 起） |
+| goal_hold | 无任务时锁导航；`/coverage/active=true` 时解锁 | 默认启动 |
+| safety_guard | 0.25s 看门狗；硬限速；急停/故障/雷达掉线/无定位停车 | 默认启动 |
+| speed_manager | 统一下发 RPP、Nav2 speed_limit、旋转速度、safety_guard、coverage 的速度档位 | 默认启动 |
 
-> **上车清扫前必须检查清单**：① `enable_safety:=true`；② `enable_collision_monitor:=true`（或至少确认点云延迟根因已查清）；③ `coverage.yaml` 的 `cmd_topic` 改回 `cmd_vel_smoothed`。三项缺一，安全链路就形同虚设。
+> **2026-12-01 起默认状态**：`enable_safety:=true` 已经是默认值，`coverage.yaml` 的 `cmd_topic`
+> 已同步改回 `cmd_vel_smoothed`，走完整安全链路。仍需手动确认的只有
+> `enable_collision_monitor:=true`（点云避障，待延迟根因排查清楚后再开，默认关闭）。
+> 如果要临时回到"只调参数、无安全保护"的旧行为，显式传 `enable_safety:=false`
+> 并把 `coverage.yaml` 的 `cmd_topic` 改回 `cmd_vel_out`。
 
 调速档位：`slow` 0.20 / `normal` 0.35 / `fast` 0.50 m/s；`speed:=auto` 默认 `normal`。
 
@@ -597,9 +606,9 @@ python3 tools/pcd2pgm_clean.py maps/map_xxx/map_xxx.pcd   # 地图脏时离线�
 ```zsh
 src/rs_bringup/scripts/system.sh pcd_path:=$PWD/maps/map_xxx/map_xxx.pcd \
   platform:=rk3588 speed:=normal rviz:=true
-# 上车清扫作业前，务必加上：
-#   enable_safety:=true enable_collision_monitor:=true
-# 并确认 coverage.yaml 的 cmd_topic 已改回 cmd_vel_smoothed
+# enable_safety 默认已是 true（急停/限速/定位门控生效）。
+# 避障（enable_collision_monitor）默认仍关闭，待点云延迟根因排查清楚后手动加
+#   enable_collision_monitor:=true 再开。
 ```
 等待 `/localization/state` = `TRACKING`。
 
@@ -716,7 +725,7 @@ write_rate × 0.04 + poll_rate × 0.04 < 0.8   （留 20% 余量给故障码/诊
 | RViz | 不在机载运行，放远端 PC（同 `ROS_DOMAIN_ID`，关闭 `ROS_LOCALHOST_ONLY`） |
 | 内存 | 先验地图体素 0.25；FAST-LIO 局部立方体 200 m |
 | CPU 绑核 | 可将 `fastlio_mapping` 绑 A76 大核（`taskset -c 4-7`） |
-| 自启动 | systemd 服务调用 `src/rs_bringup/scripts/system.sh ...` |
+| 自启动 | 建议用 systemd 调用 `src/rs_bringup/scripts/system.sh ...`；**仓库里目前没有现成的 `.service` 文件，这是设计意图，尚未落地**，交付前需要单独补一个（参考 `src/lk_Ros2grinder/robot-controller/deploy/robot-controller.service` 的写法） |
 
 验收：`top -H` 记录各进程 CPU；往返 30 min z 漂移；`/localization/state` 长时间 `TRACKING`；无 `LIO falling behind`；无"原地摆动不收敛"现象。
 
@@ -769,8 +778,11 @@ tools/diagnose.sh
 
 新增参数（`coverage.yaml` → `motion.*`）：`align_min_hold=0.8`、`osc_window=2.5`、`osc_min_progress=0.3`。
 
-### 15.3 仿真模块移除（准备部署）
-为专注实车部署，移除了全部仿真（Gazebo/Ignition）相关代码与配置：
+### 15.3 仿真模块移除（准备部署，2026-11-29；**已于 2026-12-01 撤销，见第 16.3 节**）
+> 以下是 2026-11-29 当天的原始记录，保留作历史存档。2026-12-01 起因为需要和 App 在仿真环境
+> 联调接口，`rs_simulation` 包和 `mode:=sim` 分支已经恢复并继续维护，不要再按本节操作删除它们。
+
+为专注实车部署，移除了全部仿真（Gazebo/Ignition）相关代码与配置（**此状态已被撤销**）：
 
 **删除的文件/目录**：
 - `src/rs_simulation/`（整个包：Gazebo 世界、`ros_gz_bridge` 配置、仿真专用脚本）
@@ -793,4 +805,62 @@ tools/diagnose.sh
 
 ---
 
-> 本文档对应代码仓库当前状态（2026-11-29，仿真清理 + 原地摆动修复后）。更早版本的技术文档（含仿真部署教程、S 型轨迹/PI 速度环说明）已随这次改写废弃，不再准确反映代码实际行为。
+
+---
+
+## 16. 变更记录（2026-12-01 交付/App联调准备）
+
+### 16.1 安全层默认开启
+`enable_safety` 的默认值从 `false` 改为 `true`（`system.sh`、`system.launch.py`、
+`scripts/robot.env` 三处同步），`coverage.yaml` 的 `cmd_topic` 同步改回
+`cmd_vel_smoothed`。急停/看门狗/硬限速/定位门控默认生效。避障
+（`enable_collision_monitor`）仍默认关闭，待第 14 节记录的点云延迟根因排查
+清楚后再开——这一项没有变。
+
+### 16.2 定位置信度（`/localization/status`）
+新增 `rs_interfaces/msg/LocalizationStatus.msg`，relocalization.cpp 发布
+`/localization/status`（聚合 state/ready/confidence/overlap/source）。
+置信度换算规则：
+- `TRACKING`：按点云匹配重叠率（`overlap`，relocalization.cpp 内部已有
+  `last_overlap_`）线性映射到 90~100——刚达到 `min_overlap`（刚通过验证）
+  时为 90，`overlap=1.0` 时为 100。**没有"默认 100%"这种状态**，产品层面
+  只要在 TRACKING 就展示这个区间里的一个数。
+- `DEAD_RECKONING`：以进入推退时刻冷冻的 confidence 为基准，按推退时间
+  向 60 线性衰减。
+- `INITIALIZING` / `LOST`：confidence = 0。
+
+### 16.3 仿真直通真值定位（`ground_truth_localizer`）
+新增 `rs_simulation/ground_truth_localizer.py`：跳过 FAST-LIO + KISS-Matcher +
+small_gicp 整条定位链路，直接用 Gazebo 的 `/ground_truth/odom` 当
+`/global_pose`（可选叠加高斯噪声），对外接口（`/global_pose`、map→odom TF、
+`/localization/ready`、`/localization/state`、`/localization/status`）与
+真实定位链路完全一致，下游 `coverage_node`、`mission_manager` 不用改。
+
+仅在 `mode:=sim` 且显式 `ground_truth_localization:=true` 时启用，`navigation.launch.py`
+新增同名参数负责切换；默认仍走真实定位链路。背景：仿真里 Gazebo 点云噪声特性和
+真实 Livox 点云差异大，KISS-Matcher 全局初始化经常收不到足够内点，这一轮的目标
+是把 App 接口跑通，不是验证定位算法鲁棒性，没必要被这个拖慢。
+
+### 16.4 新增 `rs_app_bridge`：App 接口桥接层
+新增独立 ROS2 包 `rs_app_bridge`：FastAPI（HTTP + WebSocket）+ 内部 rclpy
+节点常驻进程，参考 `lk_Ros2grinder/robot-controller` 的实现方式，但目标
+话题/服务/action 全部对接 robot_stack 自己的实现，不复用旧架构的
+`sbRosPackage`/`0x1301~0x1509` cmd_id 协议。只实现《App接口联调清单》里
+"驱动ROS"的条目，业务系统（登录/任务库/统计/日志等）不在范围内。
+
+覆盖范围、每个接口对应的真实 ROS 话题/服务、以及明确标注"不支持"的条目
+（运行时切地图、原子级分段进度百分比、任意多边形选区等），完整对照表见
+[`rs_app_bridge.md`](rs_app_bridge.md)。
+
+### 16.5 本次没有动的已知缺口
+- 开机自启动 systemd 单元（见第 13 节表格的更正说明）；
+- 建图/导航模式互斥保护（两个 launch 文件可以被同时跑起来，没有互斥检查，
+  纯靠操作流程避免）；
+- 地图文件管理（增删查改/缩略图/标记点/区域）——robot_stack 没有这层服务，
+  地图就是 `pcd_path`/`map_yaml` 两个启动参数指向的文件，不是"地图库"。
+
+---
+
+> 本文档对应代码仓库当前状态（2026-12-01，App 接口联调准备阶段）。更早版本的
+> 技术文档（含仿真部署教程、S 型轨迹/PI 速度环说明）已在 2026-11-29 那次改写
+> 中废弃；2026-11-29 版本曾短暂移除仿真支持，2026-12-01 起已恢复并继续维护。

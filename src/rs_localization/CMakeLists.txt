@@ -21,6 +21,7 @@ find_package(OpenMP REQUIRED)
 find_package(TBB REQUIRED)
 find_package(nav2_map_server REQUIRED)
 find_package(yaml-cpp REQUIRED)
+find_package(rs_interfaces REQUIRED)
 
 # KISS-Matcher / ROBIN / PMC / small_gicp 以源码静态库形式内置，不依赖系统安装
 add_subdirectory(third_party)
@@ -38,6 +39,7 @@ endforeach()
 ament_target_dependencies(lio_bridge nav2_map_server)
 target_link_libraries(lio_bridge yaml-cpp)
 target_link_libraries(relocalization slam_kiss_matcher slam_small_gicp)
+ament_target_dependencies(relocalization rs_interfaces)
 
 install(TARGETS lio_bridge relocalization DESTINATION lib/${PROJECT_NAME})
 ament_package()

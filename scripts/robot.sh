@@ -104,6 +104,7 @@ EOF
     app) cat <<EOF
 ros2 run rs_mission mission_manager
 ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-file $S_NAV/config/coverage.yaml
+ros2 run rs_app_bridge app_bridge --host 0.0.0.0 --port ${APP_BRIDGE_PORT:-8080}
 EOF
 ;;
     rviz) cat <<EOF

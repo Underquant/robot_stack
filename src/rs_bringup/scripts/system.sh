@@ -15,8 +15,10 @@ declare -A args=(
   [grinder_port]=/dev/ttyS3 [grinder_baud]=19200 [grinder_slave_id]=1
   [rviz]=false [global_init]=false [platform]=pc [speed]=auto
   [sweep_angle]=auto [clean_width]='' [gui]=false [sim_settle_time]=3.0
-  [enable_safety]=false
+  [enable_safety]=true
   [enable_collision_monitor]=false
+  [ground_truth_localization]=false [gt_pos_noise_std]=0.0 [gt_yaw_noise_std]=0.0 [gt_confidence]=97.0
+  [app_bridge_port]=8080
   [x]=0.0 [y]=0.0 [yaw]=0.0
 )
 
@@ -33,9 +35,11 @@ Common arguments:
   mode:=real|sim  model:=diff_mid360  platform:=pc|rk3588
   start_nav2:=true|false  controller:=rpp|mppi  rviz:=true|false
   chassis_backend:=serial_v1|mock|none|grinder_remote  speed:=auto|slow|normal|fast|MPS
-  enable_safety:=true|false (默认 false，2026-11-29 临时架构调整，跳过整条安全层)
+  enable_safety:=true|false (默认 true，2026-12-01 起默认开启安全层)
   enable_collision_monitor:=true|false (默认 false，2026-11-28 临时关闭，点云避障，上车前必须开)
+  ground_truth_localization:=true|false (仅 mode:=sim 生效，默认 false：跳过真实定位链路，用 Gazebo 真值当 /global_pose，仅用于 App 接口联调)
   map_yaml:=/path/to/map.yaml  gui:=true|false  x:=0.0 y:=0.0 yaw:=0.0
+  app_bridge_port:=8080 (App 接口桥接 FastAPI 监听端口)
 
 Press Ctrl-C to stop all started processes.
 HELP
@@ -54,6 +58,7 @@ for choice in 'mode:real:sim' 'controller:rpp:mppi' 'platform:pc:rk3588' \
               'start_nav2:true:false' 'rviz:true:false' 'global_init:true:false' \
               'enable_collision_monitor:true:false' \
               'enable_safety:true:false' \
+              'ground_truth_localization:true:false' \
               'gui:true:false'; do
   IFS=: read -r key first second <<< "$choice"
   [[ "${args[$key]}" == "$first" || "${args[$key]}" == "$second" ]] || {
@@ -221,23 +226,34 @@ PY
   fi
 fi
 
-start_node fast_lio fastlio_mapping laser_mapping \
-  --ros-args -r __node:=laser_mapping --params-file "$fastlio_config" -p "use_sim_time:=$use_sim_time" \
-  -p publish.tf_en:=false -p publish.scan_publish_en:=true \
-  -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
-start_node rs_localization lio_bridge lio_bridge \
-  --ros-args -p "mapping:=false" -p "use_sim_time:=$use_sim_time" \
-  -p imu_frame:=imu_link -p base_frame:=base_footprint -p odom_at_imu:=false
+# 仿真直通真值定位（仅 mode:=sim 且 ground_truth_localization:=true 时启用）：跳过
+# FAST-LIO/KISS-Matcher/small_gicp 整条链路，直接用 Gazebo 真值当 /global_pose。
+# 理由见《系统运行逻辑复盘.md》第四节——这是为了跑通 App 接口联调，不是测试定位算法。
+if $sim && [[ "${args[ground_truth_localization]:-false}" == true ]]; then
+  start_node rs_simulation ground_truth_localizer ground_truth_localizer \
+    --ros-args -p use_sim_time:=true -p base_frame:=base_footprint \
+    -p "pos_noise_std:=${args[gt_pos_noise_std]:-0.0}" \
+    -p "yaw_noise_std:=${args[gt_yaw_noise_std]:-0.0}" \
+    -p "confidence:=${args[gt_confidence]:-97.0}"
+else
+  start_node fast_lio fastlio_mapping laser_mapping \
+    --ros-args -r __node:=laser_mapping --params-file "$fastlio_config" -p "use_sim_time:=$use_sim_time" \
+    -p publish.tf_en:=false -p publish.scan_publish_en:=true \
+    -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
+  start_node rs_localization lio_bridge lio_bridge \
+    --ros-args -p "mapping:=false" -p "use_sim_time:=$use_sim_time" \
+    -p imu_frame:=imu_link -p base_frame:=base_footprint -p odom_at_imu:=false
 
-initial_pose=false
-if $sim && [[ "${args[global_init]}" == false ]]; then initial_pose=true; fi
-start_node rs_localization relocalization relocalization \
-  --ros-args --params-file "$bringup_share/config/localization.yaml" \
-  -p "use_sim_time:=$use_sim_time" -p base_frame:=base_footprint \
-  -p "pcd_path:=${args[pcd_path]}" -p "gate_navigation_commands:=${args[start_nav2]}" \
-  -p "initial_pose.enabled:=$initial_pose" -p "initial_pose.x:=${args[x]}" \
-  -p "initial_pose.y:=${args[y]}" -p "initial_pose.yaw:=${args[yaw]}" \
-  -r cmd_vel:=cmd_vel_gated
+  initial_pose=false
+  if $sim && [[ "${args[global_init]}" == false ]]; then initial_pose=true; fi
+  start_node rs_localization relocalization relocalization \
+    --ros-args --params-file "$bringup_share/config/localization.yaml" \
+    -p "use_sim_time:=$use_sim_time" -p base_frame:=base_footprint \
+    -p "pcd_path:=${args[pcd_path]}" -p "gate_navigation_commands:=${args[start_nav2]}" \
+    -p "initial_pose.enabled:=$initial_pose" -p "initial_pose.x:=${args[x]}" \
+    -p "initial_pose.y:=${args[y]}" -p "initial_pose.yaw:=${args[yaw]}" \
+    -r cmd_vel:=cmd_vel_gated
+fi
 
 if [[ -n "$map_yaml" ]]; then
   start_node nav2_map_server map_server map_server \
@@ -253,10 +269,10 @@ if [[ "${args[rviz]}" == true ]]; then
 fi
 
 # System safety, mission, and coverage nodes
-# 2026-11-29 临时架构调整：args[enable_safety]=false（默认）时完全跳过安全层，
-# 只看控制器输出调参数，无急停/限速/避障保护。coverage.yaml 的 cmd_topic 已改为
-# 直接发 cmd_vel_out。上车清扫前必须传 enable_safety:=true，并把 coverage.yaml
-# 的 cmd_topic 改回 cmd_vel_smoothed，恢复完整安全链路。
+# 2026-12-01：进入交付/App联调阶段，enable_safety 默认改为 true，急停/看门狗/硬限速
+# 默认生效。coverage.yaml 的 cmd_topic 已同步改回 cmd_vel_smoothed，重新走
+# collision_monitor(旁路)→定位门控→twist_mux→safety_guard 的完整链路。避障
+# （enable_collision_monitor）仍保持关闭，待点云延迟根因排查清楚再开。
 if [[ "${args[enable_safety]}" == true ]]; then
   start_node twist_mux twist_mux twist_mux \
     --ros-args --params-file "$(share rs_safety)/config/twist_mux.yaml" \
@@ -291,6 +307,8 @@ coverage_args=(--ros-args --params-file "$(share rs_navigation)/config/coverage.
 [[ "${args[sweep_angle]}" == auto ]] || coverage_args+=(-p "plan.sweep_angle:=${args[sweep_angle]}")
 [[ -z "${args[clean_width]}" ]] || coverage_args+=(-p "plan.clean_width:=${args[clean_width]}")
 start_node rs_navigation coverage_node coverage -r __node:=coverage "${coverage_args[@]}"
+start_node rs_app_bridge app_bridge app_bridge \
+  --host 0.0.0.0 --port "${args[app_bridge_port]:-8080}"
 
 if [[ "${args[start_nav2]}" == true ]]; then
   python3 "$bringup_share/scripts/wait_for_localization.py" --ros-args -p "use_sim_time:=$use_sim_time"

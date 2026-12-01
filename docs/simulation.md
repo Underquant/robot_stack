@@ -45,6 +45,14 @@ colcon build --packages-select rs_simulation
 # 1) 直接用真值地图跑整机（FAST-LIO + 重定位 + 导航 + 安全 + 任务）
 ros2 launch rs_bringup system.launch.py mode:=sim pcd_path:=$PWD/maps/factory/factory.pcd x:=-2 y:=-7 yaw:=1.57 rviz:=true
 
+# 1b) 与 App 做接口联调：跳过 FAST-LIO/KISS-Matcher/small_gicp，直接用 Gazebo 真值当定位
+#     （见下方“仿真直通真值定位”一节），不代表定位算法本身的表现，只用于把接口跑通
+ros2 launch rs_bringup system.launch.py mode:=sim ground_truth_localization:=true \
+  pcd_path:=$PWD/maps/factory/factory.pcd x:=-2 y:=-7 yaw:=1.57 rviz:=true
+# 同一轮联调里也可以带上 App 接口桥接：
+#   ros2 run rs_app_bridge app_bridge --host 0.0.0.0 --port 8080
+#   （system.launch.py 本身已经把 app_bridge 作为子进程拉起，见 tech.md 第 16.4 节）
+
 # 2) 或者自己建图
 ros2 launch rs_bringup sim_mapping.launch.py
 ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=cmd_vel_out
@@ -54,6 +62,24 @@ ros2 service call /save_map std_srvs/srv/Trigger
 ros2 launch rs_simulation sim.launch.py headless:=true
 ```
 在 RViz 里用 “Nav2 Goal” 下发目标点，或 `ros2 action send_goal /navigate_to_pose ...`。
+
+## 仿真直通真值定位（`ground_truth_localizer`）
+
+仿真里 Gazebo 的点云噪声特性和真实 Livox 点云差异较大，KISS-Matcher 全局初始化
+经常收不到足够内点，定位反复失败——这与定位算法本身是否可靠无关，而是仿真点云的
+特性问题。当目标是“把 App 接口跑通”而不是“验证定位算法鲁棒性”时，用
+`ground_truth_localization:=true` 跳过整条 FAST-LIO/KISS-Matcher/small_gicp 链路，
+直接拿 Gazebo 的 `/ground_truth/odom` 当 `/global_pose`：
+
+- 对外接口（`/global_pose`、`map→odom` TF、`/localization/ready`、`/localization/state`、
+  `/localization/status`）与真实定位链路完全一致，下游 `coverage_node`、
+  `mission_manager`、`rs_app_bridge` 都不用改；
+- 可选参数：`gt_pos_noise_std`（x/y 高斯噪声标准差，米，默认 0）、
+  `gt_yaw_noise_std`（yaw 高斯噪声标准差，弧度，默认 0）、
+  `gt_confidence`（固定置信度，90~100 区间，默认 97）；
+- 仅在 `mode:=sim` 且显式传 `ground_truth_localization:=true` 时启用，默认关闭，
+  不影响实车路径；真正测试定位算法鲁棒性时，去掉这个参数即可切回真实链路
+  （配合 `sim_lio.py` 的漂移模拟）。
 
 ## 建议的测试
 | 测试 | 做法 | 预期 |

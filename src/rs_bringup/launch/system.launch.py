@@ -62,6 +62,9 @@ def setup(context):
         'pcd_path': get('pcd_path'), 'map_yaml': get('map_yaml'), 'use_sim_time': sim_time,
         'start_nav2': get('start_nav2'), 'rviz': get('rviz'), 'controller': get('controller'), 'gated_cmd_topic': 'cmd_vel_gated',
         'enable_collision_monitor': get('enable_collision_monitor'),
+        'ground_truth_localization': get('ground_truth_localization'),
+        'gt_pos_noise_std': get('gt_pos_noise_std'), 'gt_yaw_noise_std': get('gt_yaw_noise_std'),
+        'gt_confidence': get('gt_confidence'),
         'fastlio_config': str(share('fast_lio') / 'config' /
                               ('mid360_sim.yaml' if sim else ('mid360_rk3588.yaml' if get('platform') == 'rk3588'
                                                              else 'mid360_real.yaml'))),
@@ -105,13 +108,16 @@ def setup(context):
         # 显式传 enable_safety:=true，并把 coverage.yaml 的 cmd_topic 改回
         # cmd_vel_smoothed，恢复经 collision_monitor→定位门控→twist_mux→safety_guard
         # 的完整链路——不能让这个临时配置被当作正式运行状态。
-        actions.append(LogInfo(msg='[enable_safety:=false] 安全层未启动：无急停/限速/避障保护，仅用于参数调试'))
+        actions.append(LogInfo(msg='[enable_safety:=false] 安全层未启动（用户显式传了 false）：无急停/限速/避障保护，仅用于参数调试'))
     actions.append(Node(package='rs_mission', executable='mission_manager', output='screen', parameters=[st]))
     if get('start_coverage') == 'true':
         actions.append(Node(package='rs_navigation', executable='coverage_node', name='coverage', output='screen',
              parameters=[str(share('rs_navigation') / 'config' / 'coverage.yaml'), st,
                          *([{'plan.sweep_angle': float(get('sweep_angle'))}] if get('sweep_angle') != 'auto' else []),
                          *([{'plan.clean_width': float(get('clean_width'))}] if get('clean_width') != '' else [])]))
+    actions.append(ExecuteProcess(
+        cmd=['ros2', 'run', 'rs_app_bridge', 'app_bridge', '--host', '0.0.0.0', '--port', get('app_bridge_port')],
+        name='app_bridge', output='screen'))
     return actions
 
 
@@ -137,12 +143,18 @@ def generate_launch_description():
                               description='仿真中 true = 不给初值，测试 KISS-Matcher 全局重定位'),
         DeclareLaunchArgument('platform', default_value='pc', choices=['pc', 'rk3588'],
                               description='rk3588：FAST-LIO 用 mid360_rk3588.yaml（低占用）'),
-        DeclareLaunchArgument('enable_safety', default_value='false', choices=['true', 'false'],
-                              description='2026-11-29 临时默认关闭：跳过 twist_mux/goal_hold/'
-                                          'speed_manager/safety_guard 整条安全层，只看控制器输出'
-                                          '调参数。无任何急停/限速/避障保护。上车清扫前必须显式'
-                                          '设 true，并确认 coverage.yaml 的 cmd_topic 已改回 '
-                                          'cmd_vel_smoothed。'),
+        DeclareLaunchArgument('enable_safety', default_value='true', choices=['true', 'false'],
+                              description='2026-12-01 默认打开：twist_mux/goal_hold/speed_manager/'
+                                          'safety_guard 生效，急停/限速/定位门控默认'
+                                          '保护。coverage.yaml 的 cmd_topic 已同步改回 '
+                                          'cmd_vel_smoothed。避障（enable_collision_monitor）仍默认'
+                                          '关闭，待调试。'),
+        DeclareLaunchArgument('ground_truth_localization', default_value='false', choices=['true', 'false'],
+                              description='仅 mode:=sim 时生效：跳过 FAST-LIO/KISS-Matcher/small_gicp，'
+                                          '直接用 Gazebo 真值当 /global_pose，仅用于 App 接口联调。'),
+        DeclareLaunchArgument('gt_pos_noise_std', default_value='0.0'),
+        DeclareLaunchArgument('gt_yaw_noise_std', default_value='0.0'),
+        DeclareLaunchArgument('gt_confidence', default_value='97.0'),
         DeclareLaunchArgument('speed', default_value='auto',
                               description='auto（仿真 0.8 / 实车 normal）| slow | normal | fast | 线速度 m/s'),
         DeclareLaunchArgument('sweep_angle', default_value='auto', description='清扫方向（度）或 auto'),
@@ -151,6 +163,8 @@ def generate_launch_description():
                               description='仿真是否显示 Gazebo 窗口（false 只跑服务端，省资源）'),
         DeclareLaunchArgument('sim_settle_time', default_value='3.0',
                               description='仿真：IMU 静止持续多少秒后才启动定位导航'),
+        DeclareLaunchArgument('app_bridge_port', default_value='8080',
+                              description='App 接口桥接 FastAPI 监听端口'),
         DeclareLaunchArgument('x', default_value='0.0'), DeclareLaunchArgument('y', default_value='0.0'),
         DeclareLaunchArgument('yaw', default_value='0.0'),
         OpaqueFunction(function=setup),

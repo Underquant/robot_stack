@@ -68,13 +68,27 @@ def navigation_nodes(context):
     return actions
 
 
-def generate_launch_description():
-    config = Path(get_package_share_directory('rs_bringup')) / 'config'
-    use_sim_time = ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)
+def localization_nodes(context):
+    """正常路径：FAST-LIO + lio_bridge + relocalization。仿真直通模式（
+    ground_truth_localization:=true，只在 use_sim_time:=true 时生效）跳过这三个节点，
+    改用 rs_simulation/ground_truth_localizer 直接把 Gazebo 真值当作 /global_pose，
+    理由见《系统运行逻辑复盘.md》第四节——仿真里 KISS-Matcher 全局初始化经常收不到足够
+    内点，与 App 联调阶段的目标无关，没必要被它拖住。"""
+    use_sim_time = LaunchConfiguration('use_sim_time')
+    ground_truth = (LaunchConfiguration('ground_truth_localization').perform(context) == 'true'
+                    and use_sim_time.perform(context) == 'true')
+    if ground_truth:
+        return [Node(
+            package='rs_simulation', executable='ground_truth_localizer', output='screen',
+            parameters=[{'use_sim_time': True, 'base_frame': LaunchConfiguration('base_frame'),
+                         'pos_noise_std': LaunchConfiguration('gt_pos_noise_std'),
+                         'yaw_noise_std': LaunchConfiguration('gt_yaw_noise_std'),
+                         'confidence': LaunchConfiguration('gt_confidence')}])]
     localizer = Node(
         package='rs_localization', executable='relocalization', output='screen',
         parameters=[LaunchConfiguration('localization_config'), {
-            'use_sim_time': use_sim_time, 'base_frame': LaunchConfiguration('base_frame'),
+            'use_sim_time': ParameterValue(use_sim_time, value_type=bool),
+            'base_frame': LaunchConfiguration('base_frame'),
             'pcd_path': ParameterValue(LaunchConfiguration('pcd_path'), value_type=str),
             'gate_navigation_commands': ParameterValue(
                 LaunchConfiguration('start_nav2'), value_type=bool),
@@ -84,6 +98,11 @@ def generate_launch_description():
             'initial_pose.yaw': ParameterValue(LaunchConfiguration('initial_yaw'), value_type=float),
         }],
         remappings=[('cmd_vel', LaunchConfiguration('gated_cmd_topic'))])
+    return [*lio_nodes(mapping=False), localizer]
+
+
+def generate_launch_description():
+    config = Path(get_package_share_directory('rs_bringup')) / 'config'
     return LaunchDescription([
         *common_arguments(),
         DeclareLaunchArgument('map_yaml', default_value=''),
@@ -104,7 +123,16 @@ def generate_launch_description():
                               description='2026-11-28 临时默认关闭：collision_monitor 报的点云延迟(1~2s)尚未查清，'
                                           '上车清扫前必须显式设 true 重新打开。'),
         DeclareLaunchArgument('localization_config', default_value=str(config / 'localization.yaml')),
+        DeclareLaunchArgument('ground_truth_localization', default_value='false', choices=['true', 'false'],
+                              description='仅 use_sim_time:=true 时生效：跳过 FAST-LIO/KISS-Matcher/'
+                                          'small_gicp，改用 Gazebo 真值直接当 /global_pose。'
+                                          '用于与 App 的接口联调，不用于验证定位算法本身。'),
+        DeclareLaunchArgument('gt_pos_noise_std', default_value='0.0',
+                              description='仿真直通定位：x/y 高斯噪声标准差(m)，默认 0 = 纯真值'),
+        DeclareLaunchArgument('gt_yaw_noise_std', default_value='0.0',
+                              description='仿真直通定位：yaw 高斯噪声标准差(rad)，默认 0 = 纯真值'),
+        DeclareLaunchArgument('gt_confidence', default_value='97.0',
+                              description='仿真直通定位：固定发布的置信度（90~100 区间）'),
         OpaqueFunction(function=navigation_nodes),
-        *lio_nodes(mapping=False),
-        localizer,
+        OpaqueFunction(function=localization_nodes),
     ])
