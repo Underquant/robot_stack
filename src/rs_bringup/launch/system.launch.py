@@ -116,7 +116,7 @@ def setup(context):
                          *([{'plan.sweep_angle': float(get('sweep_angle'))}] if get('sweep_angle') != 'auto' else []),
                          *([{'plan.clean_width': float(get('clean_width'))}] if get('clean_width') != '' else [])]))
     actions.append(ExecuteProcess(
-        cmd=['ros2', 'run', 'rs_app_bridge', 'app_bridge', '--host', '0.0.0.0', '--port', get('app_bridge_port')],
+        cmd=['ros2', 'run', 'rs_app_bridge', 'app_bridge', '--host', '192.168.1.219', '--port', get('app_bridge_port')],
         name='app_bridge', output='screen'))
     return actions
 
@@ -163,7 +163,7 @@ def generate_launch_description():
                               description='仿真是否显示 Gazebo 窗口（false 只跑服务端，省资源）'),
         DeclareLaunchArgument('sim_settle_time', default_value='3.0',
                               description='仿真：IMU 静止持续多少秒后才启动定位导航'),
-        DeclareLaunchArgument('app_bridge_port', default_value='8080',
+        DeclareLaunchArgument('app_bridge_port', default_value='8000',
                               description='App 接口桥接 FastAPI 监听端口'),
         DeclareLaunchArgument('x', default_value='0.0'), DeclareLaunchArgument('y', default_value='0.0'),
         DeclareLaunchArgument('yaw', default_value='0.0'),

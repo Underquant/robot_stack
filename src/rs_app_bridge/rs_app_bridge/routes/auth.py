@@ -4,7 +4,6 @@ import time
 
 from fastapi import APIRouter, Header
 from fastapi.responses import JSONResponse
-
 from ..auth_store import AuthStore, store
 from ..response import err_result, ok_result
 

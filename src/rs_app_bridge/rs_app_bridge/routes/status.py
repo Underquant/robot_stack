@@ -27,6 +27,7 @@ async def get_status():
     data = {}
     loc = node.get_latest('localization/status', max_age=5.0)
     data['localization'] = localization_status_to_dict(loc[0]) if loc else None
+    data['localization_ready'], data['localization_message'] = node.localization_readiness()
     cov = node.get_latest('coverage/state', max_age=5.0)
     data['coverage_state'] = cov[0].data if cov else None
     nav = node.get_latest('system/navigation_state', max_age=10.0)

@@ -50,7 +50,7 @@ ros2 launch rs_bringup system.launch.py mode:=sim pcd_path:=$PWD/maps/factory/fa
 ros2 launch rs_bringup system.launch.py mode:=sim ground_truth_localization:=true \
   pcd_path:=$PWD/maps/factory/factory.pcd x:=-2 y:=-7 yaw:=1.57 rviz:=true
 # 同一轮联调里也可以带上 App 接口桥接：
-#   ros2 run rs_app_bridge app_bridge --host 0.0.0.0 --port 8080
+#   ros2 run rs_app_bridge app_bridge --host 192.168.1.219 --port 8000
 #   （system.launch.py 本身已经把 app_bridge 作为子进程拉起，见 tech.md 第 16.4 节）
 
 # 2) 或者自己建图

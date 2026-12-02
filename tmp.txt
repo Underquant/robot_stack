@@ -3,3 +3,21 @@ mv .zsh_history .zsh_history_bad #移动.zsh_history文件至.zsh_history_bad �
 strings .zsh_history_bad > .zsh_history #strings 命令，输出.zsh_history_bad文件中的字符至.zsh_history中
 
 INFO:     192.168.1.8:48068 - "GET /api/v1/statistics/dashboard HTTP/1.1" 404 Not Found
+
+1. 我知道启动问题在哪里了，我现在运行的是gazebo仿真环境，app发送建图之后默认打开车机串口失败就无法建图了。加一个x86/arm检测，x86就是在仿真。参考你写的/home/wen/robot_stack/src/lk_Ros2grinder/robot-controller/tools/local_stack_app.py,/home/wen/robot_stack/src/lk_Ros2grinder/robot-controller/tools/smoke_stack_app.py​‌。同时检测到登陆就开始启动基础模块。
+2. service coverage/clear_region not available
+
+2. 不支持项（运行时切图以外）：region/obstacle-mode、region/servo-mode、path/variants、vfd/freq、lift/*、aux 的 water/fan、App 坐标框选。
+现在全部都要支持，程序的运行逻辑就是app端在地图里框一个矩形区域，把矩形数据发给车机，车机规划路线，开始自动导航。我让claude加App坐标框选，结果​‌
+
+3.
+
+这个是选择规划方案的,24种方案,定了方案才开始
+
+已按 Gazebo 仿真和 App 操作流程修改。
+
+- robot.sh 根据 uname -m 自动判断平台。x86/x86_64 使用仿真 FAST-LIO 配置和仿真时钟，跳过真实底盘串口与 Livox 驱动，复用 Gazebo 提供的 TF、底盘和雷达数据。ARM 走实车配置。可用 RS_SIMULATION=true|false 覆盖判断。
+- 登录成功后会启动基础模块 tf、chassis、app、lidar。其中 app 会启动 coverage_node，提供 coverage/clear_region 等服务；建图算法仍由 App 的开始建图操作启动。登录启动逻辑
+- App 四点矩形框选现在会通过 selected_region_points 发给 coverage_node 规划；清除区域继续调用 coverage/clear_region。区域接口 ROS 桥接
+
+Shell 语法、Python 编译和本次文件的差异检查通过。ROS 集成测试未能运行，当前环境缺少 rclpy，且 ROS setup 加载时报工作区 setup.sh 路径错误。部署后需要构建 rs_app_bridge、rs_navigation 并重启 App Bridge，才能验证实际 Gazebo 服务调用。

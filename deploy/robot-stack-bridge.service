@@ -1,5 +1,5 @@
 [Unit]
-Description=robot_stack App 接口服务（登录/地图库/进程管理；其余节点由 App 调接口拉起）
+Description=robot_stack 系统与 App 服务
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=60
@@ -12,8 +12,9 @@ User=%USER%
 Environment=WS=/home/%USER%/robot_stack
 Environment=HOME=/home/%USER%
 WorkingDirectory=/home/%USER%/robot_stack
-# 只拉起 bridge；robot.sh 内部会 source ROS 与 install/setup.bash
-ExecStart=/bin/bash -lc '/home/%USER%/robot_stack/scripts/robot.sh start bridge && exec tail -f /home/%USER%/robot_logs/current/bridge.log'
+# 系统启动时统一拉起基础 ROS 模块、coverage 服务和 App Bridge。
+# robot.sh 将各模块放入独立进程组，tail 保持 systemd 主进程存活。
+ExecStart=/bin/bash -lc '/home/%USER%/robot_stack/scripts/robot.sh system && exec tail -f /home/%USER%/robot_logs/current/bridge.log'
 ExecStop=/bin/bash -lc '/home/%USER%/robot_stack/scripts/robot.sh stop'
 Restart=on-failure
 RestartSec=10

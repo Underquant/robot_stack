@@ -46,7 +46,7 @@ App 接口联调桥接层：FastAPI（HTTP + WebSocket）+ rclpy，常驻进程�
 ```bash
 colcon build --packages-select rs_app_bridge
 source install/setup.bash
-ros2 run rs_app_bridge app_bridge --host 0.0.0.0 --port 8080
+ros2 run rs_app_bridge app_bridge --host 192.168.1.219 --port 8000
 ```
 
 依赖 `fastapi`、`uvicorn`（python3-fastapi/python3-uvicorn，`scripts/setup_deps.sh`

@@ -7,15 +7,27 @@
 #   scripts/robot.sh status
 #   scripts/robot.sh log 模块            tail -f 该模块日志
 #   scripts/robot.sh net                 检查雷达网络（IP / 端口 / 连通性 / 残留进程）
+#   scripts/robot.sh system              开机常驻模块 + coverage + App Bridge
 #   scripts/robot.sh mapping             建图（tf + chassis + lidar + lio_map + safety）
 #
-# 模块：tf chassis lidar lio lio_map loc nav safety app(mission+coverage) bridge(App接口服务) rviz
+# 模块：tf sim chassis lidar lio lio_map loc nav safety app(mission+coverage) bridge(App接口服务) rviz
 # 配置：scripts/robot.env（可用环境变量覆盖，例如 PCD=... scripts/robot.sh start）
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${WS:-$(dirname "$HERE")}"
 [ -f "$HERE/robot.env" ] && source "$HERE/robot.env"
-: "${PLATFORM:=rk3588}" "${CHASSIS:=serial_v1}" "${SPEED:=normal}" "${CONTROLLER:=rpp}" "${PCD:=}" "${MAP_YAML:=}"
+MACHINE_ARCH=$(uname -m)
+case "${RS_SIMULATION:-auto}" in
+  true|1|yes) SIMULATION=true ;;
+  false|0|no) SIMULATION=false ;;
+  *) case "$MACHINE_ARCH" in x86_64|amd64|i386|i486|i586|i686) SIMULATION=true ;; *) SIMULATION=false ;; esac ;;
+esac
+if [ "$SIMULATION" = true ]; then
+  : "${PLATFORM:=pc}" "${CHASSIS:=none}"
+else
+  : "${PLATFORM:=rk3588}" "${CHASSIS:=serial_v1}"
+fi
+: "${SPEED:=normal}" "${CONTROLLER:=rpp}" "${PCD:=}" "${MAP_YAML:=}"
 : "${LOG_ROOT:=$HOME/robot_logs}" "${LIDAR_IFACE:=eth0}" "${RS_MAPS_DIR:=$WS/maps}"
 
 set +u
@@ -28,7 +40,8 @@ configure_modules() {
   S_BRINGUP=$(share rs_bringup); S_NAV=$(share rs_navigation); S_SAFETY=$(share rs_safety)
   S_DRIVERS=$(share rs_drivers); S_FASTLIO=$(share fast_lio)
   : "${LIVOX_CFG:=$S_BRINGUP/config/mid360s_config.json}"
-  if [ "$PLATFORM" = "rk3588" ]; then FASTLIO_CFG="$S_FASTLIO/config/mid360_rk3588.yaml"
+  if [ "$SIMULATION" = true ]; then FASTLIO_CFG="$S_FASTLIO/config/mid360_sim.yaml"
+  elif [ "$PLATFORM" = "rk3588" ]; then FASTLIO_CFG="$S_FASTLIO/config/mid360_rk3588.yaml"
   else FASTLIO_CFG="$S_FASTLIO/config/mid360_real.yaml"; fi
   if [ -z "$MAP_YAML" ] && [ -n "$PCD" ]; then MAP_YAML="${PCD%.*}.yaml"; fi
 }
@@ -44,12 +57,24 @@ c_err()  { printf '\033[31m%s\033[0m\n' "$*"; }
 # 每个模块 = 一个或多个命令；同一模块的命令放在同一进程组里
 mod_cmds() {
   case "$1" in
-    tf) cat <<EOF
+    tf)
+      if [ "$SIMULATION" = true ]; then
+        cat <<EOF
+ros2 launch rs_description description.launch.py sim:=true
+EOF
+        return 0
+      fi
+      cat <<EOF
 ros2 launch rs_description description.launch.py sim:=false
 ros2 launch rs_bringup mid360_mount.launch.py fastlio_config:=$FASTLIO_CFG
 EOF
 ;;
-    chassis) [ "$CHASSIS" = "none" ] && return 0
+    sim) [ "$SIMULATION" != true ] && return 0
+      cat <<EOF
+ros2 launch rs_simulation sim.launch.py headless:=${RS_GAZEBO_HEADLESS:-true}
+EOF
+;;
+    chassis) { [ "$SIMULATION" = true ] || [ "$CHASSIS" = "none" ]; } && return 0
       if [ "$CHASSIS" = "grinder_remote" ]; then cat <<EOF
 ros2 run grinder_remote grinder_remote --ros-args --params-file $(share grinder_remote)/config/grinder_remote.yaml -p port:=${GRINDER_PORT:-/dev/ttyS3}
 EOF
@@ -58,18 +83,19 @@ EOF
 ros2 run rs_drivers chassis_node --ros-args -r __node:=chassis --params-file $S_DRIVERS/config/chassis.yaml -p backend:=$CHASSIS
 EOF
 ;;
-    lidar) cat <<EOF
+    lidar) [ "$SIMULATION" = true ] && return 0
+      cat <<EOF
 ros2 run livox_ros_driver2 livox_ros_driver2_node --ros-args -r __node:=livox_lidar_publisher -p xfer_format:=1 -p multi_topic:=0 -p data_src:=0 -p publish_freq:=10.0 -p output_data_type:=0 -p frame_id:=livox_frame -p user_config_path:=$LIVOX_CFG
 EOF
 ;;
     lio) cat <<EOF
-ros2 run fast_lio fastlio_mapping --ros-args -r __node:=laser_mapping --params-file $FASTLIO_CFG -p publish.tf_en:=false -p publish.scan_publish_en:=true -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
-ros2 run rs_localization lio_bridge --ros-args -p mapping:=false -p imu_frame:=imu_link -p base_frame:=base_footprint
+ros2 run fast_lio fastlio_mapping --ros-args -r __node:=laser_mapping --params-file $FASTLIO_CFG -p use_sim_time:=$SIMULATION -p publish.tf_en:=false -p publish.scan_publish_en:=true -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
+ros2 run rs_localization lio_bridge --ros-args -p mapping:=false -p use_sim_time:=$SIMULATION -p imu_frame:=imu_link -p base_frame:=base_footprint
 EOF
 ;;
     lio_map) cat <<EOF
-ros2 run fast_lio fastlio_mapping --ros-args -r __node:=laser_mapping --params-file $FASTLIO_CFG -p publish.tf_en:=false -p publish.scan_publish_en:=true -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
-ros2 run rs_localization lio_bridge --ros-args --params-file $S_BRINGUP/config/map_export.yaml -p mapping:=true -p imu_frame:=imu_link -p base_frame:=base_footprint -p pcd_path:=$(printf '%q' "$RS_MAPS_DIR/map.pcd") -p export.directory:=$(printf '%q' "$RS_MAPS_DIR")
+ros2 run fast_lio fastlio_mapping --ros-args -r __node:=laser_mapping --params-file $FASTLIO_CFG -p use_sim_time:=$SIMULATION -p publish.tf_en:=false -p publish.scan_publish_en:=true -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
+ros2 run rs_localization lio_bridge --ros-args --params-file $S_BRINGUP/config/map_export.yaml -p mapping:=true -p use_sim_time:=$SIMULATION -p imu_frame:=imu_link -p base_frame:=base_footprint -p pcd_path:=$(printf '%q' "$RS_MAPS_DIR/map.pcd") -p export.directory:=$(printf '%q' "$RS_MAPS_DIR")
 EOF
 ;;
     loc)
@@ -107,12 +133,12 @@ ros2 run rs_safety safety_guard --ros-args --params-file $S_SAFETY/config/safety
 EOF
 ;;
     app) cat <<EOF
-ros2 run rs_mission mission_manager
-ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-file $S_NAV/config/coverage.yaml
+ros2 run rs_mission mission_manager --ros-args -p use_sim_time:=$SIMULATION
+ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-file $S_NAV/config/coverage.yaml -p use_sim_time:=$SIMULATION
 EOF
 ;;
     bridge) cat <<EOF
-env WS=$(printf '%q' "$WS") RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host 0.0.0.0 --port ${APP_BRIDGE_PORT:-8080}
+env WS=$(printf '%q' "$WS") RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host 192.168.1.219 --port ${APP_BRIDGE_PORT:-8000}
 EOF
 ;;
     rviz) cat <<EOF
@@ -123,9 +149,11 @@ EOF
   esac
 }
 
-ALL_NAV=(bridge tf chassis lidar lio loc safety nav app)
-ALL_MAP=(tf chassis lidar lio_map safety)
-KNOWN=(tf chassis lidar lio lio_map loc nav safety app bridge rviz)
+ALL_NAV=(bridge tf sim chassis lidar lio loc safety nav app)
+ALL_MAP=(tf sim chassis lidar lio_map safety)
+SYSTEM_MODULES=(tf sim chassis lidar app bridge)
+KNOWN=(bridge tf sim chassis lidar lio lio_map loc nav safety app rviz)
+SYSTEM_STARTUP=false
 
 pidfile() { echo "$RUN_DIR/$1.pid"; }
 logfile() { echo "$RUN_DIR/$1.log"; }
@@ -139,19 +167,58 @@ is_running() {
   ps -eo pgid=,sid=,stat= | awk -v pg="$pg" '$1 == pg && $2 == pg && $3 !~ /^Z/ { live = 1 } END { exit !live }'
 }
 
+module_running_in_nodes() {
+  local module=$1 nodes=$2 node found
+  if [ "$module" = sim ]; then
+    [ "$SIMULATION" = true ] || return 1
+    printf '%s\n' "$nodes" | grep -Eq '^/(gz_bridge|gazebo_create)$'
+    return $?
+  fi
+  if [ "$module" = tf ]; then
+    if [ "$SIMULATION" = true ]; then
+      printf '%s\n' "$nodes" | grep -qx '/robot_state_publisher'
+      return $?
+    fi
+    for node in robot_state_publisher base_to_mid360 mid360_to_imu; do
+      printf '%s\n' "$nodes" | grep -qx "/$node" || return 1
+    done
+    return 0
+  fi
+  if [ "$SIMULATION" = true ] && [[ "$module" =~ ^(chassis|lidar)$ ]]; then
+    printf '%s\n' "$nodes" | grep -qx '/gz_bridge'
+    return $?
+  fi
+  found=$(printf '%s\n' "$nodes" | grep -E '^/(grinder_remote|chassis)$' || true)
+  [ -n "$found" ]
+}
+
+external_module_running() {
+  local nodes
+  nodes=$(timeout 12 ros2 node list --no-daemon --spin-time 1 2>/dev/null) || return 1
+  module_running_in_nodes "$1" "$nodes"
+}
+
+# pid 文件显示"活着"，但实际不是本模块该有的 ROS 节点时判定为残留（例如整机异常重启后
+# pid 文件未清理，系统里又恰好有别的进程复用了同一个 pgid 号）。
+# 保守原则：pattern 为空（没有节点名可核验的模块）或 ros2 node list 本身调不通时，
+# 一律当作"不确定"——不判定为残留，维持原来的"已在运行"行为，避免误杀真正在跑的进程。
+_is_stale_pid() {
+  local m=$1 pattern=$2
+  [ -z "$pattern" ] && return 1              # 无法核验：保守地不认为是残留
+  local nodes
+  nodes=$(timeout 12 ros2 node list --no-daemon --spin-time 1 2>/dev/null) || return 1
+  if printf '%s\n' "$nodes" | grep -qE "^/($pattern)$"; then
+    return 1                                 # 节点确实存在：真的在运行，不是残留
+  fi
+  return 0                                   # ROS 节点列表查得到、但没有这个模块的节点：残留
+}
+
 start_mod() {
   local m=$1
-  if is_running "$m"; then c_warn "[$m] 已在运行"; return 0; fi
-  if { [ "$m" = lio_map ] && { is_running lio || is_running loc || is_running nav; }; } ||
-     { [[ "$m" =~ ^(lio|loc|nav)$ ]] && is_running lio_map; }; then
-    c_err "[$m] 建图与导航互斥，请先停止运行中的模式"
-    return 1
-  fi
-  local cmds; cmds=$(mod_cmds "$m") || return 1
-  [ -z "$cmds" ] && { c_warn "[$m] 跳过（未启用）"; return 0; }
   local nodes pattern
   case "$m" in
     tf) pattern='robot_state_publisher|base_to_mid360|mid360_to_imu' ;;
+    sim) pattern='gz_bridge|gazebo_create' ;;
     chassis) pattern='grinder_remote|chassis' ;;
     lidar) pattern='livox_lidar_publisher' ;;
     lio|lio_map) pattern='laser_mapping|lio_bridge' ;;
@@ -162,6 +229,27 @@ start_mod() {
     bridge) pattern='app_bridge' ;;
     *) pattern='' ;;
   esac
+  if is_running "$m"; then
+    if _is_stale_pid "$m" "$pattern"; then
+      c_warn "[$m] pid 文件指向的进程组存在，但未观察到对应 ROS 节点，按残留 pid 处理：清理后重试启动"
+      local stale_pg; stale_pg=$(cat "$(pidfile "$m")" 2>/dev/null)
+      kill -TERM -- "-$stale_pg" 2>/dev/null
+      rm -f "$(pidfile "$m")"
+    else
+      c_warn "[$m] 已在运行"; return 0
+    fi
+  fi
+  if [[ "$m" =~ ^(tf|sim|chassis|lidar)$ ]] && external_module_running "$m"; then
+    c_warn "[$m] 常驻 ROS 节点已运行，跳过启动"
+    return 0
+  fi
+  if { [ "$m" = lio_map ] && { is_running lio || is_running loc || is_running nav; }; } ||
+     { [[ "$m" =~ ^(lio|loc|nav)$ ]] && is_running lio_map; }; then
+    c_err "[$m] 建图与导航互斥，请先停止运行中的模式"
+    return 1
+  fi
+  local cmds; cmds=$(mod_cmds "$m") || return 1
+  [ -z "$cmds" ] && { c_warn "[$m] 跳过（未启用）"; return 0; }
   if [ -n "$pattern" ]; then
     nodes=$(timeout 12 ros2 node list --no-daemon --spin-time 1 2>/dev/null) || {
       c_err "[$m] 无法检查 ROS 节点"
@@ -213,21 +301,15 @@ wait_topic() {   # wait_topic <topic> <超时秒> <说明>
   c_err " 超时 ${to}s"; return 1
 }
 
-wait_localization() {
-  # 用常驻的 Python 订阅者等待（ros2 topic echo 在 RK3588 上每次冷启动就要 2~3 s，
-  # 套在 timeout 2 里永远收不到 latched 消息 → 假卡住）
-  printf '  等待定位就绪 (/localization/ready=true) ...'
-  if timeout 180 python3 "$S_BRINGUP/scripts/wait_for_localization.py" > "$RUN_DIR/wait_loc.log" 2>&1; then
-    c_ok " OK"; return 0
-  fi
-  c_err " 超时 180s（看 loc 日志: $0 log loc）"; return 1
-}
-
 after_start() {   # 关键模块启动后的就绪检查
   case "$1" in
-    lidar) wait_topic /livox/imu 15 "雷达 IMU" || { c_err "雷达无数据，先运行: $0 net"; return 1; } ;;
+    lidar)
+      [ "$SYSTEM_STARTUP" = true ] && return 0
+      wait_topic /livox/imu 15 "雷达 IMU" || { c_err "雷达无数据，先运行: $0 net"; return 1; } ;;
     lio|lio_map) wait_topic /odom 30 "LIO 里程计" || return $? ;;
-    loc) wait_localization || return $? ;;
+    # 定位节点启动与定位收敛是两件事。App 通过状态接口观察 TRACKING，
+    # 运动与作业接口会在定位未就绪时拒绝执行。
+    loc) return 0 ;;
   esac
   return 0
 }
@@ -251,15 +333,24 @@ net_check() {
 }
 
 status() {
+  local ros_nodes=''
+  ros_nodes=$(timeout 12 ros2 node list --no-daemon --spin-time 1 2>/dev/null || true)
   if [ "${1:-}" = --plain ]; then
     for m in "${KNOWN[@]}"; do
-      if is_running "$m"; then printf '%s\n' "$m"; fi
+      if is_running "$m" || { [[ "$m" =~ ^(tf|sim|chassis|lidar)$ ]] && module_running_in_nodes "$m" "$ros_nodes"; }; then
+        printf '%s\n' "$m"
+      fi
     done
     return 0
   fi
   printf '%-9s %-8s %s\n' 模块 状态 日志
   for m in "${KNOWN[@]}"; do
-    if is_running "$m"; then printf '%-9s \033[32m%-8s\033[0m %s\n' "$m" running "$(logfile "$m")"
+    if is_running "$m" || { [[ "$m" =~ ^(tf|sim|chassis|lidar)$ ]] && module_running_in_nodes "$m" "$ros_nodes"; }; then
+      if is_running "$m"; then
+        printf '%-9s \033[32m%-8s\033[0m %s\n' "$m" running "$(logfile "$m")"
+      else
+        printf '%-9s \033[32m%-8s\033[0m %s\n' "$m" running '常驻 ROS 节点'
+      fi
     elif [ -f "$(logfile "$m")" ]; then printf '%-9s %-8s %s\n' "$m" stopped "$(logfile "$m")"; fi
   done
 }
@@ -296,16 +387,17 @@ case "$cmd" in
     ;;
 esac
 case "$cmd" in
-  start|mapping|stop|restart)
+  start|system|mapping|stop|restart)
     exec 9>"$LOG_ROOT/.robot.lock"
     flock -w 240 9 || { c_err "robot.sh 正在执行其它启停操作"; exit 1; }
     ;;
 esac
 case "$cmd" in
-  start|mapping|restart|net) configure_modules ;;
+  start|system|mapping|restart|net) configure_modules ;;
 esac
 case "$cmd" in
   start)   if [ $# -eq 0 ]; then rotate_logs; start_seq "${ALL_NAV[@]}"; else start_seq "$@"; fi ;;
+  system)  rotate_logs; SYSTEM_STARTUP=true; start_seq "${SYSTEM_MODULES[@]}" ;;
   mapping) rotate_logs; start_seq "${ALL_MAP[@]}" || exit $?
            echo "建图中。保存: ros2 service call /save_map std_srvs/srv/Trigger   停止: $0 stop" ;;
   stop)    if [ $# -eq 0 ]; then for ((i=${#KNOWN[@]}-1; i>=0; i--)); do stop_mod "${KNOWN[$i]}"; done

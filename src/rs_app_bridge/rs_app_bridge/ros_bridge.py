@@ -16,6 +16,7 @@ grinder_remote 等），不依赖 lk_Ros2grinder 的 sbRosPackage/robot_actions 
     "从任意线程安全调用 rclpy" 的包装（用 concurrent.futures 等 executor 调度完成，
     不在 FastAPI 的 asyncio loop 里直接跑 rclpy 阻塞调用）。
 """
+import json
 import threading
 import time
 from concurrent.futures import Future
@@ -59,6 +60,11 @@ class AppBridgeNode(Node):
                                                                  # 由 /api/v1/status 用别的信号推断
             (String, 'coverage/state', _LATCHED),
             (Bool, 'coverage/active', _LATCHED),
+            # —— segment_planner 对齐的分段执行协议（coverage_node 新增，见 ros/coverage_node.py）——
+            # /segment_progress 不是 latched（低频、无需给新订阅者补发历史值，拿不到就是"还没跑过"）；
+            # /job_state 是 latched，节点重启后新连的订阅者也能立刻拿到当前值。
+            (String, 'segment_progress', 10),
+            (String, 'job_state', _LATCHED),
             (String, 'localization/state', _LATCHED),
             (Bool, 'localization/ready', _LATCHED),
             (LocalizationStatus, 'localization/status', _LATCHED),
@@ -91,6 +97,7 @@ class AppBridgeNode(Node):
         # 发那里会跳过急停/限速保护。
         self.cmd_vel_manual_pub = self.create_publisher(Twist, 'cmd_vel_joy', 10)
         self.initialpose_pub = self.create_publisher(PoseWithCovarianceStamped, 'initialpose', 10)
+        self.selected_region_pub = self.create_publisher(String, 'selected_region_points', 10)
         self.coverage_empty_pubs = {
             name: self.create_publisher(Empty, f'coverage/{name}', 1)
             for name in ('start', 'pause', 'stop')
@@ -147,6 +154,15 @@ class AppBridgeNode(Node):
         pub.publish(Empty())
         return True
 
+    def publish_selected_region(self, points, timeout: float = 5.0) -> tuple[bool, str]:
+        deadline = time.monotonic() + timeout
+        while self.selected_region_pub.get_subscription_count() == 0:
+            if time.monotonic() >= deadline:
+                return False, 'coverage/selected_region_points subscriber not available'
+            time.sleep(0.05)
+        self.selected_region_pub.publish(String(data=json.dumps({'points': points}, ensure_ascii=False)))
+        return True, 'region accepted'
+
     # ------------------------------------------------------------------ chassis / grinder (运动底盘)
     def publish_disc_speed(self, rpm: int):
         self.disc_speed_pub.publish(Int16(data=int(rpm)))
@@ -175,6 +191,17 @@ class AppBridgeNode(Node):
 
     def mapping_online(self):
         return self._trigger_clients['save_map'].service_is_ready()
+
+    def localization_readiness(self) -> tuple[bool, str]:
+        status = self.get_latest('localization/status', max_age=2.0)
+        state = self.get_latest('localization/state', max_age=2.0)
+        ready = self.get_latest('localization/ready', max_age=2.0)
+        pose = self.get_latest('global_pose', max_age=2.0)
+        state_name = status[0].state if status else (state[0].data if state else '')
+        is_ready = bool(ready and ready[0].data) or bool(status and status[0].ready)
+        if state_name != 'TRACKING' or not is_ready or pose is None:
+            return False, '定位未就绪，请先启动定位并等待 TRACKING 与有效位姿'
+        return True, '定位已就绪'
 
     def live_grid(self):
         if not self.mapping_online():

@@ -204,9 +204,101 @@ async def landmarks():
     return _na('标记点')
 
 
+def _area_map_name(name=None, data=None):
+    """map_name 取 query 或 body，缺省用当前选中地图。"""
+    name = name or (data or {}).get('map_name') or (data or {}).get('map')
+    return name or ms.selected()
+
+
+def _area_bad(name):
+    if not name:
+        return _err('未指定地图名称（map_name）且无当前选中地图')
+    return _need(name)
+
+
 @router.get('/map/areas')
+async def areas_list(map_name: str | None = None):
+    bad = _area_bad(map_name)
+    if bad:
+        return bad
+    return ok_result(ms.get_areas(map_name))
+
+
 @router.post('/map/areas')
+async def areas_create(map_name: str | None = None, data: dict = Body(default={})):
+    bad = _area_bad(map_name)
+    if bad:
+        return bad
+    name = str(data.get('name') or '').strip()
+    if not name:
+        return _err('分区名称不能为空')
+    area_type = data.get('type') or 'CUSTOM'
+    if area_type not in ms._AREA_TYPES:
+        return _err(f'无效的分区类型: {area_type}')
+    points = data.get('points', [])
+    if not isinstance(points, list) or len(points) < 3:
+        return _err('分区至少需要 3 个顶点')
+    import uuid
+    area = {
+        'id': str(data.get('id') or uuid.uuid4()),
+        'name': name,
+        'type': area_type,
+        'points': points,
+        'visible': bool(data.get('visible', True)),
+    }
+    areas = ms.get_areas(map_name)
+    areas.append(area)
+    ms.set_areas(map_name, areas)
+    return ok_result({'area': area})
+
+
 @router.put('/map/areas')
+async def areas_update(map_name: str | None = None, area_id: str | None = None,
+                       data: dict = Body(default={})):
+    bad = _area_bad(map_name)
+    if bad:
+        return bad
+    area_id = area_id or data.get('id') or data.get('area_id')
+    if not area_id:
+        return _err('缺少分区 id')
+    areas = ms.get_areas(map_name)
+    idx, area = ms.find_area(areas, area_id)
+    if area is None:
+        return _err('分区不存在', 404)
+    if 'name' in data:
+        name = str(data.get('name') or '').strip()
+        if not name:
+            return _err('分区名称不能为空')
+        area['name'] = name
+    if 'type' in data:
+        if data['type'] not in ms._AREA_TYPES:
+            return _err(f"无效的分区类型: {data['type']}")
+        area['type'] = data['type']
+    if 'points' in data:
+        points = data['points']
+        if not isinstance(points, list) or len(points) < 3:
+            return _err('分区至少需要 3 个顶点')
+        area['points'] = points
+    if 'visible' in data:
+        area['visible'] = bool(data['visible'])
+    areas[idx] = area
+    ms.set_areas(map_name, areas)
+    return ok_result({'area': area})
+
+
 @router.delete('/map/areas')
-async def areas():
-    return _na('作业区域')
+async def areas_delete(map_name: str | None = None, area_id: str | None = None,
+                       data: dict = Body(default={})):
+    bad = _area_bad(map_name)
+    if bad:
+        return bad
+    area_id = area_id or data.get('id') or data.get('area_id')
+    if not area_id:
+        return _err('缺少分区 id')
+    areas = ms.get_areas(map_name)
+    idx, _ = ms.find_area(areas, area_id)
+    if idx < 0:
+        return _err('分区不存在', 404)
+    areas.pop(idx)
+    ms.set_areas(map_name, areas)
+    return ok_result({}, '分区已删除')

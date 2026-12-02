@@ -18,7 +18,7 @@ declare -A args=(
   [enable_safety]=true
   [enable_collision_monitor]=false
   [ground_truth_localization]=false [gt_pos_noise_std]=0.0 [gt_yaw_noise_std]=0.0 [gt_confidence]=97.0
-  [app_bridge_port]=8080
+  [app_bridge_port]=8000
   [x]=0.0 [y]=0.0 [yaw]=0.0
 )
 
@@ -39,7 +39,7 @@ Common arguments:
   enable_collision_monitor:=true|false (默认 false，2026-11-28 临时关闭，点云避障，上车前必须开)
   ground_truth_localization:=true|false (仅 mode:=sim 生效，默认 false：跳过真实定位链路，用 Gazebo 真值当 /global_pose，仅用于 App 接口联调)
   map_yaml:=/path/to/map.yaml  gui:=true|false  x:=0.0 y:=0.0 yaw:=0.0
-  app_bridge_port:=8080 (App 接口桥接 FastAPI 监听端口)
+  app_bridge_port:=8000 (App 接口桥接 FastAPI 监听端口)
 
 Press Ctrl-C to stop all started processes.
 HELP
@@ -308,7 +308,7 @@ coverage_args=(--ros-args --params-file "$(share rs_navigation)/config/coverage.
 [[ -z "${args[clean_width]}" ]] || coverage_args+=(-p "plan.clean_width:=${args[clean_width]}")
 start_node rs_navigation coverage_node coverage -r __node:=coverage "${coverage_args[@]}"
 start_node rs_app_bridge app_bridge app_bridge \
-  --host 0.0.0.0 --port "${args[app_bridge_port]:-8080}"
+  --host 192.168.1.219 --port "${args[app_bridge_port]:-8000}"
 
 if [[ "${args[start_nav2]}" == true ]]; then
   python3 "$bringup_share/scripts/wait_for_localization.py" --ros-args -p "use_sim_time:=$use_sim_time"

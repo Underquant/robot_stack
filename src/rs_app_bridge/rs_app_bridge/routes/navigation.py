@@ -35,6 +35,9 @@ async def nav_status():
 
 @router.post('/goal')
 async def nav_goal(data: dict):
+    ready, message = ros_bridge.node.localization_readiness()
+    if not ready:
+        return err_result(message)
     try:
         x, y = float(data['x']), float(data['y'])
         yaw = float(data.get('yaw', data.get('theta', 0.0)))

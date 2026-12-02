@@ -20,6 +20,8 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
+from .region_geom import OrientedRect, as_oriented_rect
+
 
 @dataclass
 class Params:
@@ -342,9 +344,21 @@ class CoveragePlanner:
         min_len = max(1, int(round(self.p.min_row_length / sf.res)))
         return sum(sum(1 for a, b in runs(m[j]) if b - a + 1 >= min_len) for j in range(0, m.shape[0], step))
 
-    def choose_angle(self, world, drive, turn):
+    def choose_angle(self, world, drive, turn, oriented_rect=None):
+        """清扫角度：显式 sweep_angle > 矩形自身朝向（u/v 轴二选一，转弯更少的那个）> 全角度自动搜索。
+
+        oriented_rect 非 None 时（App 传了带朝向的矩形区域），默认贴着矩形的边清扫——
+        这样行与矩形边平行，不会斜穿旋转后的区域边界（对齐 robot_actions/coverage_geom.py
+        的设计原则：_region_axes 保证牛耕路径的行与区域自身边平行）。
+        """
         if not math.isnan(self.p.sweep_angle):
             return math.radians(self.p.sweep_angle)
+        if oriented_rect is not None:
+            ang_u = oriented_rect.angle_rad
+            ang_v = ang_u + math.pi / 2.0
+            c_u = self._turn_count(self._frame(world, drive, turn, ang_u))
+            c_v = self._turn_count(self._frame(world, drive, turn, ang_v))
+            return ang_u if c_u <= c_v else ang_v
         best = None
         for deg in np.arange(0.0, 180.0, self.p.angle_step):
             c = self._turn_count(self._frame(world, drive, turn, math.radians(deg)))
@@ -355,8 +369,13 @@ class CoveragePlanner:
 
     def plan(self, occ_data, width, height, resolution, origin_xy, robot_xy,
              region=None, start_xy=None) -> Plan:
-        """region: (x0, y0, x1, y1) map 系矩形，只清扫矩形内（矩形边即清扫边界，行可走到边上）；
-        start_xy: 清扫起点参考（默认机器人位置），起点取离它最近的区域角点。"""
+        """region: 清扫区域，只清扫区域内（区域边即清扫边界，行可走到边上）。支持两种格式：
+             - 旧式 (x0, y0, x1, y1)：世界坐标轴对齐矩形（向后兼容，行为不变）；
+             - 4 个顶点 [(x0,y0),(x1,y1),(x2,y2),(x3,y3)]：带朝向的矩形（App 框选后
+               直接传顶点，顺序要求相邻点依次排列，顺时针或逆时针均可）。两种格式统一
+               转换为 OrientedRect（见 region_geom.py），裁剪与清扫角度选择都在矩形
+               自身的局部坐标系里做，不要求区域与世界坐标轴对齐。
+           start_xy: 清扫起点参考（默认机器人位置），起点取离它最近的区域角点。"""
         p = self.p
         dc, tc = p.clearances()
         sc = max(p.start_clearance, tc)
@@ -364,13 +383,14 @@ class CoveragePlanner:
                                                               (dc, tc, sc))
         r = world.res
         drive, turn, startm = drive_g.mask, turn_g.mask, start_g.mask
+        oriented_rect = None
         if region is not None:
-            x0, x1 = sorted((region[0], region[2]))
-            y0, y1 = sorted((region[1], region[3]))
+            oriented_rect = as_oriented_rect(region)
             h_, w_ = world.shape
             cx = world.origin[0] + (np.arange(w_) + 0.5) * r
             cy = world.origin[1] + (np.arange(h_) + 0.5) * r
-            rect = ((cy >= y0) & (cy <= y1))[:, None] & ((cx >= x0) & (cx <= x1))[None, :]
+            cxx, cyy = np.meshgrid(cx, cy)
+            rect = oriented_rect.contains_mask(cxx, cyy)
             if not (rect & drive).any():
                 raise RuntimeError('selected region has no drivable area')
             drive &= rect
@@ -386,7 +406,7 @@ class CoveragePlanner:
         startm &= drive
         if not startm.any():
             startm = turn.copy()
-        theta = self.choose_angle(world, drive, turn)
+        theta = self.choose_angle(world, drive, turn, oriented_rect)
         sf = SweepFrame(world, theta, [drive, turn, startm])
         sdrive, sturn, sstart = sf.masks
         min_len = max(1, int(round(p.min_row_length / r)))

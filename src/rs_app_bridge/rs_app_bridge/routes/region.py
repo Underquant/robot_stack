@@ -10,6 +10,8 @@
   POST   /api/v1/region/abort         终止并清除区域：0x1509                  -> region_abort
   POST   /api/v1/region/obstacle-mode 避障模式：0x1508（当前只记录）          -> obstacle_mode
   GET    /api/v1/segment_progress     分段进度：读 /segment_progress          -> segment_progress
+  GET    /api/v1/region/checkpoint    是否有未完成的作业断点：读 /job_state    -> region_checkpoint
+  POST   /api/v1/region/resume        确认续作上次断点：coverage/resume       -> region_resume
 
 robot_stack 的清扫作业由 rs_navigation 的 coverage_node 负责（RViz 拖框规划 +
 Trigger 服务驱动），没有旧架构的 nav_cmd_group/0x15xx 协议，也没有多边形任意
@@ -20,14 +22,26 @@ Trigger 服务驱动），没有旧架构的 nav_cmd_group/0x15xx 协议，也�
   - region/start、stop：接 coverage/start、coverage/pause（Trigger）；
     "stop"在旧协议里是暂停语义（可续打），coverage_node 对应的是 pause；
   - region/abort：调用 coverage/stop 后清除区域；
-  - obstacle-mode：coverage_node 没有运行时可切换的避障模式（避障本身走
-    enable_collision_monitor 这个启动参数，不是运行时话题），这里如实记录、
+  - obstacle-mode：coverage_node 没有运行时可切换的避障模式话题（避障本身由启动参数
+    enable_collision_monitor 控制，不是运行时话题），这里如实记录、
     不假装生效；
-  - segment_progress：coverage_node 没有分段进度百分比话题，只有
-    coverage/state 的整体状态和 CoverageRunner 的内部步数，这里换算成
-    "第几步/共几步"返回，字段命名贴近接口清单但不编造百分比精度。
+  - segment_progress：coverage_node 现已加上 /segment_progress 话题（对齐
+    robot_actions/segment_planner.py 的协议格式 "N/M 已完成X%"），见
+    rs_navigation/ros/coverage_node.py 的 _publish_progress。
+
+coverage_node 现已按 robot_actions/segment_planner.py 的协议风格加上分段进度/作业状态话题
+和断点续作（见 rs_navigation/ros/coverage_node.py 的 _publish_progress / _save_checkpoint /
+_try_restore_checkpoint / cmd_resume），以下两条补充这部分：
+  - region/checkpoint：读 /job_state 的最新值——节点重启后若读到未完成的断点，会在
+    进入 PAUSED 前先停在内部等待态，这里用 job_state 是否为 paused 作为"有可续作
+    现场"的近似信号（coverage_node 暂未单独广播"是否有断点"的布尔值，这里不假装
+    更精确，App 若需要确定有没有断点请调 coverage/resume 看返回）；
+  - region/resume：直接调 coverage/resume 触发重规划，成功后停在 PLANNED，还需要再调一次
+    region/start 才真正开始执行（与 coverage_node.cmd_resume 的设计一致：规划完不自动
+    起步，留给用户/App 一个确认机会）。
 """
 import asyncio
+import math
 
 from fastapi import APIRouter
 
@@ -39,12 +53,31 @@ router = APIRouter(prefix='/api/v1')
 
 @router.post('/region/selected')
 async def set_region(data: dict):
+    ready, message = ros_bridge.node.localization_readiness()
+    if not ready:
+        return err_result(message)
     points = data.get('points', [])
-    if points != []:
-        return err_result('坐标框选需要 coverage 的区域坐标接口，请使用 RViz 框选')
-    ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/plan_from_pose')
+    if points == []:
+        ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/plan_from_pose')
+    else:
+        if data.get('frame_id', 'map') != 'map':
+            return err_result('区域顶点必须使用 map 坐标系')
+        if not isinstance(points, list) or len(points) != 4:
+            return err_result('points 必须是 map 坐标系下的 4 个矩形顶点')
+        normalized = []
+        try:
+            for point in points:
+                if not isinstance(point, (list, tuple)) or len(point) < 2:
+                    raise ValueError('每个顶点至少需要 x、y')
+                x, y = float(point[0]), float(point[1])
+                if not math.isfinite(x) or not math.isfinite(y):
+                    raise ValueError('坐标必须是有限数值')
+                normalized.append([x, y])
+        except (TypeError, ValueError) as error:
+            return err_result(f'区域顶点格式错误: {error}')
+        ok, message = await asyncio.to_thread(ros_bridge.node.publish_selected_region, normalized)
     if ok:
-        return ok_result({}, message=message)
+        return ok_result({'points_count': len(points)}, message=message)
     return err_result(message)
 
 
@@ -61,14 +94,20 @@ async def current_region():
     node = ros_bridge.node
     state = node.get_latest('coverage/state', max_age=5.0)
     active = node.get_latest('coverage/active', max_age=5.0)
+    job_state = node.get_latest('job_state', max_age=5.0)
     return ok_result({
         'state': state[0].data if state else None,
         'active': bool(active[0].data) if active else False,
+        # job_state: idle/ready/running/paused —— segment_planner 对齐的作业状态，见本文件顶部说明
+        'job_state': job_state[0].data if job_state else None,
     })
 
 
 @router.post('/region/start')
 async def region_start():
+    ready, message = ros_bridge.node.localization_readiness()
+    if not ready:
+        return err_result(message)
     ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/start')
     if ok:
         return ok_result({}, message=message)
@@ -108,7 +147,7 @@ async def obstacle_mode(data: dict):
 async def servo_mode(data: dict):
     mode = str(data.get('mode', 'auto'))
     return err_result(
-        f'robot_stack 当前没有独立的"伺服/舵机模式"话题或服务；收到的 mode={mode!r} '
+        f'robot_stack 当前没有独立的"伺服/摇杆模式"话题或服务；收到的 mode={mode!r} '
         f'已记录但不会生效，仅用于前端占位联调。', data={'mode': mode, 'applied': False})
 
 
@@ -121,11 +160,38 @@ async def path_variants():
 
 @router.get('/segment_progress')
 async def segment_progress():
+    """分段进度：读 coverage_node 新增的 /segment_progress（对齐 segment_planner
+    的 "N/M 已完成X%" 格式字符串）。该话题不是 latched，节点重启/尚未开始过作业时
+    读不到历史值，state 字段用于区分"还没跑过"与"读超时"。"""
     node = ros_bridge.node
+    progress = node.get_latest('segment_progress', max_age=5.0)
     state = node.get_latest('coverage/state', max_age=5.0)
     return ok_result({
         'state': state[0].data if state else None,
-        'note': 'coverage_node 没有独立的分段进度百分比话题，仅有整体状态 '
-               '(IDLE/PLANNED/RUNNING/PAUSED/DONE/FAILED)；需要逐步进度请走 '
-               'WebSocket 订阅 /coverage/markers 或 /coverage/path。',
+        'progress': progress[0].data if progress else None,
     })
+
+
+@router.get('/region/checkpoint')
+async def region_checkpoint():
+    """是否有未完成的作业断点——见本文件顶部说明：用 /job_state == 'paused' 作为
+    近似信号，不保证 100% 准确反映"断点是否存在"，仅用于 App 决定要不要提示
+    用户"继续上次作业"。真正要确认/触发续作请调 /region/resume。"""
+    node = ros_bridge.node
+    job_state = node.get_latest('job_state', max_age=None)   # 不设 max_age：latched 话题，可能是重启前的值
+    value = job_state[0].data if job_state else None
+    return ok_result({
+        'job_state': value,
+        'maybe_resumable': value == 'paused',
+    })
+
+
+@router.post('/region/resume')
+async def region_resume():
+    """确认续作上次断点：调用 coverage_node 的 coverage/resume 服务。
+    成功后停在 PLANNED（已重新规划好，但未开始执行），还需要调用一次
+    /region/start 才真正带着断点的起始段继续跑。"""
+    ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/resume')
+    if ok:
+        return ok_result({}, message=message)
+    return err_result(message)

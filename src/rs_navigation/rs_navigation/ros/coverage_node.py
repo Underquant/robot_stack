@@ -13,6 +13,7 @@
 """
 import json
 import math
+import os
 import time
 
 import numpy as np
@@ -31,13 +32,26 @@ from std_srvs.srv import Trigger
 from visualization_msgs.msg import MarkerArray
 
 from ..control import BLOCKED, DONE, LateralParams, MotionParams, SegmentController
-from ..coverage import CoveragePlanner, CoverageRunner, Params
+from ..coverage import CheckpointStore, CoveragePlanner, CoverageRunner, Params
 from ..fusion import PoseFusion
 from ..geometry import GridView, find_rejoin, simplify_path
 from .region_box import RegionBox
+from ..coverage.region_geom import as_oriented_rect
 from .viz import path_msg, plan_markers
 
 IDLE, PLANNED, RUNNING, PAUSED, DONE_S, FAILED = 'IDLE', 'PLANNED', 'RUNNING', 'PAUSED', 'DONE', 'FAILED'
+
+# 分段进度/作业状态话题 —— 移植自 robot_actions/segment_planner.py 对 App 的接口面，
+# 话题名与消息格式与之对齐，方便 App/桥接层复用旧协议解析逻辑。
+# /segment_progress: std_msgs/String "{idx}/{total} 已完成{pct}%"（分母为 CoveragePlanner 的 step 总数）
+# /job_state:        std_msgs/String (TRANSIENT_LOCAL) idle/ready/running/paused —— 与 coverage/state
+#                    的 IDLE/PLANNED/RUNNING/PAUSED/DONE/FAILED 不是同一套值域，这里做一次语义映射
+# /job_seg_range:    std_msgs/String JSON {"from": N, "to": M}；to<0 = 到末尾（对齐 job_seg_range 协议）
+TOPIC_SEGMENT_PROGRESS = '/segment_progress'
+TOPIC_JOB_STATE = '/job_state'
+TOPIC_JOB_SEG_RANGE = '/job_seg_range'
+_JOB_STATE_MAP = {IDLE: 'idle', PLANNED: 'ready', RUNNING: 'running', PAUSED: 'paused',
+                  DONE_S: 'idle', FAILED: 'idle'}
 
 
 def yaw_of(q):
@@ -73,7 +87,11 @@ class CoverageNode(Node):
                          preview_path='/tmp/coverage_preview.png',
                          # 2026-11-29 修复"只旋转不前进"：新 /global_pose 到达时融合进累积 yaw 的
                          # 权重，不再是 1.0（直接覆盖）。见 fusion.py add_global() 的说明。
-                         fusion_global_weight=0.15).items():
+                         fusion_global_weight=0.15,
+                         # 断点续作落盘路径；与 segment_planner 的 job_checkpoint.json 同目录风格，
+                         # 但各占自己的文件名，两边断点互不覆盖。
+                         checkpoint_path=os.path.expanduser('~/map/coverage_checkpoint.json'),
+                         checkpoint_min_interval_s=2.0).items():
             self.declare_parameter(k, v)
         self.add_on_set_parameters_callback(self._on_params)
         g = self._g
@@ -85,6 +103,9 @@ class CoverageNode(Node):
         self.map = self.costmap = None
         self.plan = self.runner = None
         self.region = None
+        # App 框选的带朝向矩形（4 个顶点，世界坐标）：非 None 时 cmd_plan 优先使用它，
+        # 而不是 RegionBox 的轴对齐框——两条输入路径并存，互不影响，哪个最后设置以哪个为准。
+        self.oriented_region_points = None
         self.state = None
         self.ready = False
         self.pose_wall = None
@@ -92,6 +113,17 @@ class CoverageNode(Node):
         self.active_seg = None
         self.viz_dirty = True
         self.plan_pending = False
+        # —— 分段执行协议移植（segment_planner 对齐）——
+        self._job_state_sent = None          # 上次广播的 /job_state 值, 避免重复发布刷话题
+        self._pending_seg_range = None        # (from, to) 暂存, 等 cmd_start 消费一次; None=无暂存
+        self._region_params_sig = None        # 断点恢复校验: (region, plan参数签名) 不一致则放弃恢复
+        self._resume_pending = False          # 断点已读到但等用户在 cmd_start 时确认续作
+        self._restore_region = None           # 待确认续作的断点现场：区域
+        self._restore_plan_sig = None         # 待确认续作的断点现场：规划参数签名（校验用）
+        self._restore_idx = 0                 # 待确认续作的断点现场：起始 step
+        self._restore_idx_to = -1             # 待确认续作的断点现场：区间上限（-1=到末尾）
+        self.ckpt = CheckpointStore(self._g('checkpoint_path'),
+                                    min_interval_s=self._g('checkpoint_min_interval_s'))
 
         self.create_subscription(OccupancyGrid, 'map', self._on_map, latched)
         self.create_subscription(OccupancyGrid, g('costmap_topic'), lambda m: setattr(self, 'costmap', m), 1)
@@ -111,11 +143,21 @@ class CoverageNode(Node):
                          # 磁盘文件（不启动，等人工看图后再单独 cov start）。
                          ('plan_from_pose', self.cmd_plan_from_pose)):
             self.create_service(Trigger, f'coverage/{name}', self._srv(fn))
+        self.create_service(Trigger, 'coverage/resume', self._srv(self.cmd_resume))
         self.cmd_pub = self.create_publisher(Twist, g('cmd_topic'), 10)
         self.path_pub = self.create_publisher(Path, 'coverage/path', latched)
         self.marker_pub = self.create_publisher(MarkerArray, 'coverage/markers', latched)
         self.state_pub = self.create_publisher(String, 'coverage/state', latched)
         self.active_pub = self.create_publisher(Bool, 'coverage/active', latched)
+        # —— segment_planner 对齐的三个话题：进度(非 latched，频率低、不需要新订阅者补读历史)、
+        # 作业状态(latched，语义与行为同 coverage/state)、段范围订阅(App“确定开始”对话框指定起止段)
+        self.segment_progress_pub = self.create_publisher(String, TOPIC_SEGMENT_PROGRESS, 10)
+        self.job_state_pub = self.create_publisher(String, TOPIC_JOB_STATE, latched)
+        self.create_subscription(String, TOPIC_JOB_SEG_RANGE, self._on_seg_range, 10)
+        # App 框选的带朝向矩形区域（4 顶点，JSON：{"points": [[x,y],[x,y],[x,y],[x,y]]}）——
+        # 不用 geometry_msgs/PolygonStamped，避免给这条小改动引入新的消息依赖；JSON String
+        # 足够表达 4 个点，和 TOPIC_JOB_SEG_RANGE 等已有的 JSON over String 风格一致。
+        self.create_subscription(String, 'selected_region_points', self._on_region_points, 10)
         self.planner = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
         self.box = RegionBox(self, self._header, self._on_box)
 
@@ -123,6 +165,7 @@ class CoverageNode(Node):
         self.path_pub.publish(Path(header=self._header()))
         self.create_timer(1.0 / g('rate'), self._control_tick)
         self.create_timer(0.5, self._slow_tick)
+        self._try_restore_checkpoint()
         self.get_logger().info('coverage ready: drag the box in RViz, then `cov plan`, `cov start`')
 
     # ================================================================== helpers
@@ -170,9 +213,17 @@ class CoverageNode(Node):
         self.state = s
         self.state_pub.publish(String(data=s))
         self.active_pub.publish(Bool(data=s == RUNNING))
+        self._publish_job_state(_JOB_STATE_MAP.get(s, 'idle'))
         self.box.locked = s == RUNNING
         self.get_logger().info(f'coverage: {s}')
         self.viz_dirty = True
+
+    def _publish_job_state(self, v):
+        """广播 /job_state（值不变不重发，避免刷话题，对齐 segment_planner._publish_job_state）"""
+        if v == self._job_state_sent:
+            return
+        self._job_state_sent = v
+        self.job_state_pub.publish(String(data=v))
 
     def _pose(self):
         p = self.fusion.pose()
@@ -207,28 +258,76 @@ class CoverageNode(Node):
         self.viz_dirty = True
 
     # ================================================================== commands
+    def _oriented_region_and_start(self, points, robot_xy):
+        """App 传的 4 顶点 → (region, start_xy) 或 (None, 错误信息)。
+
+        校验：点数必须是 4、必须能在地图边界内落地、矩形边长不能太小（与 RViz 拖框路径的
+        0.5m 最小边长要求保持一致，避免规划出退化的空区域）。起点取离机器人最近的矩形角点
+        （与 RegionBox.start_index 的语义对齐）。
+        """
+        if len(points) != 4:
+            return None, f'region 需要正好 4 个顶点，收到 {len(points)} 个'
+        try:
+            rect = as_oriented_rect(points)
+        except ValueError as e:
+            return None, str(e)
+        au, av = rect.size
+        if au < 0.5 or av < 0.5:
+            return None, f'region too small (< 0.5 m)：边长 {au:.2f}m x {av:.2f}m'
+        if self.map is not None:
+            i = self.map.info
+            bx0, by0 = i.origin.position.x, i.origin.position.y
+            bx1, by1 = bx0 + i.width * i.resolution, by0 + i.height * i.resolution
+            for x, y in rect.corners():
+                if not (bx0 <= x <= bx1 and by0 <= y <= by1):
+                    return None, f'顶点 ({x:.2f}, {y:.2f}) 超出地图边界 {(bx0, by0, bx1, by1)}'
+        corners = rect.corners()
+        start = min(corners, key=lambda c: math.hypot(c[0] - robot_xy[0], c[1] - robot_xy[1]))
+        return tuple(points), start
+
+    def cmd_set_region_points(self, points):
+        """接收 App 框选的带朝向矩形（4 个顶点，世界坐标，米）并立即规划。
+
+        这是 oriented_region_points 这条输入路径的唯一写入点——RViz 拖框（self.box）完全
+        不受影响，两条路径的区域各自独立，哪个最后被设置（这个方法 / RViz 拖拽触发的
+        region_callback）就用哪个，互不覆盖对方的状态。
+        """
+        if self.state in (RUNNING, PAUSED):
+            return False, f'busy ({self.state}), stop first'
+        self.oriented_region_points = [tuple(float(v) for v in p) for p in points]
+        ok, msg = self.cmd_plan()
+        if not ok:
+            self.oriented_region_points = None   # 规划失败：不留着一个没生效的区域误导下一次 plan
+        return ok, msg
+
     def cmd_plan(self):
         if self.state in (RUNNING, PAUSED):
             return False, f'busy ({self.state}), stop first'
         if self.map is None or self._pose() is None:
             return False, 'waiting for /map and /global_pose'
-        if self.box.box is None:
-            return False, 'no region box yet'
-        x0, y0, x1, y1 = self.box.box
-        if x1 - x0 < 0.5 or y1 - y0 < 0.5:
-            return False, 'region too small (< 0.5 m)'
         robot = self._pose()[:2]
-        start = RegionBox.corners(self.box.box)[self.box.start_index(robot)]
+        if self.oriented_region_points is not None:
+            region, start = self._oriented_region_and_start(self.oriented_region_points, robot)
+            if region is None:
+                return False, start   # start 这里借用来传错误信息（见 _oriented_region_and_start）
+        else:
+            if self.box.box is None:
+                return False, 'no region box yet'
+            x0, y0, x1, y1 = self.box.box
+            if x1 - x0 < 0.5 or y1 - y0 < 0.5:
+                return False, 'region too small (< 0.5 m)'
+            region = tuple(self.box.box)
+            start = RegionBox.corners(self.box.box)[self.box.start_index(robot)]
         m = self.map
         t0 = time.time()
         try:
             plan = CoveragePlanner(self._plan_params()).plan(
                 m.data, m.info.width, m.info.height, m.info.resolution,
                 (m.info.origin.position.x, m.info.origin.position.y), robot,
-                region=tuple(self.box.box), start_xy=start)
+                region=region, start_xy=start)
         except Exception as e:  # noqa: BLE001
             return False, f'planning failed: {e}'
-        self.plan, self.region, self.runner = plan, tuple(self.box.box), None
+        self.plan, self.region, self.runner = plan, region, None
         pts = [s.points for s in plan.steps if s.kind != 'turn']
         self.path_pub.publish(path_msg(self._header(), np.vstack(pts)) if pts else Path(header=self._header()))
         self._set_state(PLANNED)
@@ -266,6 +365,33 @@ class CoverageNode(Node):
         self.viz_dirty = True
         return self.cmd_plan()
 
+    def cmd_resume(self):
+        """确认续作上次断点：按断点里的 region 重新规划，plan 参数签名须与落盘时一致，
+        否则说明地图/参数已经变了，拒绝假装"续"下去（对齐 segment_planner 的保守策略）。
+        规划成功后不自动 start——停在 PLANNED，_resume_pending=True，由用户/App 再点一次
+        `cov start` 才真正带着 idx/idx_to 起步（见 cmd_start 的消费逻辑）。
+
+        _restore_region 统一是 4 顶点列表（见 _save_checkpoint），走 oriented_region_points
+        这条路径重新规划，不碰 self.box（RViz 拖框框和断点续作的区域来源分开，互不干扰）。"""
+        if self.state in (RUNNING, PAUSED):
+            return False, f'busy ({self.state}), stop first'
+        if self._restore_region is None:
+            return False, 'no checkpoint to resume'
+        if self.map is None or self._pose() is None:
+            return False, 'waiting for /map and /global_pose'
+        sig = self._plan_signature_for(self._restore_region)
+        if self._restore_plan_sig is not None and sig != self._restore_plan_sig:
+            self.get_logger().warning('断点现场与当前规划参数不一致，放弃续作，请重新框选区域')
+            self._restore_region = None
+            return False, 'checkpoint stale (region/params changed), please re-select region'
+        self.oriented_region_points = [tuple(p) for p in self._restore_region]
+        ok, msg = self.cmd_plan()
+        if not ok:
+            return False, f'resume planning failed: {msg}'
+        self._resume_pending = True
+        self.get_logger().info(f'续作已就绪：再次 `cov start` 将从 step {self._restore_idx} 继续')
+        return True, f'resumed plan ready from step {self._restore_idx}; call start to continue'
+
     def _render_preview(self):
         """把当前 self.plan 画到 PNG：栅格地图 + 清扫/横移/转移路径 + 起终点 + 机器人位置。
         文件名可用 preview_path 参数覆盖；失败（没装 matplotlib 等）只记警告，不影响规划本身。
@@ -292,8 +418,11 @@ class CoverageNode(Node):
                 c, ls, lw = style[st.kind]
                 ax.plot(st.points[:, 0], st.points[:, 1], color=c, ls=ls, lw=lw)
         if self.region is not None:
-            x0, y0, x1, y1 = self.region
-            ax.plot([x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0], color='lime', ls=':', lw=1.2, label='region')
+            # region 可能是旧式轴对齐四元组，也可能是 App 传的带朝向矩形（4 顶点）——
+            # 统一转成 OrientedRect 再取角点，两种输入画出来的框线逻辑一致。
+            rc = as_oriented_rect(self.region).corners()
+            rc_closed = rc + [rc[0]]
+            ax.plot([p[0] for p in rc_closed], [p[1] for p in rc_closed], color='lime', ls=':', lw=1.2, label='region')
         ax.plot(*self.plan.start_corner, 'o', color='lime', ms=10, label='start')
         ax.plot(*self.plan.end_corner, 's', color='red', ms=10, label='end')
         pose = self._pose()
@@ -327,8 +456,21 @@ class CoverageNode(Node):
             return False, 'localization not ready'
         if self.plan is None:
             return False, 'no plan: drag the box, then `cov plan`'
-        self.runner = CoverageRunner(self.plan.steps, self._rejoin, self._g('max_retries'), self._g('max_skips'))
+        # 断点续作：plan 由 _try_restore_checkpoint 恢复时带着 idx/idx_to，首次 start 消费掉；
+        # 之后一律从头跑（_resume_pending 只在恢复后、第一次 start 前为真）。
+        idx, idx_to = (0, -1)
+        if self._resume_pending:
+            idx, idx_to = self._restore_idx, self._restore_idx_to
+            self._resume_pending = False
+            self.get_logger().info(f'续作：从断点 step {idx} 继续（范围至 {idx_to if idx_to >= 0 else "末尾"}）')
+        # /job_seg_range 的暂存值优先于断点（App 在确定开始对话框里重新指定了区间）
+        if self._pending_seg_range is not None:
+            idx, idx_to = self._pending_seg_range
+            self._pending_seg_range = None
+        self.runner = CoverageRunner(self.plan.steps, self._rejoin, self._g('max_retries'), self._g('max_skips'),
+                                     idx=idx, idx_to=idx_to)
         self._set_state(RUNNING)
+        self._publish_progress(force=True)
         return True, 'started'
 
     def cmd_pause(self):
@@ -336,12 +478,14 @@ class CoverageNode(Node):
             return False, 'not running'
         self._abort_motion(requeue=True)
         self._set_state(PAUSED)
+        self._save_checkpoint(force=True)
         return True, 'paused'
 
     def cmd_stop(self):
         self._abort_motion(requeue=False)
         self.runner = None
         self._set_state(PLANNED if self.plan is not None else IDLE)
+        self.ckpt.clear()               # 彻底停止=放弃现场，与 segment_planner._reset_job 语义一致
         return True, 'stopped'
 
     def cmd_clear(self):
@@ -350,7 +494,47 @@ class CoverageNode(Node):
         self.plan = self.runner = self.region = None
         self.path_pub.publish(Path(header=self._header()))
         self._set_state(IDLE)
+        self.ckpt.clear()
         return True, 'region cleared'
+
+    def _on_seg_range(self, msg):
+        """收到 /job_seg_range（App「确定开始」对话框框选的 第N段~第M段）。
+
+        对齐 segment_planner._seg_range_cb 的协议，但简化了时序处理：这里不做"运行中收到范围"
+        的宽限窗口合并——运行中收到直接忽略（用 pause→重设范围→start 的顺序更清晰），只在
+        IDLE/PLANNED/PAUSED 时暂存，由下一次 cmd_start 消费。
+        """
+        try:
+            req = json.loads(msg.data)
+            seg_from, seg_to = int(req.get('from', 0)), int(req.get('to', -1))
+        except (ValueError, TypeError, KeyError):
+            self.get_logger().warning(f'/job_seg_range 报文无法解析，已忽略: {msg.data!r}')
+            return
+        if self.state == RUNNING:
+            self.get_logger().warning('作业进行中收到段范围，已忽略（先 pause 再重设）')
+            return
+        self._pending_seg_range = (seg_from, seg_to)
+        self.get_logger().info(f'收到段范围: 第{seg_from}段 ~ '
+                               f'{"末尾" if seg_to < 0 else f"第{seg_to}段"}（等待开始时生效）')
+
+    def _on_region_points(self, msg):
+        """收到 /selected_region_points（App 框选的带朝向矩形，4 顶点 JSON）→ 立即规划。
+
+        与 robot_actions/region_server.py 的 0x1501（/selected_region, PolygonStamped）同一个
+        定位：App 是区域的权威来源。这里走话题而不是 Trigger 服务，因为需要带参数；失败只记日志，
+        不像 cmd_* 那样有调用方等返回值——App 侧想知道结果，应改走 rs_app_bridge 封装的 HTTP
+        接口（由它在发布话题后轮询 coverage/state 或等 /job_state 变化）。
+        """
+        try:
+            req = json.loads(msg.data)
+            points = req.get('points')
+            if not isinstance(points, list):
+                raise ValueError('points 字段缺失或不是列表')
+        except (ValueError, TypeError) as e:
+            self.get_logger().warning(f'/selected_region_points 报文无法解析，已忽略: {msg.data!r} ({e})')
+            return
+        ok, msg_text = self.cmd_set_region_points(points)
+        self._log(ok, msg_text)
 
     def _abort_motion(self, requeue):
         if self.ctrl.kind is not None and requeue and self.runner is not None and self.runner.current is not None:
@@ -383,8 +567,12 @@ class CoverageNode(Node):
         if st in (DONE, BLOCKED):
             self.ctrl.stop()
             self.active_seg = None
+            prev_idx = self.runner.idx
             self.runner.on_result(st == DONE)
             self.viz_dirty = True
+            if self.runner.idx != prev_idx:        # 完成了一个 step → 对齐 segment_planner 的逐段进度播报
+                self._publish_progress()
+                self._save_checkpoint()
 
     def _next_action(self, pose):
         act = self.runner.next_action(yaw_now=pose[2])
@@ -393,6 +581,9 @@ class CoverageNode(Node):
             for line in self.runner.log:
                 self.get_logger().warning(line)
             self.cmd_pub.publish(Twist())
+            if self.runner.status == 'DONE':
+                self._publish_progress(force=True, done=True)
+            self.ckpt.clear()                       # 跑完/失败都不再是"可续作的现场"
             return
         self.ctrl.p = self._motion_params()
         if act[0] == 'turn':
@@ -446,6 +637,83 @@ class CoverageNode(Node):
         pose = self._pose()
         grid = GridView.from_msg(self.costmap, self._g('lethal_cost'))
         return find_rejoin(a, b, pose[:2] if pose else None, grid, self._g('rejoin_clear'))
+
+    # ================================================================== segment_planner 对齐：进度/断点
+    def _publish_progress(self, force=False, done=False):
+        """广播 /segment_progress（对齐 segment_planner 的 "N/M 已完成X%" 格式）。
+
+        force: cmd_start 刚起步、或全部完成时，不受 runner 为 None 限制，立即发一次。
+        done:  全部完成时报"满"（分子=分母），与 segment_planner._complete_job_if_done 的
+               处理一致——即便区间执行时 idx 实际小于 total，也报 100%，避免 App 卡在未完成态。
+        """
+        if self.runner is None and not force:
+            return
+        total = max(1, len(self.plan.steps)) if self.plan is not None else 1
+        idx = total if done else (self.runner.idx if self.runner is not None else 0)
+        idx = min(idx, total)
+        pct = int(round(100 * idx / total))
+        self.segment_progress_pub.publish(String(data=f'{idx}/{total} 已完成{pct}%'))
+
+    def _plan_signature_for(self, region):
+        """region + 影响 steps 结果的规划参数做个轻量签名，用于断点恢复前校验现场是否还对得上。
+
+        region 统一转成 OrientedRect 再取规整参数签名——轴对齐四元组和 App 传的带朝向
+        矩形顶点都能算出一致、可比较的签名，不假设 region 是哪种具体形状。
+        不保证完全防呆（地图热重载后 steps 仍可能变化），只挡最常见的误用：恢复时区域/参数
+        与断点落盘时已经不同，那就不该假装"续作"，宁可放弃恢复、让用户重新框选确认。
+        """
+        if region is None:
+            return None
+        rect = as_oriented_rect(region)
+        rect_sig = (round(rect.origin[0], 3), round(rect.origin[1], 3),
+                   round(rect.u[0], 4), round(rect.u[1], 4),
+                   round(rect.a_min, 3), round(rect.a_max, 3),
+                   round(rect.b_min, 3), round(rect.b_max, 3))
+        return (rect_sig,
+                tuple(round(float(self._g('plan.' + k)), 4) if not isinstance(self._g('plan.' + k), (list, tuple))
+                      else tuple(self._g('plan.' + k)) for k in PLAN_KEYS))
+
+
+    def _save_checkpoint(self, force=False):
+        """落盘当前作业现场（对齐 segment_planner._save_checkpoint），只在真的有计划/区域时存。
+
+        不存 steps 本身：CoveragePlanner.plan() 是确定性的，重启后用同一 region + plan 参数
+        重算即可还原出一致的 steps，断点只需要 region + idx + idx_to。
+        """
+        if self.plan is None or self.region is None:
+            return
+        if self.state not in (RUNNING, PAUSED):
+            return
+        idx = self.runner.idx if self.runner is not None else 0
+        idx_to = self.runner.idx_to if self.runner is not None else -1
+        # region 落盘成统一的"顶点列表"（JSON 可序列化），不保留原始形状（四元组还是顶点列表）——
+        # 恢复时一律按 4 顶点处理，OrientedRect 对轴对齐矩形同样能正确还原，不丢信息。
+        region_points = [list(p) for p in as_oriented_rect(self.region).corners()]
+        self.ckpt.save({
+            'region': region_points,
+            'plan_sig': self._plan_signature_for(self.region),
+            'idx': int(idx),
+            'idx_to': int(idx_to),
+        }, force=force)
+
+    def _try_restore_checkpoint(self):
+        """节点启动时读断点：只恢复到 PAUSED 等用户确认，不自动 cov start（与
+        segment_planner._restore_checkpoint 的"断电恢复不自动起步"原则一致）。
+
+        重算 steps 需要 /map 和（框选用的）region——这两者在构造函数阶段还没来得及订阅到，
+        这里只是把断点数据暂存在 self._restore_*，真正重新 cmd_plan 延后到地图到达后、
+        由用户在 App 侧触发"继续上次作业"时完成（即 cmd_resume，见下）。
+        """
+        ck = self.ckpt.load()
+        if not isinstance(ck, dict) or not ck.get('region'):
+            return
+        self._restore_region = tuple(ck['region'])
+        self._restore_plan_sig = ck.get('plan_sig')
+        self._restore_idx = int(ck.get('idx', 0) or 0)
+        self._restore_idx_to = int(ck.get('idx_to', -1) or -1)
+        self.get_logger().info(
+            f'检测到未完成的作业断点（区域 {self._restore_region}，step {self._restore_idx}），'
+            f'等待 `cov resume` 确认续作或 `cov clear_region` 放弃')
 
     # ================================================================== slow tick
     def _slow_tick(self):

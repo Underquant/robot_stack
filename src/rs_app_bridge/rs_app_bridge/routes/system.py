@@ -1,4 +1,4 @@
-"""进程管理：把 scripts/robot.sh 包成接口，App 连上后可以直接拉起/停止各模块。
+"""进程管理：把 scripts/robot.sh 包成接口，系统启动由 robot.sh system 统一管理。
 
   GET  /api/v1/system/status                各模块 running/stopped（robot.sh status）
   POST /api/v1/system/start     {"mode": "navigation"|"mapping", "modules": [...]}
@@ -11,8 +11,7 @@ mode=navigation：机器人栈全套（tf chassis lidar lio loc safety nav app�
 mode=mapping   ：建图（tf chassis lidar lio_map safety）。建图和导航互斥——有对方模块在跑就拒绝，
                  这样不会出现两个 FAST-LIO 抢雷达端口、TF 打架（见 system_logic_review.md）。
 
-robot.sh 里 bridge 模块就是本服务自己：接口不会启停它，避免把自己停掉；
-app 模块（mission_manager + coverage_node）可以正常启停。
+停止接口不带 modules 时，会在 HTTP 响应发出后停止全部模块，包括本服务 bridge。
 robot.sh 的位置：环境变量 RS_ROBOT_SH，默认 <仓库根>/scripts/robot.sh。
 """
 import asyncio
@@ -22,7 +21,7 @@ import subprocess
 from collections import deque
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, BackgroundTasks
 from fastapi.responses import JSONResponse
 
 from .. import map_store as ms
@@ -30,9 +29,9 @@ from ..response import err_result, ok_result
 
 router = APIRouter(prefix='/api/v1/system')
 
-NAV_MODULES = ['tf', 'chassis', 'lidar', 'lio', 'loc', 'safety', 'nav', 'app']
-MAP_MODULES = ['tf', 'chassis', 'lidar', 'lio_map', 'safety']
-KNOWN = {'tf', 'chassis', 'lidar', 'lio', 'lio_map', 'loc', 'nav', 'safety', 'app', 'rviz'}
+NAV_MODULES = ['tf', 'sim', 'chassis', 'lidar', 'lio', 'loc', 'safety', 'nav', 'app']
+MAP_MODULES = ['tf', 'sim', 'chassis', 'lidar', 'lio_map', 'safety']
+KNOWN = {'tf', 'sim', 'chassis', 'lidar', 'lio', 'lio_map', 'loc', 'nav', 'safety', 'app', 'rviz'}
 _lock = asyncio.Lock()
 
 
@@ -48,12 +47,12 @@ def _err(msg, code=400):
     return JSONResponse(status_code=code, content=err_result(msg))
 
 
-def _run(args, timeout=240, extra_env=None):
+def _run(args, timeout=240, extra_env=None, start_new_session=False):
     env = dict(os.environ)
     env.update(extra_env or {})
     env.setdefault('LOG_ROOT', os.environ.get('RS_LOG_ROOT', os.path.expanduser('~/robot_logs')))
     p = subprocess.run(['bash', robot_sh(), *args], capture_output=True, text=True,
-                       timeout=timeout, env=env)
+                       timeout=timeout, env=env, start_new_session=start_new_session)
     output = (p.stdout + p.stderr)[-4000:]
     return p.returncode, re.sub(r'\x1b\[[0-9;]*m', '', output)
 
@@ -140,13 +139,21 @@ async def start(data: dict):
 
 
 @router.post('/stop')
-async def stop(data: dict | None = None):
+async def stop(background_tasks: BackgroundTasks, data: dict | None = None):
     modules = (data or {}).get('modules')
-    if isinstance(modules, list) and 'bridge' in modules:
-        return _err('bridge 是当前接口服务', 409)
-    if modules == []:
-        return ok_result({}, '没有需要停止的模块')
+    if modules is None or modules == [] or (isinstance(modules, list) and 'bridge' in modules):
+        from . import mapping
+
+        if mapping.is_saving():
+            return _err('地图正在保存', 409)
+        background_tasks.add_task(_stop_all_after_response)
+        return ok_result({'stopping': 'all'}, '系统正在关闭，所有 ROS 模块与 App 服务将停止')
     return await _change('stop', modules, 360)
+
+
+async def _stop_all_after_response():
+    async with _lock:
+        await asyncio.to_thread(_run, ['stop'], timeout=360, start_new_session=True)
 
 
 @router.post('/restart')

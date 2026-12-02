@@ -1,6 +1,7 @@
 """无 ROS 环境下的集成测试：登录、地图库、进程管理（用假的 robot.sh）。
 ros_bridge 用 monkeypatch 替成空实现，避免需要 rclpy。"""
 import base64
+import os
 import stat
 import types
 from array import array
@@ -61,6 +62,8 @@ def client(tmp_path, monkeypatch):
         publish_motor_reset=lambda _value: None, publish_disc_speed=lambda _value: None,
         publish_disc_switch=lambda _value: None, publish_light=lambda _value: None,
         publish_disc_lift=lambda _value: None, call_trigger=lambda *_args: (True, 'ok'),
+        publish_selected_region=lambda _points: (True, 'region accepted'),
+        localization_readiness=lambda: (True, '定位已就绪'),
         send_nav_goal=lambda *_args: (True, 'ok'), cancel_nav_goal=lambda: (True, 'ok'),
     )
     monkeypatch.setattr(ros_bridge, '_node', node)
@@ -72,12 +75,36 @@ def client(tmp_path, monkeypatch):
 def test_login_then_maps_listed(client):
     r = client.post('/api/v1/auth/login', json={'username': 'admin', 'password': 'admin'})
     assert r.status_code == 200
+    assert not Path(os.environ['FAKE_STATE']).exists()
     r = client.get('/api/v1/slam/maps')
     assert r.status_code == 200
     names = [m['name'] for m in r.json()['data']['maps']]
     assert set(names) == {'map_a', 'map_b', 'map_20261201_142030_000123', '工厂 一号'}
     for n in names:  # 真实命名（含时间戳/中文/空格）都必须能查详情
         assert client.get('/api/v1/slam/map/detail', params={'name': n}).status_code == 200, n
+
+
+def test_region_selected_accepts_app_rectangle(client, monkeypatch):
+    from rs_app_bridge.ros_bridge import ros_bridge
+
+    received = []
+    monkeypatch.setattr(ros_bridge.node, 'publish_selected_region',
+                        lambda points: (received.append(points) is None, 'region accepted'))
+    points = [[0, 0], [2, 0], [2, 1], [0, 1]]
+    response = client.post('/api/v1/region/selected', json={'frame_id': 'map', 'points': points})
+    assert response.json()['status'] == 'success'
+    assert received == [points]
+
+
+def test_region_and_navigation_are_gated_until_localization(client, monkeypatch):
+    from rs_app_bridge.ros_bridge import ros_bridge
+
+    monkeypatch.setattr(ros_bridge.node, 'localization_readiness',
+                        lambda: (False, '定位未就绪'))
+    payload = {'frame_id': 'map', 'points': [[0, 0], [2, 0], [2, 1], [0, 1]]}
+    assert client.post('/api/v1/region/selected', json=payload).json()['message'] == '定位未就绪'
+    assert client.post('/api/v1/region/start').json()['message'] == '定位未就绪'
+    assert client.post('/api/v1/nav/goal', json={'x': 1, 'y': 2}).json()['message'] == '定位未就绪'
 
 
 def test_detail_thumbnail_select_rename_delete(client):
@@ -106,8 +133,21 @@ def test_start_navigation_needs_map_and_is_exclusive_with_mapping(client):
     assert client.post('/api/v1/system/start', json={'mode': 'mapping'}).status_code == 200
 
 
-def test_cannot_stop_bridge(client):
-    assert client.post('/api/v1/system/stop', json={'modules': ['bridge']}).status_code == 409
+def test_system_stop_without_modules_stops_the_complete_stack(client):
+    state = Path(os.environ['FAKE_STATE'])
+    assert client.post('/api/v1/system/start', json={'modules': ['app']}).status_code == 200
+    response = client.post('/api/v1/system/stop', json={})
+    assert response.status_code == 200
+    assert response.json()['data']['stopping'] == 'all'
+    assert not state.exists()
+
+
+def test_stopping_bridge_module_stops_the_complete_stack(client):
+    state = Path(os.environ['FAKE_STATE'])
+    assert client.post('/api/v1/system/start', json={'modules': ['app']}).status_code == 200
+    response = client.post('/api/v1/system/stop', json={'modules': ['bridge']})
+    assert response.status_code == 200
+    assert not state.exists()
 
 
 def test_app_grid_wire_format_and_websocket(client):
@@ -203,6 +243,8 @@ def test_every_registered_http_operation(client, monkeypatch):
         ('POST', '/api/v1/region/abort', 200),
         ('POST', '/api/v1/region/obstacle-mode', 200, {}),
         ('POST', '/api/v1/region/servo-mode', 200, {}),
+        ('GET', '/api/v1/region/checkpoint', 200),
+        ('POST', '/api/v1/region/resume', 200),
         ('GET', '/api/v1/path/variants', 200),
         ('GET', '/api/v1/segment_progress', 200),
         ('GET', '/api/v1/status', 200),
@@ -222,8 +264,16 @@ def test_every_registered_http_operation(client, monkeypatch):
         ('POST', '/api/v1/robot/lidar-offset-calib/start', 200),
         ('GET', '/api/v1/robot/lidar-offset-calib/status', 200),
         ('POST', '/api/v1/robot/lidar-offset-calib/abort', 200),
+        ('GET', '/api/v1/map/areas?map_name=map_b', 200),
+        ('POST', '/api/v1/map/areas?map_name=map_b', 200,
+         {'id': 'area-smoke', 'name': 'A', 'type': 'WORKING',
+          'points': [[0, 0], [1, 0], [1, 1]]}),
+        ('PUT', '/api/v1/map/areas?map_name=map_b', 200,
+         {'id': 'area-smoke', 'name': 'A2'}),
+        ('DELETE', '/api/v1/map/areas?map_name=map_b', 200,
+         {'id': 'area-smoke'}),
         *[(method, f'/api/v1/map/{resource}', 501)
-          for resource in ('landmarks', 'areas') for method in ('GET', 'POST', 'PUT', 'DELETE')],
+          for resource in ('landmarks',) for method in ('GET', 'POST', 'PUT', 'DELETE')],
     ]
     for method, url, expected, *body in cases:
         response = client.request(method, url, json=body[0] if body else None)

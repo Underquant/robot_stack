@@ -20,11 +20,14 @@ IDLE, RUNNING, DONE, FAILED = 'IDLE', 'RUNNING', 'DONE', 'FAILED'
 
 
 class CoverageRunner:
-    def __init__(self, steps, find_rejoin, max_retries=2, max_skips=3, min_turn=0.03):
+    def __init__(self, steps, find_rejoin, max_retries=2, max_skips=3, min_turn=0.03, idx=0, idx_to=-1):
         self.steps = list(steps)
         self.find_rejoin = find_rejoin          # (a, b) -> 回归点 or None
         self.max_retries, self.max_skips, self.min_turn = max_retries, max_skips, min_turn
-        self.idx = 0
+        self.idx = max(0, min(int(idx), len(self.steps) - 1)) if self.steps else 0
+        # idx_to: 本次作业要跑到的最后一个 step 索引(绝对、闭区间); <0 = 无限制(跑到末尾)。
+        # 对齐 segment_planner 的 /job_seg_range(from/to) 语义: 起始 step 用 idx 直接设, 这里只管终点。
+        self.idx_to = idx_to if idx_to < 0 else max(self.idx, min(int(idx_to), len(self.steps) - 1))
         self.queue = []                         # 当前步骤展开后的动作
         self.current = None
         self.retries = 0
@@ -38,10 +41,30 @@ class CoverageRunner:
     def progress(self):
         return self.idx, len(self.steps)
 
+    def _limit(self):
+        """本次作业的步骤上限(闭区间, 绝对索引); 无范围时 = 最后一步"""
+        last = len(self.steps) - 1
+        return last if self.idx_to < 0 or self.idx_to > last else self.idx_to
+
+    def set_range(self, idx_from, idx_to):
+        """切换本次作业区间(对齐 segment_planner._apply_seg_range): 起步索引直接改当前 step,
+        未开始执行的动作队列清空重新展开。只在空闲(current is None)时调用，否则会把
+        正在跑的动作打断。"""
+        last = len(self.steps) - 1
+        self.idx = max(0, min(int(idx_from), last))
+        self.idx_to = idx_to if idx_to < 0 else max(self.idx, min(int(idx_to), last))
+        self.queue = []
+        self.current = None
+        self.retries = 0
+        self.skips = 0
+        self.detouring = False
+        if self.status == DONE:          # 重新指定范围可以让已完成的作业再跑一段
+            self.status = RUNNING
+
     def next_action(self, yaw_now=None):
         while self.status == RUNNING:
             if not self.queue:
-                if self.idx >= len(self.steps):
+                if self.idx > self._limit():
                     self.status = DONE
                     return None
                 self.queue = self._expand(self.steps[self.idx])

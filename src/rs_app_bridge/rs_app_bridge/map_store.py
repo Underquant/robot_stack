@@ -179,3 +179,63 @@ def selected_raw():
         return open(os.path.join(maps_dir(), '.selected'), encoding='utf-8').read().strip()
     except OSError:
         return None
+
+
+# ── 分区 map_areas.json ──────────────────────────────────────────────
+# 与 robot-controller/app/routes/mapArea.py 及车机 ROS 节点(segment_planner /
+# nav_server)共用同一路径 <map_dir>/map_areas.json，后者按 mtime 热重载。
+# 结构: {"map_name": name, "areas": [{id, name, type, points, visible}, ...]}
+AREAS_FILENAME = 'map_areas.json'
+_AREA_TYPES = {'FORBIDDEN', 'WORKING', 'CHARGING', 'PARKING', 'CUSTOM'}
+
+
+def areas_file(name):
+    return os.path.join(_dir(name), AREAS_FILENAME)
+
+
+def load_areas(name):
+    """读分区数据；文件缺失/损坏返回默认结构 {"map_name", "areas": []}。"""
+    path = areas_file(name)
+    try:
+        with open(path, encoding='utf-8') as f:
+            import json
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {'map_name': name, 'areas': []}
+    if not isinstance(data, dict):
+        return {'map_name': name, 'areas': []}
+    if not isinstance(data.get('areas'), list):
+        data['areas'] = []
+    return data
+
+
+def save_areas(name, data):
+    """原子写分区数据（.tmp → os.replace），避免半截 JSON 被车机热重载读到。"""
+    import json
+    data['map_name'] = name
+    path = areas_file(name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=os.path.dirname(path),
+                            prefix='.map_areas-', suffix='.tmp', delete=False) as stream:
+        json.dump(data, stream, ensure_ascii=False, indent=2)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(stream.name, path)
+
+
+def get_areas(name):
+    return load_areas(name).get('areas', [])
+
+
+def set_areas(name, areas):
+    data = load_areas(name)
+    data['areas'] = areas
+    save_areas(name, data)
+    return areas
+
+
+def find_area(areas, area_id):
+    for idx, area in enumerate(areas):
+        if isinstance(area, dict) and area.get('id') == area_id:
+            return idx, area
+    return -1, None

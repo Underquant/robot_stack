@@ -3,7 +3,7 @@ import asyncio
 from pathlib import Path
 from subprocess import TimeoutExpired
 
-from fastapi import APIRouter
+from fastapi import APIRouter, BackgroundTasks
 
 from .. import map_store as ms
 from ..grid_map import from_ros
@@ -95,13 +95,14 @@ async def _queue_save(name, stop_after=False):
 
 
 @router.post('/stop')
-async def slam_stop(save: bool = False):
+async def slam_stop(background_tasks: BackgroundTasks, save: bool = False):
     if save:
         return await _queue_save(None, stop_after=True)
     if (ros_bridge.node.mapping_online()
             and 'lio_map' not in await asyncio.to_thread(system.running_modules)):
         return system._err('建图由外部 launch 管理，请在对应进程停止', 409)
-    return await system.stop({'modules': ['lio_map']})
+    # system.stop 首位是 FastAPI 注入的 BackgroundTasks，data 需关键字传入。
+    return await system.stop(background_tasks, {'modules': ['lio_map']})
 
 
 @router.post('/save')

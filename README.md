@@ -44,11 +44,11 @@ FastAPI、Uvicorn 和 Pillow 由 `scripts/setup_deps.sh` 安装，测试另需 p
 source /opt/ros/humble/setup.bash
 colcon build --symlink-install --packages-select rs_app_bridge
 source install/setup.bash
-scripts/robot.sh start bridge
+scripts/robot.sh system
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q src/rs_app_bridge/test
 ```
 
-Android 连接主机的 `8080` 端口。通过 `APP_BRIDGE_PORT` 可以覆盖端口。
+Android 连接主机的 `8000` 端口。通过 `APP_BRIDGE_PORT` 可以覆盖端口。
 
 以下几份放在根目录，描述的是跨仓库/跨工程的东西，不属于 `robot_stack` 自身的技术文档，
 故不并入 `docs/`：

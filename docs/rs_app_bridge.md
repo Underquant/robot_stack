@@ -1,15 +1,17 @@
 # rs_app_bridge —— App 接口服务（登录 / 地图库 / 进程管理 / 机器人控制）
 
-FastAPI（HTTP + WebSocket）+ rclpy，常驻进程，通过 `robot.sh` 启动时默认监听 `0.0.0.0:8080`。
+FastAPI（HTTP + WebSocket）+ rclpy，常驻进程，通过 `robot.sh` 启动时默认监听 `192.168.1.219:8000`。
 App 只需要连这一个服务：登录 → 看地图 → 一键拉起建图/导航 → 控制作业。
 
 ## 一、从连上到跑起来（操作流程）
 
-只有这个服务（`bridge` 模块）需要人工/开机先起来，其余节点都由它拉起：
+systemd 开机执行 `scripts/robot.sh system`，一次启动基础模块、`mission_manager`、`coverage_node` 和 App Bridge。登录请求只校验账号并返回 token，不启动 ROS 进程。建图或导航算法由 App 的对应操作启动：
 
 ```bash
-scripts/robot.sh start bridge          # 或：ros2 run rs_app_bridge app_bridge
+scripts/robot.sh system
 ```
+
+`robot.sh system` 根据 `uname -m` 识别运行平台。x86/x86_64 会启动仿真机器人描述与 Gazebo，或复用已运行的 Gazebo，并使用仿真 FAST-LIO 配置和仿真时钟；ARM 启动实车 TF、Livox 驱动和配置的底盘后端。仿真默认 headless，可用 `RS_GAZEBO_HEADLESS=false` 开启 Gazebo 窗口。可用 `RS_SIMULATION=true|false` 覆盖平台识别。
 
 之后 **App 端按这个顺序调接口**：
 
@@ -21,16 +23,16 @@ scripts/robot.sh start bridge          # 或：ros2 run rs_app_bridge app_bridge
 | 3b 导航 | `GET /api/v1/slam/map/select?name=<图>` → `POST /api/v1/system/start` `{"mode":"navigation"}` | 拉起 tf/chassis/lidar/lio/loc/safety/nav/app |
 | 4 等就绪 | `GET /api/v1/status` 看 `localization.state=="TRACKING"`、`confidence` | 没就绪前下发作业会被拒 |
 | 5 必要时给初始位姿 | `POST /api/v1/slam/origin` `{x,y,theta}` | 对应 `/initialpose` |
-| 6 作业 | `POST /api/v1/region/selected` → `/region/start` / `/stop` / `/abort`；或 `/nav/goal` | |
+| 6 作业 | `POST /api/v1/region/selected` `{frame_id:"map",points:[[x1,y1],[x2,y2],[x3,y3],[x4,y4]]}` → `/region/start` / `/stop` / `/abort`；或 `/nav/goal` | App 矩形框选发布给 `coverage_node` 规划 |
 | 7 实时状态 | `WS /ws`（5 Hz） | 位姿/定位/清扫/任务/底盘/安全 |
-| 8 停止 | `POST /api/v1/system/stop` | 不带模块 = 停掉全部（不会停掉本服务） |
+| 8 停止 | `POST /api/v1/system/stop` `{}` 或 `{"modules":[]}` | 响应发出后停止全部受管模块，包含 App Bridge |
 
 要点：
 - **建图与导航互斥**：一边在跑时启动另一边会返回 409，先 `system/stop`。
 - 换地图：先 `map/select`，再 `system/stop` + `system/start`，已运行的栈不会热切换。
-- 启动导航最长可能等 180 s（等定位就绪），接口超时 600 s；超时返回 504，用
-  `GET /api/v1/system/status` 与 `GET /api/v1/system/log?module=loc` 继续看。
-- `bridge` 就是本服务自己，不能通过接口停止/重启。
+- `/api/v1/status` 提供 `localization_ready` 和 `localization_message`。导航目标、区域规划和作业起步会在定位未进入 `TRACKING` 或位姿过期时返回定位未就绪。
+- 定位模块启动后异步收敛，`system/start` 不等待定位 180 秒。用 `/api/v1/status` 观察状态，并从 `/api/v1/system/log?module=loc` 查看定位日志。
+- `system/stop` 不带模块会在返回确认后关闭全部受管模块与 App Bridge。需要恢复服务时由 systemd 或 `robot.sh system` 启动。
 
 ## 二、接口一览
 
@@ -68,7 +70,7 @@ Android 收到 WebSocket 的 `map_diff.full=true` 后，通过 `GET /slam/map` �
 `slam/origin`、`slam/origin/auto`、`slam/tf_pose`、`nav/*`、`region/*`、`move`、`stop`、
 `motor/reset`、`vfd/*`、`aux/*`、`robot/lidar-offset-calib/*`、`status`、`mode`、`ws`。
 不支持项（运行时切图以外）：`region/obstacle-mode`、`region/servo-mode`、`path/variants`、
-`vfd/freq`、`lift/*`、`aux` 的 water/fan、App 坐标框选。
+`vfd/freq`、`lift/*`、`aux` 的 water/fan。
 
 ## 三、环境变量
 
@@ -80,7 +82,7 @@ Android 收到 WebSocket 的 `map_diff.full=true` 后，通过 `GET /slam/map` �
 | `RS_LOG_ROOT` | `~/robot_logs` | `/system/log` 读取目录 |
 | `RS_APP_BRIDGE_DB` | `~/.rs_app_bridge/users.db` | 账户库 |
 
-`robot.sh start bridge` 已自动带上 `WS`/`RS_MAPS_DIR`/`RS_ROBOT_SH`/`RS_LOG_ROOT`。
+`robot.sh system` 已自动带上 `WS`/`RS_MAPS_DIR`/`RS_ROBOT_SH`/`RS_LOG_ROOT`。
 若用 `colcon build` 不带 `--symlink-install` 后手动 `ros2 run`，包在 `install/` 里，推不出仓库根，
 **务必手动设置 `WS`**，否则会出现"列表为空"。
 
