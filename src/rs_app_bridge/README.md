@@ -1,5 +1,54 @@
 # rs_app_bridge —— App 接口服务（登录 / 地图库 / 进程管理 / 机器人控制）
 
+部署新机器人后初始化 FastAPI（rs_app_bridge）管理员账户的步骤如下。
+
+## 背景说明
+
+账户存在 SQLite 数据库里（`~/.rs_app_bridge/users.db`，可用环境变量 `RS_APP_BRIDGE_DB` 改路径）。系统**首次启动且没有任何管理员时，会自动创建默认管理员 admin / admin**。所以初始化思路是：先让它自动建 admin，再把密码改成 admin123。
+
+## 步骤
+
+**1. 编译（如果还没编译过）**
+
+```bash
+cd ~/robot_stack
+colcon build --packages-select rs_app_bridge
+source install/setup.zsh   # 注意 shell 是 zsh，用 setup.zsh；bash 则是 setup.bash
+```
+
+**2. 启动服务（触发自动建管理员）**
+
+按项目正常方式启动（如 `scripts/robot.sh`）。启动后如果库里没有管理员，会自动创建 `admin / admin`。
+
+**3. 把默认密码改成 admin123**
+
+```bash
+ros2 run rs_app_bridge user_admin passwd admin admin123
+```
+
+**4. 验证**
+
+```bash
+# 查看账户列表，确认 admin 存在且 role=1（管理员）
+ros2 run rs_app_bridge user_admin list
+
+# 登录接口验证（密码会被自动做一次 MD5，直接传明文即可）
+curl -s -X POST http://127.0.0.1:<端口>/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"admin123"}'
+```
+
+## 补充
+
+- 如果想跳过"默认 admin/admin"直接建号，也可以先手动加：
+  ```bash
+  ros2 run rs_app_bridge user_admin add admin admin123 --role 1 --nickname 管理员
+  ```
+  注意：`add` 要求用户不存在，所以要在首次启动自动建 admin **之前**执行（或先 `del admin` 再 add）。
+- 密码存储是 PBKDF2-SHA256 加盐，命令行传明文即可，不需要自己算 MD5。
+- 其他常用命令：`user_admin list` / `role admin 1` / `del admin`（不允许删除最后一个管理员）。
+
+
 FastAPI（HTTP + WebSocket）+ rclpy，常驻进程，通过 `robot.sh` 启动时默认监听 `192.168.1.219:8000`。
 App 只需要连这一个服务：登录 → 看地图 → 一键拉起建图/导航 → 控制作业。
 
@@ -19,8 +68,8 @@ scripts/robot.sh system
 |---|---|---|
 | 1 登录 | `POST /api/v1/auth/login` `{username,password}` | 默认账号 `admin/admin`，首次登录后改密 |
 | 2 看地图 | `GET /api/v1/slam/maps` | 地图列表 + 当前选中 |
-| 3a 建图 | `POST /api/v1/slam/start` → 遥控走一圈（`/move`） → `POST /api/v1/slam/save` → `POST /api/v1/slam/stop` | 建完新图自动出现在列表里 |
-| 3b 导航 | `GET /api/v1/slam/map/select?name=<图>` → `POST /api/v1/system/start` `{"mode":"navigation"}` | 拉起 tf/chassis/lidar/lio/loc/safety/nav/app |
+| 3a 建图 | `POST /api/v1/slam/start`（清空上一轮点云、停旧图定位）→ 遥控走一圈（`/move`）→ `POST /api/v1/slam/stop?save=true` 保存并切回导航；`POST /api/v1/slam/cancel` 丢弃 | 新图自动出现在列表里并被选中 |
+| 3b 导航 | `GET /api/v1/slam/map/select?name=<图>` → `POST /api/v1/system/start` `{"mode":"navigation"}` | 拉起 tf/chassis/lio/loc/safety/nav/app；lidar 先手动 `scripts/robot.sh start lidar` |
 | 4 等就绪 | `GET /api/v1/status` 看 `localization.state=="TRACKING"`、`confidence` | 没就绪前下发作业会被拒 |
 | 5 必要时给初始位姿 | `POST /api/v1/slam/origin` `{x,y,theta}` | 对应 `/initialpose` |
 | 6 作业 | `POST /api/v1/region/selected` `{frame_id:"map",points:[[x1,y1],[x2,y2],[x3,y3],[x4,y4]]}` → `/region/start` / `/stop` / `/abort`；或 `/nav/goal` | App 四点矩形框选送给 `coverage_node` 规划 |
@@ -60,10 +109,22 @@ scripts/robot.sh system
 `start` 参数：`{"mode":"navigation"|"mapping"}` 或 `{"modules":[...]}`。
 
 ### 建图（`routes/mapping.py`）
-`POST /slam/start`（= 启动 mapping 模式）、`POST /slam/stop[?save=true]`、`POST /slam/save`（`/save_map`）。
+`POST /slam/start`、`POST /slam/stop[?save=true]`、`POST /slam/cancel`、`POST /slam/save`（`/save_map`）。
+
+建图是**一次会话**，不是常驻状态（lio 一直 `mapping:=true`，但它的点云、八叉树和轨迹都在进程内存里）：
+
+- `slam/start`：停 `loc`/`nav`（否则 relocalization 的 PCD、map_server 的 YAML、Nav2 的静态图都是旧的，
+  而且 lio 会让出 `/map`，App 看到的"实时图"其实是旧图）→ 重启 `lio` 清零点云 → 写会话标记
+  `$RS_LOG_ROOT/mapping.session`。重复请求是幂等的。
+- `slam/stop?save=true`：`/save_map` 导出 → 选中新图 → 重启 lio 让出 `/map`、`loc` 加载新图、恢复 `nav`。
+- `slam/stop` / `slam/cancel`：丢弃本次点云，按上面同样的路径切回导航（`loc` 还是加载地图库里原来那张图）。
+- `slam/status`、`GET /mode`、ws 的 `slam.is_mapping` 都以会话标记为准；`/save_map` 在导航时也在线，
+  不能拿它判断"在建图"。
+
 Android 收到 WebSocket 的 `map_diff.full=true` 后，通过 `GET /slam/map` 拉取最新栅格。
 实时和导航栅格按从北到南的行序返回 Base64，空闲为 0，占用为 1–100，未知为 255。
-保存接口启动后台导出，客户端轮询 `GET /slam/save/status` 获取进度和地图名。
+保存接口启动后台导出，客户端轮询 `GET /slam/save/status` 获取进度和地图名（`warning` 字段表示
+"地图已保存但切回导航失败"这类部分成功）。
 
 ### 定位 / 导航 / 作业 / 底盘 / 状态
 与上一版一致，详见各 route 文件头注释：

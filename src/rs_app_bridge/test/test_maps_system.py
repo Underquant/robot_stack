@@ -39,6 +39,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv('RS_MAPS_DIR', str(maps))
     monkeypatch.setenv('RS_ROBOT_SH', str(sh))
     monkeypatch.setenv('FAKE_STATE', str(tmp_path / 'state'))
+    monkeypatch.setenv('RS_LOG_ROOT', str(tmp_path / 'logs'))
     monkeypatch.setenv('RS_APP_BRIDGE_DB', str(tmp_path / 'u.db'))
     from rs_app_bridge import auth_store
     from rs_app_bridge.ros_bridge import ros_bridge
@@ -120,14 +121,26 @@ def test_detail_thumbnail_select_rename_delete(client):
     assert client.get('/api/v1/slam/map/detail', params={'name': 'map_b'}).status_code == 404
 
 
-def test_start_navigation_needs_map_and_is_exclusive_with_mapping(client):
+def test_start_navigation_needs_map_and_mapping_session_clears_state(client):
     assert client.post('/api/v1/system/start', json={'mode': 'navigation'}).status_code == 400
     client.get('/api/v1/slam/map/select', params={'name': 'map_b'})
     r = client.post('/api/v1/system/start', json={'mode': 'navigation'})
     assert r.status_code == 200 and 'map_b.pcd' in r.json()['data']['output']
     assert client.get('/api/v1/system/status').json()['data']['mode'] == 'navigation'
-    assert client.post('/api/v1/system/start', json={'mode': 'mapping'}).status_code == 409
+    # 请求建图：停 loc/nav + 重启 lio 清零点云，不再以 409 拒绝（旧逻辑永远只打印"已在运行"）
+    r = client.post('/api/v1/system/start', json={'mode': 'mapping'})
+    assert r.status_code == 200 and r.json()['data']['is_mapping'] is True
+    assert 'loc' in r.json()['data']['stopped']
+    assert client.get('/api/v1/system/status').json()['data']['mode'] == 'mapping'
+    assert client.get('/api/v1/slam/status').json()['data']['is_mapping'] is True
+    assert client.get('/api/v1/mode').json()['data']['mode'] == 'mapping'
     assert client.delete('/api/v1/slam/map', params={'name': 'map_b'}).status_code == 409
+    # 重复请求建图是幂等的，不会二次重启 lio
+    assert client.post('/api/v1/slam/start').json()['message'] == '已在建图模式'
+    # 取消建图：丢弃本次点云，回到导航形态
+    assert client.post('/api/v1/slam/cancel').json()['data']['is_mapping'] is False
+    assert client.get('/api/v1/system/status').json()['data']['mode'] == 'navigation'
+    assert client.get('/api/v1/mode').json()['data']['mode'] != 'mapping'
     assert client.post('/api/v1/system/stop', json={}).status_code == 200
     assert client.get('/api/v1/system/status').json()['data']['mode'] == 'idle'
     assert client.post('/api/v1/system/start', json={'mode': 'mapping'}).status_code == 200
@@ -173,7 +186,9 @@ def test_repeat_start_and_invalid_module_lists(client):
     for _ in range(2):
         assert client.post(url + '/start', json={'modules': ['tf', 'tf']}).status_code == 200
     assert client.get(url + '/status').json()['data']['running'] == ['tf']
-    for fields in (['unknown'], ['lio_map', 'lio'], [{'module': 'tf'}], 'tf', []):
+    # lio_map 现在只是 lio 的别名，同时传两个不再判"建图/导航互斥"（robot.sh 会跳过重复的那份）
+    assert client.post(url + '/start', json={'modules': ['lio_map', 'lio']}).status_code == 200
+    for fields in (['unknown'], [{'module': 'tf'}], 'tf', []):
         assert client.post(url + '/start', json={'modules': fields}).status_code in (400, 409)
 
 
@@ -185,6 +200,45 @@ def test_android_account_session(client):
                       json={'old_password': 'admin', 'new_password': 'new'}).status_code == 200
     assert client.post('/api/v1/auth/logout', headers=headers).status_code == 200
     assert client.get('/api/v1/auth/me', headers=headers).status_code == 401
+
+
+def test_end_mapping_saves_map_then_returns_to_navigation(client, monkeypatch):
+    """结束建图 = 保存 → 选中新图 → 重启 lio 让出 /map → loc 加载新图 → 恢复 nav。"""
+    import time
+
+    from rs_app_bridge.ros_bridge import ros_bridge
+
+    maps = Path(os.environ['RS_MAPS_DIR'])
+    node = ros_bridge.node
+    monkeypatch.setattr(node, 'mapping_online', lambda: True)
+
+    def fake_save(_request, _timeout=5.0):
+        name = 'map_20261203_101500_000001'
+        directory = maps / name
+        directory.mkdir()
+        (directory / f'{name}.pcd').write_bytes(b'PCD')
+        (directory / f'{name}.yaml').write_text('image: x.pgm\nresolution: 0.05\norigin: [0, 0, 0]\n')
+        return True, str(directory / f'{name}.yaml')
+
+    monkeypatch.setattr(node, 'call_trigger', fake_save)
+    state = Path(os.environ['FAKE_STATE'])
+    client.get('/api/v1/slam/map/select', params={'name': 'map_a'})
+    assert client.post('/api/v1/system/start', json={'modules': ['lio', 'loc', 'nav']}).status_code == 200
+    assert client.post('/api/v1/slam/start').json()['data']['is_mapping'] is True
+    assert 'loc' not in state.read_text().split()   # 建图时旧图定位必须停掉
+
+    assert client.post('/api/v1/slam/stop?save=true').status_code == 200
+    for _ in range(100):                            # 保存是后台任务
+        status = client.get('/api/v1/slam/save/status').json()['data']
+        if status['saved'] or status['failed']:
+            break
+        time.sleep(0.1)
+    assert status['saved'] and not status['failed'], status
+    assert client.get('/api/v1/slam/maps').json()['data']['selected'] == 'map_20261203_101500_000001'
+    assert client.get('/api/v1/system/status').json()['data']['mode'] == 'navigation'
+    assert client.get('/api/v1/slam/status').json()['data']['is_mapping'] is False
+    running = client.get('/api/v1/system/status').json()['data']['running']
+    assert {'lio', 'loc', 'nav'} <= set(running)
 
 
 def test_every_registered_http_operation(client, monkeypatch):
@@ -210,6 +264,7 @@ def test_every_registered_http_operation(client, monkeypatch):
         ('POST', '/api/v1/system/stop', 200, {}),
         ('POST', '/api/v1/slam/start', 200),
         ('POST', '/api/v1/slam/stop', 200),
+        ('POST', '/api/v1/slam/cancel', 200),
         ('POST', '/api/v1/slam/save', 409),
         ('GET', '/api/v1/slam/save/status', 200),
         ('GET', '/api/v1/slam/status', 200),

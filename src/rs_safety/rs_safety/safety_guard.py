@@ -27,9 +27,15 @@ class SafetyGuard(Node):
         self.loc_ok = False
         self.estop = self.fault = self.soft_estop = False
         self.manual = False
+        self.t_joy = None                 # 最近一次 cmd_vel_joy 时间：直接判定手动遥控
         self.v = self.w = 0.0
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Twist, 'cmd_vel_mux', self.on_cmd, 10)
+        # twist_mux 4.3.0 不发布 twist_mux/active，仅靠它识别手动会导致
+        # manual 永远 False —— 建图时没有 /localization/ready，遥控被当成自主
+        # 指令锁死（NO_LOCALIZATION）。直接订阅 cmd_vel_joy 作为手动判据，
+        # 保留 active 订阅以兼容发布它的版本。
+        self.create_subscription(Twist, 'cmd_vel_joy', self.on_joy, 10)
         self.create_subscription(String, 'twist_mux/active', self.on_active, latched)
         self.create_subscription(Bool, 'localization/ready', self.on_loc, latched)
         self.create_subscription(ChassisState, 'chassis/state', self.on_chassis, 10)
@@ -61,6 +67,10 @@ class SafetyGuard(Node):
     def on_cmd(self, m):
         self.cmd, self.t_cmd = m, self.now()
 
+    def on_joy(self, m):
+        # 收到手动遥控指令即视为 manual，带超时避免一次指令后长期放行
+        self.t_joy = self.now()
+
     def on_active(self, m):
         self.manual = m.data in ('joystick', 'teleop', 'cloud_teleop')
 
@@ -77,7 +87,10 @@ class SafetyGuard(Node):
         t = self.now()
         lidar_ok = self.t_lidar is not None and t - self.t_lidar < self.lidar_timeout
         fresh = self.t_cmd is not None and t - self.t_cmd < self.cmd_timeout
-        allowed = autonomy_allowed(self.manual, self.loc_ok, lidar_ok, self.estop or self.soft_estop, self.fault)
+        # cmd_vel_joy 近期有指令 = 手动遥控，与 active 话题判定取或
+        joy_active = self.t_joy is not None and t - self.t_joy < self.cmd_timeout
+        manual = self.manual or joy_active
+        allowed = autonomy_allowed(manual, self.loc_ok, lidar_ok, self.estop or self.soft_estop, self.fault)
         tv, tw = (self.cmd.linear.x, self.cmd.angular.z) if (fresh and allowed) else (0.0, 0.0)
         if self.estop or self.soft_estop:
             self.v, self.w = 0.0, 0.0     # 急停：不做斜坡，立即为零

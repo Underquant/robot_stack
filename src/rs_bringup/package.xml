@@ -12,7 +12,6 @@
   <exec_depend>grinder_remote</exec_depend>
   <exec_depend>rs_safety</exec_depend>
   <exec_depend>rs_mission</exec_depend>
-  <exec_depend>rs_simulation</exec_depend>
   <exec_depend>twist_mux</exec_depend>
   <exec_depend>fast_lio</exec_depend>
   <exec_depend>livox_ros_driver2</exec_depend>

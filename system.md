@@ -6,6 +6,11 @@
 > 通用包：`vendor/wheels/subei_sbkit-0.2.22/sbkit`（下文简称 sbkit）
 
 ---
+接下来对接定位和导航模块，目前app提示存在问题
+- 定位未就绪，请先启动定位并等待 TRACKING 与有效位姿
+- 手动点击标原点service /relocalization/correct not available;注意：relocalization/correct 只是提前触发下一周期的一次局部配准
+- 定位可信度不足，请设置机器人原点
+另外单独的问题，fastlio的建图和lio模式冲突吗，就是说我现在的rs-bringup模块能不能同时支持建图和lio,我想默认启动全部程序，不再单独适配建图功能启动节点。
 
 ## 一、系统概览
 

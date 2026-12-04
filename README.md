@@ -9,7 +9,7 @@ src/
 ├── rs_localization                 lio_bridge / relocalization（内置配准库源码）
 ├── rs_bringup                      launch + 配置
 ├── rs_navigation                   Nav2 配置 + 覆盖规划 + 运动控制（docs/tech.md 第 6~7 节）
-├── rs_description  rs_drivers  rs_safety  rs_mission  rs_simulation  rs_interfaces  rs_app_bridge
+├── rs_description  rs_drivers  rs_safety  rs_mission  rs_interfaces  rs_app_bridge
 tools/pcd2pgm_clean.py   deploy/（开机自启动 systemd 单元）   docs/
 ```
 
@@ -17,17 +17,13 @@ tools/pcd2pgm_clean.py   deploy/（开机自启动 systemd 单元）   docs/
 |---|---|
 | `mapping.launch.py` | 实车建图，`/save_map` 导出 pcd+pgm+yaml |
 | `navigation.launch.py pcd_path:=...` | 定位 + Nav2（原 slam_bringup 用法） |
-| `system.launch.py pcd_path:=... [mode:=sim]` | 整机：+底盘、twist_mux、safety_guard、mission |
-| `sim_mapping.launch.py` | 仿真建图 |
-
-仿真：Gazebo Fortress 20×20 m 厂房，见 `docs/simulation.md`。
+| `system.launch.py pcd_path:=...` | 整机：+底盘、twist_mux、safety_guard、mission |
 
 文档全部统一在 `docs/` 下（2026-12-01 起合并整理，不再有根目录重复副本）：
 - 上手：[`getting_started.md`](docs/getting_started.md)
 - 架构总览：[`architecture.md`](docs/architecture.md)、[`tech.md`](docs/tech.md)（最完整，含变更记录）
 - 设计提案（历史背景）：[`design.md`](docs/design.md)
 - TF 树：[`tf_tree.md`](docs/tf_tree.md)
-- 仿真：[`simulation.md`](docs/simulation.md)（含仿真直通真值定位）
 - 低负载定位调优：[`localization_lowload.md`](docs/localization_lowload.md)
 - App 接口服务（登录/地图库/进程管理，含从连上到跑起来的操作流程）：[`rs_app_bridge.md`](docs/rs_app_bridge.md)
 - 开机自启动：[`deploy/README.md`](deploy/README.md)

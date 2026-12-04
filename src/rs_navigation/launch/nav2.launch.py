@@ -37,14 +37,19 @@ def setup(context):
         params.append(str(share / 'config' / 'sim_overrides.yaml'))
     rewritten = [RewrittenYaml(source_file=p, convert_types=True, param_rewrites={
         'use_sim_time': get('use_sim_time'),
-        'default_nav_to_pose_bt_xml': str(share / 'behavior_trees' / 'navigate_lowspeed.xml'),
     }) for p in params]
     actions = []
     for name, pkg, remaps in nodes:
+        node_params = [*rewritten, {'use_sim_time': sim}]
+        if name == 'bt_navigator':
+            # RewrittenYaml 只能替换已存在的叶节点；行为树路径不在 YAML 中时必须显式传入，
+            # 否则会静默使用 Nav2 默认树，丢失本工程的 goal_checker_id 和恢复策略。
+            node_params.append({'default_nav_to_pose_bt_xml': str(
+                share / 'behavior_trees' / 'navigate_lowspeed.xml')})
         # use_sim_time 必须显式传入：RewrittenYaml 只改写 YAML 里已有的键，nav2_lowspeed.yaml 没写这个键，
         # 不显式传入时 Nav2 节点会用墙钟，与仿真时钟（/clock）对不上
         actions.append(Node(package=pkg, executable=name, name=name, output='screen',
-                            parameters=[*rewritten, {'use_sim_time': sim}], remappings=[('/tf', 'tf'), ('/tf_static', 'tf_static'), *remaps]))
+                            parameters=node_params, remappings=[('/tf', 'tf'), ('/tf_static', 'tf_static'), *remaps]))
     actions.append(Node(
         package='nav2_lifecycle_manager', executable='lifecycle_manager', name='lifecycle_manager_navigation',
         output='screen', parameters=[{'use_sim_time': sim, 'autostart': True, 'bond_timeout': 4.0,

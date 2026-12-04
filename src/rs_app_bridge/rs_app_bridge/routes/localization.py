@@ -26,8 +26,28 @@ async def set_origin(data: dict):
     if name and name != ms.selected():
         return err_result('请先选中目标地图并启动定位')
     node = ros_bridge.node
+    # 这里只能检查 loc 有没有启动（有没有人订阅 initialpose），不能检查“定位
+    # 有没有就绪”——那是 localization_readiness() 的职责，两者是不同的信号。
+    # 之前把“initialpose 没人订阅”这一种情况报成“定位节点尚未启动”，但 App
+    # 侧已经在用 /status 的 localization_ready 显示实时位姿，等于“明明在
+    # TRACKING 却提示未启动”，用户看到的就是接口对不上。这里把两种信号分开
+    # 报，哪种不满足就说哪种，不要用一个笼统的错误互相掩盖。
+    # 注意：这个接口本身就是“手动纠正/找回定位”的手段，不能反过来要求
+    # localization_readiness() 已经 ready 才能用——那会让它在真正需要它的
+    # 场景（定位丢失、还没 TRACKING）里直接被挡掉，等于把恢复手段废了。
     if node.count_subscribers('initialpose') == 0:
-        return err_result('定位节点尚未启动，请先启动导航栈')
+        # count_subscribers() 读的是本地 DDS 发现表：bridge 节点和 relocalization
+        # 节点即使都已经在跑，图发现也可能有几百毫秒到几秒的滞后（尤其是刚重启
+        # 过 bridge 或 loc 之后的第一次请求）。/global_pose 已经在走就足以证明
+        # relocalization 本身在运行——这里短轮询等发现完成，而不是一次读到 0
+        # 就直接报错，避免和 App 已经显示实时位姿的情况互相矛盾。
+        for _ in range(10):
+            await asyncio.sleep(0.2)
+            if node.count_subscribers('initialpose') > 0:
+                break
+        else:
+            return err_result('定位节点（relocalization）尚未启动或还未完成对 /initialpose 的订阅，'
+                              '请先在系统管理里启动导航栈（loc 模块），稍候几秒后重试')
     msg = PoseWithCovarianceStamped()
     msg.header.frame_id = 'map'
     msg.pose.pose.position.x, msg.pose.pose.position.y = x, y

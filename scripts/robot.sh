@@ -7,26 +7,27 @@
 #   scripts/robot.sh status
 #   scripts/robot.sh log 模块            tail -f 该模块日志
 #   scripts/robot.sh net                 检查雷达网络（IP / 端口 / 连通性 / 残留进程）
+#   scripts/robot.sh clean               停掉管理中的模块，并按进程名清掉不在 pid 文件里的残留
 #   scripts/robot.sh system              开机常驻模块 + coverage + App Bridge
-#   scripts/robot.sh mapping             建图（tf + chassis + lidar + lio_map + safety）
+#   scripts/robot.sh mapping             建图：停掉 nav/loc 并重启 lio（点云清零），只起 lio 发 /map
 #
-# 模块：tf sim chassis lidar lio lio_map loc nav safety app(mission+coverage) bridge(App接口服务) rviz
+# 模块：tf chassis lidar lio(含建图) loc nav safety app(mission+coverage) bridge(App接口服务) rviz
+#       lio_map 为 lio 的兼容别名，不再需要单独启动
 # 配置：scripts/robot.env（可用环境变量覆盖，例如 PCD=... scripts/robot.sh start）
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${WS:-$(dirname "$HERE")}"
 [ -f "$HERE/robot.env" ] && source "$HERE/robot.env"
-MACHINE_ARCH=$(uname -m)
-case "${RS_SIMULATION:-auto}" in
-  true|1|yes) SIMULATION=true ;;
-  false|0|no) SIMULATION=false ;;
-  *) case "$MACHINE_ARCH" in x86_64|amd64|i386|i486|i586|i686) SIMULATION=true ;; *) SIMULATION=false ;; esac ;;
-esac
-if [ "$SIMULATION" = true ]; then
-  : "${PLATFORM:=pc}" "${CHASSIS:=none}"
-else
-  : "${PLATFORM:=rk3588}" "${CHASSIS:=serial_v1}"
-fi
+# robot.env 里定好了 domain / RMW（唯一的来源）。这里导出，让本脚本起的每个节点、
+# 以及脚本内部的 ros2 CLI 检查都落在同一张图上；不导出的话只有本 shell 的赋值，
+# 子进程会 fallback 到各自的默认值（domain 0），又是"看不见对方"。
+: "${PLATFORM:=rk3588}" "${CHASSIS:=serial_v1}"
+# robot_stack 不再包含仿真栈（rs_simulation 已删除，本脚本不再区分仿真/实车，始终按
+# 实车路径跑）。RS_SIMULATION 这个环境变量仍固定导出为 false，因为
+# rs_app_bridge/routes/system.py 里有一段"仿真下 loc 不需要先验地图"的判断仍读取它，
+# 留着这个恒为 false 的开关能让那段逻辑在实车上永远走"需要先验地图"的正确分支，
+# 不用再改 rs_app_bridge 。
+export RS_SIMULATION=false
 : "${SPEED:=normal}" "${CONTROLLER:=rpp}" "${PCD:=}" "${MAP_YAML:=}"
 : "${LOG_ROOT:=$HOME/robot_logs}" "${LIDAR_IFACE:=eth0}" "${RS_MAPS_DIR:=$WS/maps}"
 
@@ -36,14 +37,74 @@ source "$WS/install/setup.bash"
 set -u
 
 share() { ros2 pkg prefix "$1" 2>/dev/null | sed "s|\$|/share/$1|"; }
+
+# ------------------------------------------------------------------ 地图解析
+# 地图库约定（与 rs_app_bridge/map_store.py 一致）：
+#   $RS_MAPS_DIR/<name>/<name>.{pcd,pgm,yaml}   （兼容旧结构 map.pcd / map.yaml）
+#   $RS_MAPS_DIR/.selected                       App 里当前选中的地图名
+# 优先级：显式 PCD > .selected > maps 下最新的 .pcd > 没有地图。
+# 没有地图时 loc 整块跳过（建图/遥控/App 照常），不再"启动中止于 [loc]"。
+_map_files() {   # $1=地图名；输出 "pcd<TAB>yaml"，缺的那项为空
+  local name=$1 d="$RS_MAPS_DIR/$1" p='' y='' c
+  for c in "$d/$name.pcd" "$d/map.pcd"; do [ -f "$c" ] && { p=$c; break; }; done
+  for c in "$d/$name.yaml" "$d/map.yaml"; do [ -f "$c" ] && { y=$c; break; }; done
+  printf '%s\t%s\n' "$p" "$y"
+}
+
+_map_use() {     # $1=地图名 $2=来源说明；目录里没有 pcd 时返回 1
+  local p y
+  IFS=$'\t' read -r p y <<< "$(_map_files "$1")"
+  [ -n "$p" ] || return 1
+  MAP_NAME=$1 MAP_SOURCE=$2 PCD=$p
+  [ -z "$MAP_YAML" ] && MAP_YAML=$y
+  MAP_AVAILABLE=true
+}
+
+resolve_map() {
+  MAP_NAME='' MAP_SOURCE='' MAP_AVAILABLE=false
+  # 1) 显式指定（robot.env 或 PCD=... 环境变量）。写错了要报出来，不静默兜底。
+  if [ -n "$PCD" ]; then
+    MAP_NAME=$(basename "$(dirname "$PCD")") MAP_SOURCE=env
+    [ -z "$MAP_YAML" ] && MAP_YAML="${PCD%.*}.yaml"
+    [ -f "$PCD" ] && MAP_AVAILABLE=true
+    return 0
+  fi
+  # 2) App 当前选中的地图（maps/.selected）
+  local sel; sel=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$RS_MAPS_DIR/.selected" 2>/dev/null)
+  if [ -n "$sel" ] && _map_use "$sel" selected; then return 0; fi
+  [ -n "$sel" ] && c_warn "maps/.selected 指向的 $sel 里没有 .pcd，忽略它另选" >&2
+  # 3) 有地图但没指定 → 用最新的那张（maps/*/*.pcd 里 mtime 最新的），并把结果写回
+  #    .selected，免得 App 显示"未选择地图"、/system/restart 又要求先选图。
+  local newest dir
+  newest=$(find "$RS_MAPS_DIR" -mindepth 2 -maxdepth 2 -type f -name '*.pcd' \
+             -printf '%T@\t%p\n' 2>/dev/null | sort -rn | head -n 1)
+  if [ -n "$newest" ]; then
+    PCD=${newest#*$'\t'}
+    dir=$(basename "$(dirname "$PCD")")
+    MAP_NAME=$dir MAP_SOURCE=newest MAP_AVAILABLE=true
+    MAP_YAML=$(_map_files "$dir" | cut -f2)
+    [ -f "$MAP_YAML" ] || MAP_YAML="${PCD%.*}.yaml"
+    [ -w "$RS_MAPS_DIR" ] && printf '%s' "$dir" > "$RS_MAPS_DIR/.selected" 2>/dev/null
+  fi
+  return 0
+}
+
+print_map() {
+  if [ "$MAP_AVAILABLE" = true ]; then
+    echo "地图: ${MAP_NAME:-?}（${MAP_SOURCE:-?}）  PCD=$PCD  MAP_YAML=${MAP_YAML:-无}"
+  else
+    c_warn "地图: $RS_MAPS_DIR 下没有可用地图——本次跳过 loc，其余模块照常启动"
+  fi
+}
+
 configure_modules() {
   S_BRINGUP=$(share rs_bringup); S_NAV=$(share rs_navigation); S_SAFETY=$(share rs_safety)
   S_DRIVERS=$(share rs_drivers); S_FASTLIO=$(share fast_lio)
   : "${LIVOX_CFG:=$S_BRINGUP/config/mid360s_config.json}"
-  if [ "$SIMULATION" = true ]; then FASTLIO_CFG="$S_FASTLIO/config/mid360_sim.yaml"
-  elif [ "$PLATFORM" = "rk3588" ]; then FASTLIO_CFG="$S_FASTLIO/config/mid360_rk3588.yaml"
+  if [ "$PLATFORM" = "rk3588" ]; then FASTLIO_CFG="$S_FASTLIO/config/mid360_rk3588.yaml"
   else FASTLIO_CFG="$S_FASTLIO/config/mid360_real.yaml"; fi
-  if [ -z "$MAP_YAML" ] && [ -n "$PCD" ]; then MAP_YAML="${PCD%.*}.yaml"; fi
+  # 地图：显式 PCD > .selected > 最新一张 > 没有
+  resolve_map
 }
 
 RUN_DIR="$LOG_ROOT/current"            # pid 与日志（每次 start 全栈时轮换）
@@ -58,23 +119,12 @@ c_err()  { printf '\033[31m%s\033[0m\n' "$*"; }
 mod_cmds() {
   case "$1" in
     tf)
-      if [ "$SIMULATION" = true ]; then
-        cat <<EOF
-ros2 launch rs_description description.launch.py sim:=true
-EOF
-        return 0
-      fi
       cat <<EOF
 ros2 launch rs_description description.launch.py sim:=false
 ros2 launch rs_bringup mid360_mount.launch.py fastlio_config:=$FASTLIO_CFG
 EOF
 ;;
-    sim) [ "$SIMULATION" != true ] && return 0
-      cat <<EOF
-ros2 launch rs_simulation sim.launch.py headless:=${RS_GAZEBO_HEADLESS:-true}
-EOF
-;;
-    chassis) { [ "$SIMULATION" = true ] || [ "$CHASSIS" = "none" ]; } && return 0
+    chassis) [ "$CHASSIS" = "none" ] && return 0
       if [ "$CHASSIS" = "grinder_remote" ]; then cat <<EOF
 ros2 run grinder_remote grinder_remote --ros-args --params-file $(share grinder_remote)/config/grinder_remote.yaml -p port:=${GRINDER_PORT:-/dev/ttyS3}
 EOF
@@ -83,47 +133,58 @@ EOF
 ros2 run rs_drivers chassis_node --ros-args -r __node:=chassis --params-file $S_DRIVERS/config/chassis.yaml -p backend:=$CHASSIS
 EOF
 ;;
-    lidar) [ "$SIMULATION" = true ] && return 0
+    lidar)
       cat <<EOF
 ros2 run livox_ros_driver2 livox_ros_driver2_node --ros-args -r __node:=livox_lidar_publisher -p xfer_format:=1 -p multi_topic:=0 -p data_src:=0 -p publish_freq:=10.0 -p output_data_type:=0 -p frame_id:=livox_frame -p user_config_path:=$LIVOX_CFG
 EOF
 ;;
-    lio) cat <<EOF
-ros2 run fast_lio fastlio_mapping --ros-args -r __node:=laser_mapping --params-file $FASTLIO_CFG -p use_sim_time:=$SIMULATION -p publish.tf_en:=false -p publish.scan_publish_en:=true -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
-ros2 run rs_localization lio_bridge --ros-args -p mapping:=false -p use_sim_time:=$SIMULATION -p imu_frame:=imu_link -p base_frame:=base_footprint
-EOF
-;;
-    lio_map) cat <<EOF
-ros2 run fast_lio fastlio_mapping --ros-args -r __node:=laser_mapping --params-file $FASTLIO_CFG -p use_sim_time:=$SIMULATION -p publish.tf_en:=false -p publish.scan_publish_en:=true -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
-ros2 run rs_localization lio_bridge --ros-args --params-file $S_BRINGUP/config/map_export.yaml -p mapping:=true -p use_sim_time:=$SIMULATION -p imu_frame:=imu_link -p base_frame:=base_footprint -p pcd_path:=$(printf '%q' "$RS_MAPS_DIR/map.pcd") -p export.directory:=$(printf '%q' "$RS_MAPS_DIR")
+    lio|lio_map)
+      # 建图与定位不再互斥：本模块始终以 mapping:=true 运行，一份 FAST-LIO/sim_lio
+      # 同时提供 /odom、/registered_scan（定位/导航输入）与 /map、/save_map（建图输出）。
+      # 与 loc 同启时，map->odom、/global_pose、/map 交给定位节点与 map_server，
+      # 这里只累积点云与里程计，避免重复 TF/话题（save_map 依旧可用）。
+      local extra=""
+      [ "${RS_LIO_LOCALIZATION_ACTIVE:-false}" = true ] && extra="-p publish_global_pose:=false -p publish_grid:=false"
+      cat <<EOF
+ros2 run fast_lio fastlio_mapping --ros-args -r __node:=laser_mapping --params-file $FASTLIO_CFG -p use_sim_time:=false -p publish.tf_en:=false -p publish.scan_publish_en:=true -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
+ros2 run rs_localization lio_bridge --ros-args --params-file $S_BRINGUP/config/map_export.yaml -p mapping:=true -p use_sim_time:=false -p imu_frame:=imu_link -p base_frame:=base_footprint -p pcd_path:=$(printf '%q' "$RS_MAPS_DIR/map.pcd") -p export.directory:=$(printf '%q' "$RS_MAPS_DIR") $extra
 EOF
 ;;
     loc)
-      if [ ! -f "$PCD" ] || [ ! -f "$MAP_YAML" ]; then
-        c_err "loc: PCD 或 MAP_YAML 不存在（scripts/robot.env 或环境变量）" >&2
+      # odom->base TF 由 lio_bridge 统一发，这里关掉以免重复。
+      if [ ! -f "$PCD" ]; then
+        c_err "loc: 先验点云不存在（PCD=$PCD，scripts/robot.env 或环境变量）" >&2
         return 1
       fi
       cat <<EOF
 ros2 run rs_localization relocalization --ros-args --params-file $S_BRINGUP/config/localization.yaml -p pcd_path:=$(printf '%q' "$PCD") -p base_frame:=base_footprint -p gate_navigation_commands:=true -r cmd_vel:=cmd_vel_gated
+EOF
+      # 栅格图只影响 map_server/Nav2 静态层：有就跑，没有就只做点云重定位，
+      # 不要因为 YAML 缺失把整个 loc 判死（很多时候只是这张图没导出 pgm/yaml）。
+      if [ -f "$MAP_YAML" ]; then
+        cat <<EOF
 ros2 run nav2_map_server map_server --ros-args -p yaml_filename:=$(printf '%q' "$MAP_YAML")
 ros2 run nav2_lifecycle_manager lifecycle_manager --ros-args -r __node:=lifecycle_manager_localization -p autostart:=true -p node_names:=[map_server]
 EOF
+      else
+        c_warn "loc: 没有栅格地图（MAP_YAML=${MAP_YAML:-未指定}），只跑点云重定位，Nav2 将因缺少 /map 无法规划" >&2
+      fi
 ;;
     nav) cat <<EOF
 ros2 launch rs_navigation nav2.launch.py params_file:=$S_NAV/config/nav2_lowspeed.yaml controller:=$CONTROLLER use_sim_time:=false enable_collision_monitor:=${ENABLE_COLLISION_MONITOR:-false}
 EOF
 ;;
     safety)
-      # 2026-11-29 临时架构调整：ENABLE_SAFETY=false（默认）时完全跳过安全层，
-      # 只看控制器输出调参数，无急停/限速/避障保护。coverage.yaml 的 cmd_topic
-      # 已改为直接发 cmd_vel_out。上车清扫前必须改回 true，并把 coverage.yaml
-      # 的 cmd_topic 改回 cmd_vel_smoothed，恢复完整安全链路。
+      # 安全层默认开启（实车与仿真一致）：twist_mux→safety_guard 这条链是 App 遥控
+      # /cmd_vel_joy 到达底盘/Gazebo 的必经之路。设为 false 会整段跳过，导致
+      # /cmd_vel_joy 无订阅者、车原地不动、仿真建图只剩出生点一圈（94% unknown）。
+      # 只有明确传 ENABLE_SAFETY=false 时才关闭（临时调参用）。
       #
       # 注意：这个函数的标准输出会被 start_mod 整段当作"要执行的命令列表"
       # （cmds=$(mod_cmds "$m")），这里不能用 c_warn/echo 打印提示——那样打印的文字
       # 会被当成命令去执行，报 "command not found"。跳过时必须直接返回空字符串，
       # 由 start_mod 已有的空字符串分支统一打印"跳过（未启用）"。
-      [ "${ENABLE_SAFETY:-false}" != "true" ] && return 0
+      [ "${ENABLE_SAFETY:-true}" != "true" ] && return 0
       if [[ "$SPEED" =~ ^(slow|normal|fast)$ ]]; then SP="-p level:=$SPEED"; else SP="-p max_linear:=$SPEED"; fi
       cat <<EOF
 ros2 run twist_mux twist_mux --ros-args --params-file $S_SAFETY/config/twist_mux.yaml -r cmd_vel_out:=cmd_vel_mux
@@ -133,12 +194,12 @@ ros2 run rs_safety safety_guard --ros-args --params-file $S_SAFETY/config/safety
 EOF
 ;;
     app) cat <<EOF
-ros2 run rs_mission mission_manager --ros-args -p use_sim_time:=$SIMULATION
-ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-file $S_NAV/config/coverage.yaml -p use_sim_time:=$SIMULATION
+ros2 run rs_mission mission_manager --ros-args -p use_sim_time:=false
+ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-file $S_NAV/config/coverage.yaml -p use_sim_time:=false
 EOF
 ;;
     bridge) cat <<EOF
-env WS=$(printf '%q' "$WS") RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host 192.168.1.219 --port ${APP_BRIDGE_PORT:-8000}
+env WS=$(printf '%q' "$WS") RS_SIMULATION=false RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host $(printf '%q' "${APP_BRIDGE_HOST:-192.168.1.219}") --port ${APP_BRIDGE_PORT:-8000}
 EOF
 ;;
     rviz) cat <<EOF
@@ -149,10 +210,15 @@ EOF
   esac
 }
 
-ALL_NAV=(bridge tf sim chassis lidar lio loc safety nav app)
-ALL_MAP=(tf sim chassis lidar lio_map safety)
-SYSTEM_MODULES=(tf sim chassis lidar app bridge)
-KNOWN=(bridge tf sim chassis lidar lio lio_map loc nav safety app rviz)
+# 默认全栈：建图能力已常驻在 lio，导航/定位与建图不再分两套启动。
+# lidar 由用户手动单独启动（scripts/robot.sh start lidar 仍可用），默认全栈不再带它，
+# 避免和手动起的 /livox_lidar_publisher 冲突导致"已有由其它进程启动的节点"而中止。
+ALL_NAV=(bridge tf chassis lio loc safety nav app)
+# 建图态刻意不带 loc/nav：loc 会加载上一张图的 PCD/YAML（map_server 的 /map 就变成旧图），
+# 并让 lio 让出 /map，App 的"实时地图"就看不到这一轮的点云了。建图时 lio 自己发 /map。
+ALL_MAP=(tf chassis lio safety app)
+SYSTEM_MODULES=(tf chassis app bridge)
+KNOWN=(bridge tf chassis lidar lio lio_map loc nav safety app rviz)
 SYSTEM_STARTUP=false
 
 pidfile() { echo "$RUN_DIR/$1.pid"; }
@@ -169,24 +235,11 @@ is_running() {
 
 module_running_in_nodes() {
   local module=$1 nodes=$2 node found
-  if [ "$module" = sim ]; then
-    [ "$SIMULATION" = true ] || return 1
-    printf '%s\n' "$nodes" | grep -Eq '^/(gz_bridge|gazebo_create)$'
-    return $?
-  fi
   if [ "$module" = tf ]; then
-    if [ "$SIMULATION" = true ]; then
-      printf '%s\n' "$nodes" | grep -qx '/robot_state_publisher'
-      return $?
-    fi
     for node in robot_state_publisher base_to_mid360 mid360_to_imu; do
       printf '%s\n' "$nodes" | grep -qx "/$node" || return 1
     done
     return 0
-  fi
-  if [ "$SIMULATION" = true ] && [[ "$module" =~ ^(chassis|lidar)$ ]]; then
-    printf '%s\n' "$nodes" | grep -qx '/gz_bridge'
-    return $?
   fi
   found=$(printf '%s\n' "$nodes" | grep -E '^/(grinder_remote|chassis)$' || true)
   [ -n "$found" ]
@@ -216,13 +269,23 @@ _is_stale_pid() {
 start_mod() {
   local m=$1
   local nodes pattern
+  # 实车没有先验地图时 loc 整块跳过：只提示、不中止全栈（建图/遥控/App 不受影响）。
+  # 显式 `start loc` 也走这里，避免又变成"启动中止于 [loc]"。
+  # 但如果地图是用户显式指定的而文件不在，那是路径写错，必须报错而不是静默跳过。
+  if [ "$m" = loc ] && [ "$MAP_AVAILABLE" != true ]; then
+    if [ "$MAP_SOURCE" = env ]; then
+      c_err "[loc] 指定的点云不存在: $PCD（scripts/robot.env 或 PCD=... 路径写错了）"
+      return 1
+    fi
+    c_warn "[loc] 跳过：$RS_MAPS_DIR 下没有可用地图（先在 App 选图/建图，或 PCD=... $0 start loc）"
+    return 0
+  fi
   case "$m" in
     tf) pattern='robot_state_publisher|base_to_mid360|mid360_to_imu' ;;
-    sim) pattern='gz_bridge|gazebo_create' ;;
     chassis) pattern='grinder_remote|chassis' ;;
     lidar) pattern='livox_lidar_publisher' ;;
-    lio|lio_map) pattern='laser_mapping|lio_bridge' ;;
-    loc) pattern='relocalization|map_server|lifecycle_manager_localization' ;;
+    lio|lio_map) pattern='laser_mapping|sim_lio|lio_bridge' ;;
+    loc) pattern='relocalization|ground_truth_localizer|map_server|lifecycle_manager_localization' ;;
     nav) pattern='controller_server|planner_server|bt_navigator|lifecycle_manager_navigation' ;;
     safety) pattern='twist_mux|safety_guard|goal_hold|speed_manager' ;;
     app) pattern='mission_manager|coverage' ;;
@@ -239,14 +302,31 @@ start_mod() {
       c_warn "[$m] 已在运行"; return 0
     fi
   fi
-  if [[ "$m" =~ ^(tf|sim|chassis|lidar)$ ]] && external_module_running "$m"; then
+  if [[ "$m" =~ ^(tf|chassis|lidar)$ ]] && external_module_running "$m"; then
     c_warn "[$m] 常驻 ROS 节点已运行，跳过启动"
     return 0
   fi
-  if { [ "$m" = lio_map ] && { is_running lio || is_running loc || is_running nav; }; } ||
-     { [[ "$m" =~ ^(lio|loc|nav)$ ]] && is_running lio_map; }; then
-    c_err "[$m] 建图与导航互斥，请先停止运行中的模式"
-    return 1
+  # lio 与 lio_map 现在是同一套常驻 LIO（mapping:=true），保留别名兼容旧接口，
+  # 但不允许同时跑两份，否则会起两个 laser_mapping/sim_lio 抢点云与 TF。
+  if [ "$m" = lio_map ] && is_running lio; then
+    c_warn "[lio_map] 与 lio 是同一模块，已由 lio 提供建图能力，跳过"
+    return 0
+  fi
+  if [ "$m" = lio ] && is_running lio_map; then
+    c_warn "[lio] 与 lio_map 是同一模块，已由 lio_map 提供定位/建图能力，跳过"
+    return 0
+  fi
+  # bridge 的失败方式很隐蔽：进程能起来，1~2s 后日志里才报 EADDRINUSE 退出，
+  # 而 start_mod 的 1s 存活检查已经打印过"已启动"，结果 App 连不上、脚本却显示正常。
+  # 先查端口，把"上次的 app_bridge 没退干净"这种情况直接说清楚。
+  if [ "$m" = bridge ]; then
+    local bport="${APP_BRIDGE_PORT:-8000}"
+    if ss -ltnH "sport = :$bport" 2>/dev/null | grep -q .; then
+      c_err "[bridge] 端口 $bport 已被占用：多半是上一次的 app_bridge 没退干净"
+      ss -ltnp 2>/dev/null | grep -E "[:.]$bport[[:space:]]" | sed 's/^/    /'
+      c_err "清理后重试: pkill -f app_bridge && $0 start bridge"
+      return 1
+    fi
   fi
   local cmds; cmds=$(mod_cmds "$m") || return 1
   [ -z "$cmds" ] && { c_warn "[$m] 跳过（未启用）"; return 0; }
@@ -258,6 +338,9 @@ start_mod() {
     nodes=$(printf '%s\n' "$nodes" | grep -E "^/($pattern)$" || true)
     if [ -n "$nodes" ]; then
       c_err "[$m] 已有由其它进程启动的节点: $nodes"
+      c_err "若不是你自己另开的会话，这就是上次没退干净的残留（pid 文件已失效、进程还在）："
+      c_err "  $0 clean         # 停掉本脚本管理的模块 + 按进程名清残留"
+      c_err "  $0 start $m      # 清理后单独补起这个模块，其余已在跑的不用动"
       return 3
     fi
   fi
@@ -279,6 +362,20 @@ start_mod() {
   ' _ "$cmds" >> "$log" 2>&1 < /dev/null 9>&- &
   echo $! > "$(pidfile "$m")"
   sleep 1
+  # 端口冲突这类"起来 2s 才死"的失败，要再等一会儿才看得出来；
+  # 同时 bridge 真正可用是 uvicorn 绑定端口 + FastAPI lifespan（含 rclpy 节点
+  # 创建/ROS 发现）跑完之后，不是进程只要存活就代表能接请求——这就是 App
+  # 第一次"启动建图"常见的"无法连接车机"：start_mod 判定已启动时，bridge
+  # 其实还没真正 listen/完成 lifespan，第一个 HTTP 请求打空，重试才连上。
+  # 用 /health/live 轮询代替固定 sleep，确认端口真的在接请求再往下走。
+  if [ "$m" = bridge ] && is_running "$m"; then
+    bport="${APP_BRIDGE_PORT:-8000}"
+    for _ in $(seq 1 20); do
+      is_running "$m" || break
+      curl -fsS -m 1 "http://127.0.0.1:$bport/health/live" > /dev/null 2>&1 && break
+      sleep 0.3
+    done
+  fi
   if is_running "$m"; then c_ok "[$m] 已启动  日志: $log"; else c_err "[$m] 启动失败，看日志: $log"; tail -n 20 "$log"; return 1; fi
 }
 
@@ -306,7 +403,8 @@ after_start() {   # 关键模块启动后的就绪检查
     lidar)
       [ "$SYSTEM_STARTUP" = true ] && return 0
       wait_topic /livox/imu 15 "雷达 IMU" || { c_err "雷达无数据，先运行: $0 net"; return 1; } ;;
-    lio|lio_map) wait_topic /odom 30 "LIO 里程计" || return $? ;;
+    lio|lio_map)
+      wait_topic /odom 30 "LIO 里程计" || return $? ;;
     # 定位节点启动与定位收敛是两件事。App 通过状态接口观察 TRACKING，
     # 运动与作业接口会在定位未就绪时拒绝执行。
     loc) return 0 ;;
@@ -329,7 +427,6 @@ net_check() {
   if [ -n "$busy" ]; then c_warn "! Livox 端口已被占用（另一个驱动没退出？）"; echo "$busy"; else c_ok "✔ Livox 端口空闲"; fi
   local procs; procs=$(pgrep -af 'livox_ros_driver2_node|fastlio_mapping|lio_bridge|relocalization' || true)
   [ -n "$procs" ] && { c_warn "! 残留进程："; echo "$procs"; }
-  echo "DDS: RMW=${RMW_IMPLEMENTATION:-default} ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0} ROS_LOCALHOST_ONLY=${ROS_LOCALHOST_ONLY:-0}"
 }
 
 status() {
@@ -337,7 +434,7 @@ status() {
   ros_nodes=$(timeout 12 ros2 node list --no-daemon --spin-time 1 2>/dev/null || true)
   if [ "${1:-}" = --plain ]; then
     for m in "${KNOWN[@]}"; do
-      if is_running "$m" || { [[ "$m" =~ ^(tf|sim|chassis|lidar)$ ]] && module_running_in_nodes "$m" "$ros_nodes"; }; then
+      if is_running "$m" || { [[ "$m" =~ ^(tf|chassis|lidar)$ ]] && module_running_in_nodes "$m" "$ros_nodes"; }; then
         printf '%s\n' "$m"
       fi
     done
@@ -345,7 +442,7 @@ status() {
   fi
   printf '%-9s %-8s %s\n' 模块 状态 日志
   for m in "${KNOWN[@]}"; do
-    if is_running "$m" || { [[ "$m" =~ ^(tf|sim|chassis|lidar)$ ]] && module_running_in_nodes "$m" "$ros_nodes"; }; then
+    if is_running "$m" || { [[ "$m" =~ ^(tf|chassis|lidar)$ ]] && module_running_in_nodes "$m" "$ros_nodes"; }; then
       if is_running "$m"; then
         printf '%-9s \033[32m%-8s\033[0m %s\n' "$m" running "$(logfile "$m")"
       else
@@ -363,8 +460,72 @@ rotate_logs() {
   fi
 }
 
+# 各模块可能留下的进程关键字（clean 用；pkill -f 按 ERE 匹配命令行）
+module_procs() {
+  case "$1" in
+    bridge)  echo 'app_bridge' ;;
+    tf)      echo 'robot_state_publisher|description.launch.py' ;;
+    chassis) echo 'chassis_node|grinder_remote' ;;
+    lidar)   echo 'livox_ros_driver2' ;;
+    lio|lio_map) echo 'fastlio_mapping|sim_lio|lio_bridge' ;;
+    loc)     echo 'relocalization|ground_truth_localizer|map_server|lifecycle_manager' ;;
+    nav)     echo 'controller_server|planner_server|bt_navigator|behavior_server|waypoint_follower|velocity_smoother|collision_monitor|nav2' ;;
+    safety)  echo 'twist_mux|goal_hold|speed_manager|safety_guard' ;;
+    app)     echo 'mission_manager|coverage_node' ;;
+    rviz)    echo 'rviz2' ;;
+  esac
+}
+
+# 整机恢复：pid 文件丢了、旧会话残留还在时，stop 是够不着的（它只认 pid 文件）。
+# 这里先按 pid 文件正常停，再按进程名兜底，最后复核 ROS 图与 App 端口。
+clean_all() {
+  local m pat hit left
+  local port="${APP_BRIDGE_PORT:-8000}"
+  echo "1/3 停止本脚本管理的模块"
+  for ((i=${#KNOWN[@]}-1; i>=0; i--)); do stop_mod "${KNOWN[$i]}"; done
+  echo "2/3 清理不在 pid 文件里的残留进程"
+  for m in "${KNOWN[@]}"; do
+    pat=$(module_procs "$m"); [ -z "$pat" ] && continue
+    hit=$(pgrep -f -- "$pat" 2>/dev/null | tr '\n' ' ' || true)
+    [ -z "$hit" ] && continue
+    c_warn "[$m] 残留进程: $hit"
+  done
+  for m in "${KNOWN[@]}"; do
+    pat=$(module_procs "$m"); [ -z "$pat" ] && continue
+    pkill -TERM -f -- "$pat" 2>/dev/null
+  done
+  sleep 2
+  for m in "${KNOWN[@]}"; do
+    pat=$(module_procs "$m"); [ -z "$pat" ] && continue
+    pkill -KILL -f -- "$pat" 2>/dev/null
+  done
+  echo "3/3 复核"
+  left=$(timeout 12 ros2 node list --no-daemon --spin-time 1 2>/dev/null || true)
+  if [ -n "$left" ]; then
+    c_warn "仍有 ROS 节点存活（可能不属于本栈，或用了别的 domain/RMW）："
+    printf '%s\n' "$left" | sed 's/^/    /'
+  else
+    c_ok "ROS 图已清空"
+  fi
+  if ss -ltnH "sport = :$port" 2>/dev/null | grep -q .; then
+    c_warn "端口 $port 仍被占用："
+    ss -ltnp 2>/dev/null | grep -E "[:.]$port[[:space:]]" | sed 's/^/    /'
+  else
+    c_ok "端口 $port 空闲"
+  fi
+}
+
 start_seq() {
-  local m code was_running
+  local m code was_running x loc_active=0
+  # 每次启栈打一行环境，出问题时第一眼就能确认跑在哪张图上（domain 不对是"看不见彼此"的头号原因）。
+  # 本轮是否带定位：决定 lio_bridge 要不要让出 map->odom / global_pose / map。
+  for x in "$@"; do [ "$x" = loc ] && loc_active=1; done
+  is_running loc && loc_active=1
+  # 无图时 loc 会被 start_mod 跳过：这时必须让 lio 自己发 map->odom / global_pose /
+  # /map，否则既没有定位、也没有地图，导航直接空转。
+  if [ "$loc_active" = 1 ] && [ "$MAP_AVAILABLE" != true ]; then loc_active=0; fi
+  if [ "$loc_active" = 1 ]; then export RS_LIO_LOCALIZATION_ACTIVE=true
+  else unset RS_LIO_LOCALIZATION_ACTIVE; fi
   for m in "$@"; do
     was_running=0
     if is_running "$m"; then was_running=1; fi
@@ -387,7 +548,7 @@ case "$cmd" in
     ;;
 esac
 case "$cmd" in
-  start|system|mapping|stop|restart)
+  start|system|mapping|stop|restart|clean)
     exec 9>"$LOG_ROOT/.robot.lock"
     flock -w 240 9 || { c_err "robot.sh 正在执行其它启停操作"; exit 1; }
     ;;
@@ -396,15 +557,26 @@ case "$cmd" in
   start|system|mapping|restart|net) configure_modules ;;
 esac
 case "$cmd" in
-  start)   if [ $# -eq 0 ]; then rotate_logs; start_seq "${ALL_NAV[@]}"; else start_seq "$@"; fi ;;
+  # 带 loc 的启动（含 App 传的模块列表）都打一行"用哪张图"，便于从接口回显里定位问题
+  start)   if [ $# -eq 0 ]; then print_map; rotate_logs; start_seq "${ALL_NAV[@]}"
+           else case " $* " in *" loc "*) print_map ;; esac; start_seq "$@"; fi ;;
   system)  rotate_logs; SYSTEM_STARTUP=true; start_seq "${SYSTEM_MODULES[@]}" ;;
-  mapping) rotate_logs; start_seq "${ALL_MAP[@]}" || exit $?
-           echo "建图中。保存: ros2 service call /save_map std_srvs/srv/Trigger   停止: $0 stop" ;;
+  mapping)
+    # 建图必须从空点云开始：FAST-LIO 的体素地图、lio_bridge 的八叉树和轨迹都在进程内存里，
+    # 不重启就会把上一轮（以及导航时）的点云一起叠进新图；loc 还会把旧图的 /map 发出来。
+    stop_mod nav; stop_mod loc; stop_mod lio
+    rotate_logs; print_map
+    start_seq "${ALL_MAP[@]}" || exit $?
+    # 会话标记：App 的 /slam/status、/mode、ws 据此判断"在建图"（停止时删掉）
+    [ -n "$LOG_ROOT" ] && printf '{"started":"%s","prev":[]}' "$(date -Iseconds)" > "$LOG_ROOT/mapping.session"
+    echo "建图中（已清空上一轮点云）。保存: ros2 service call /save_map std_srvs/srv/Trigger   停止: $0 stop" ;;
   stop)    if [ $# -eq 0 ]; then for ((i=${#KNOWN[@]}-1; i>=0; i--)); do stop_mod "${KNOWN[$i]}"; done
-           else for m in "$@"; do stop_mod "$m"; done; fi ;;
+           else for m in "$@"; do stop_mod "$m"; done; fi
+           rm -f "$LOG_ROOT/mapping.session" ;;
   restart) for m in "$@"; do stop_mod "$m"; start_seq "$m" || exit $?; done ;;
   status)  status "$@" ;;
   log)     tail -n 200 -f "$(logfile "${1:?用法: $0 log 模块}")" ;;
   net)     net_check ;;
-  *)       sed -n '2,15p' "$0" ;;
+  clean)   clean_all ;;
+  *)       sed -n '2,16p' "$0" ;;
 esac

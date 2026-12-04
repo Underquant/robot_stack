@@ -29,6 +29,7 @@ from geometry_msgs.msg import Twist
 from .. import map_store as ms
 from ..msg_convert import localization_status_to_dict, pose_stamped_to_dict
 from ..ros_bridge import ros_bridge
+from . import mapping
 from .chassis import _SPEED_LIMIT_ANGULAR, _SPEED_LIMIT_LINEAR  # 与 HTTP /move 同一限速
 
 router = APIRouter()
@@ -80,7 +81,8 @@ def _build_status() -> dict:
     xy = {'x': pose['x'], 'y': pose['y'], 'yaw': pose['yaw'], 'yaw_deg': pose['yaw_deg']} \
         if pose else {'x': 0.0, 'y': 0.0, 'yaw': 0.0, 'yaw_deg': 0.0}
     server_online = ros_bridge.node.mapping_online()
-    is_mapping = server_online or 'mapping' in mode.lower() or 'mapping' in nav_state.lower()
+    # "在建图"看会话标记，不看 /save_map 在不在线（导航时它也在线，会把 App 卡在建图页）
+    is_mapping = mapping.is_mapping()
     sel = ms.selected() or ''
     estop = bool(getattr(ch, 'estop_pressed', False)) if ch is not None else False
     loc_ok = loc_state.upper() == 'TRACKING'
@@ -119,7 +121,8 @@ def _build_status() -> dict:
         },
         'selected_map': sel,
         'selected_map_display_name': sel,
-        'origin_required': not loc_ok,
+        # 建图时没有定位节点，别让 App 一直弹"请设置初始位姿"
+        'origin_required': (not loc_ok) and not is_mapping,
         'estop_active': estop,
         'map_view_yaw_deg': 0.0,
         'vfd': {

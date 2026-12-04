@@ -1,9 +1,31 @@
-"""Bridge the ROS occupancy grid and save service to the Android SLAM API."""
+"""Bridge the ROS occupancy grid and save service to the Android SLAM API.
+
+建图是一次"会话"，不是常驻状态：
+  lio 一直以 mapping:=true 跑（建图能力常驻），但它的 FAST-LIO 体素地图、lio_bridge 的
+  八叉树和轨迹全在进程内存里，只要不重启就会一直往上叠——上一轮建图/上一张图留下
+  的点云会混进新图，App 里看到的 /map 还是 map_server 加载的旧栅格。所以：
+
+  请求建图 POST /slam/start
+      1) 停 loc（relocalization + map_server 挂着上一张图的 PCD/YAML）与 nav（Nav2 用旧静态图）
+      2) 重启 lio：进程级清零，新图从空开始
+      3) 写会话标记 $RS_LOG_ROOT/mapping.session（/slam/status、/mode、ws 都以它为准）
+  结束建图 POST /slam/stop?save=true
+      /save_map 导出 → 选中新图 → 重启 lio 让出 /map、loc 加载新图、恢复 nav
+  取消建图 POST /slam/stop 或 /slam/cancel
+      丢弃本次点云 → 同样的切回流程，loc 重新加载地图库里原来那张图
+
+会话标记是文件而不是内存变量：bridge 重启后 App 仍然知道"在建图中"，robot.sh 停栈时
+也会顺手删掉它。
+"""
 import asyncio
+import json
+import os
+from datetime import datetime
 from pathlib import Path
 from subprocess import TimeoutExpired
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 
 from .. import map_store as ms
 from ..grid_map import from_ros
@@ -14,13 +36,53 @@ from . import system
 router = APIRouter(prefix='/api/v1/slam')
 _save_status = {}
 _save_task = None
+_saving = False      # 只在真正调用 /save_map 期间为 True；切栈（重启 lio/loc）不算"保存中"
 
 
-def _set_save_status(*, saving=False, map_name='', error=''):
+def _set_save_status(*, saving=False, map_name='', error='', warning=''):
     _save_status.update(saving=saving, saved=bool(map_name and not saving and not error),
-                        failed=bool(error), map_name=map_name, error=error)
+                        failed=bool(error), map_name=map_name, error=error, warning=warning)
 
 
+# ───────────────────────────────────────────────── 建图会话标记 ─────────────────────────────────────────────────
+def session_path() -> str:
+    root = os.environ.get('RS_LOG_ROOT') or os.path.expanduser('~/robot_logs')
+    return os.path.join(root, 'mapping.session')
+
+
+def _read_session() -> dict:
+    try:
+        with open(session_path(), encoding='utf-8') as stream:
+            data = json.load(stream)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_session(prev, map_before=''):
+    try:
+        path = Path(session_path())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'started': datetime.now().isoformat(timespec='seconds'),
+                                    'prev': list(prev), 'map_before': map_before or ''},
+                                   ensure_ascii=False), encoding='utf-8')
+    except OSError:
+        pass
+
+
+def clear_session():
+    try:
+        os.remove(session_path())
+    except OSError:
+        pass
+
+
+def is_mapping() -> bool:
+    """当前是否处于一次建图会话（请求建图后、结束/取消前）。"""
+    return os.path.isfile(session_path())
+
+
+# ───────────────────────────────────────────────── 栅格缓存 ─────────────────────────────────────────────────
 def clear_grid():
     ros_bridge.node.clear_grid()
 
@@ -31,29 +93,123 @@ def reset():
 
 
 def is_saving():
+    """真正在写地图（system._change 用这个拦"保存中不许动 lio/lidar"）。"""
+    return _saving
+
+
+def save_in_progress():
     return _save_task is not None and not _save_task.done()
 
 
 _set_save_status()
 
 
+# ───────────────────────────────────────────────── 内部：robot.sh 调用 ─────────────────────────────────────────────────
+async def _op(command, modules, timeout=600):
+    """调一次 robot.sh 的 start/stop/restart，失败时抛 RuntimeError（带 robot.sh 的报错）。"""
+    result = await system._change(command, list(dict.fromkeys(modules)), timeout)
+    if isinstance(result, JSONResponse):
+        try:
+            detail = json.loads(bytes(result.body).decode('utf-8')).get('message', '')
+        except (ValueError, AttributeError):
+            detail = ''
+        raise RuntimeError(detail or f'{command} {modules} 失败')
+    return result
+
+
+async def _running():
+    try:
+        return await asyncio.to_thread(system.running_modules)
+    except (OSError, TimeoutExpired):
+        return []
+
+
+# ───────────────────────────────────────────────── 开始建图 ─────────────────────────────────────────────────
+async def begin():
+    if is_mapping():
+        return ok_result({'is_mapping': True, 'started': _read_session().get('started', '')},
+                         '已在建图模式')
+    mods = await _running()
+    prev = [m for m in ('nav', 'loc') if m in mods]
+    map_before = ms.selected() or ''
+    try:
+        if prev:
+            # 先停 loc/nav：relocalization 的 PCD、map_server 的 YAML、Nav2 的静态图都是旧的
+            await _op('stop', prev, 300)
+        missing = [m for m in system.MAP_MODULES if m not in mods]
+        if missing:
+            await _op('start', missing, 600)          # 冷启动：缺的模块补起来（含 lio 时是全新进程）
+        # lio 有个兼容别名 lio_map（同一套常驻 LIO，只是启动时用的名字不同，见 robot.sh
+        # mod_cmds 的 lio|lio_map 分支）；如果当前是用 lio_map 这个名字在跑，必须按这个
+        # 名字去 restart，否则 robot.sh 的 start_mod 会因为"看到 lio_map 已经在跑"而把
+        # 对 lio 的 restart 当成空操作，点云根本没有被清零（见 start_mod 里 lio/lio_map
+        # 互相跳过的那两段）。
+        running_lio_alias = next((m for m in ('lio', 'lio_map') if m in mods), None)
+        if running_lio_alias:
+            # 常驻 lio（或其别名）必须重启才会丢掉累积的点云；只有它本来就在跑时才需要这一步。
+            await _op('restart', [running_lio_alias], 600)
+    except RuntimeError as error:
+        return system._err(f'建图启动失败: {error}', 500)
+    clear_grid()
+    _write_session(prev, map_before)
+    return ok_result({'is_mapping': True, 'stopped': prev, 'cleared': ['lio'],
+                      'selected_map': ms.selected()},
+                     '已清空上一轮点云与旧图，开始建图')
+
+
+# ───────────────────────────────────────────────── 结束/取消：切回导航形态 ─────────────────────────────────────────────────
+async def _to_navigation():
+    """把栈从"建图"切回"定位 + 导航"。
+
+    地图库里有图才起 loc；有图就把 nav 也拉起来（结束建图的目的就是能用这张新图导航，
+    不依赖"建图前 nav 是否在跑"）。返回 (是否成功, 警告信息)。
+    """
+    have_map = bool(ms.selected())
+    target = ['lio', 'loc'] if have_map else ['lio']
+    try:
+        # loc 不在跑时 system._change 会先重启 lio，让它按"有定位"的配置启动
+        # （让出 /map 与 global_pose，交给 map_server/relocalization）。
+        await _op('start', target, 600)
+    except RuntimeError as error:
+        return False, str(error)
+    finally:
+        clear_grid()
+        clear_session()
+    warning = ''
+    if have_map:
+        await asyncio.sleep(2.0)   # 等 map_server 把 /map 发出来，Nav2 静态层才不至于超时
+        try:
+            await _op('start', ['nav'], 300)
+        except RuntimeError as error:
+            warning = f'定位已切回导航，但 nav 启动失败: {error}'
+    return True, warning
+
+
+# ───────────────────────────────────────────────── 路由 ─────────────────────────────────────────────────
 @router.get('/status')
 async def slam_status():
-    active = 'lio_map' in await asyncio.to_thread(system.running_modules)
+    # 建图能力常驻在 lio（mapping:=true），但"在建图"由会话标记决定，
+    # 不能拿 /save_map 在不在线当判据——它导航时也在线。
     online = ros_bridge.node.mapping_online()
-    return ok_result({'available': True, 'is_mapping': active or online,
-                      'server_online': online, 'map_save_path': ms.maps_dir()})
+    session = _read_session()
+    return ok_result({'available': True, 'is_mapping': is_mapping(), 'server_online': online,
+                      'started': session.get('started', ''), 'map_save_path': ms.maps_dir()})
 
 
 @router.post('/start')
 async def slam_start():
-    return await system.start({'mode': 'mapping'})
+    return await begin()
 
 
 async def _save(name, stop_after):
+    global _saving
     saved_name = ''
     try:
-        ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'save_map', 60.0)
+        _saving = True
+        try:
+            ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'save_map', 60.0)
+        finally:
+            _saving = False
         if not ok:
             raise ValueError(message)
         path = Path(message).resolve()
@@ -66,27 +222,33 @@ async def _save(name, stop_after):
             ms.rename(saved_name, name)
             saved_name = name
         ms.select(saved_name)
-        if stop_after:
-            async with system._lock:
-                code, output = await asyncio.to_thread(system._run, ['stop', 'lio_map'], 120)
-                if code:
-                    raise ValueError(output or '停止建图失败')
-                clear_grid()
-        _set_save_status(map_name=saved_name)
+        # lio 现在同时承担定位/导航输入，保存后不停止它；只清掉桥接侧的旧栅格缓存。
+        clear_grid()
+        # 带 stop_after 时不在这里报"已保存"：切回导航还要重启 lio/loc/nav，
+        # App 看到 saved=true 就以为整个动作结束了，会在中途读到"还在建图"。
+        if not stop_after:
+            _set_save_status(map_name=saved_name)
     except (OSError, ValueError, RuntimeError, TimeoutExpired) as error:
         _set_save_status(map_name=saved_name, error=str(error))
+        return
+    if stop_after:
+        # 切回导航会重启 lio，system._change 会调 reset() 把保存状态清掉，
+        # 所以这里在切换完成后重新写一次，App 轮询 /save/status 才不会看到"没保存"。
+        ok, detail = await _to_navigation()
+        warning = detail if ok else f'地图已保存，但切回导航失败: {detail}'
+        _set_save_status(map_name=saved_name, warning=warning)
 
 
 async def _queue_save(name, stop_after=False):
     global _save_task
 
     async with system._lock:
-        if is_saving():
+        if save_in_progress():
             return system._err('地图正在保存', 409)
         if name is not None and (not ms.valid_name(name) or ms.exists(name)):
             return system._err('地图名称无效或已存在')
-        if stop_after and 'lio_map' not in await asyncio.to_thread(system.running_modules):
-            return system._err('建图由外部 launch 管理，请在对应进程停止', 409)
+        if stop_after and 'lio' not in await _running():
+            return system._err('建图由外部 launch 管理（lio 不在 robot.sh 管理下），请在对应进程停止', 409)
         if not ros_bridge.node.mapping_online():
             return system._err('建图尚未就绪，/save_map 不可用', 409)
         _set_save_status(saving=True, map_name=name or '')
@@ -94,15 +256,28 @@ async def _queue_save(name, stop_after=False):
     return ok_result({'map_name': name or ''}, '已开始保存地图')
 
 
+async def _cancel():
+    if save_in_progress():
+        return system._err('地图正在保存', 409)
+    if not is_mapping():
+        return ok_result({'is_mapping': False}, '当前不在建图模式')
+    ok, detail = await _to_navigation()
+    if not ok:
+        return system._err(f'取消建图失败: {detail}', 500)
+    _set_save_status(warning=detail)
+    return ok_result({'is_mapping': False, 'warning': detail}, '已取消建图，本次点云已丢弃')
+
+
 @router.post('/stop')
-async def slam_stop(background_tasks: BackgroundTasks, save: bool = False):
+async def slam_stop(save: bool = False, name: str | None = None):
     if save:
-        return await _queue_save(None, stop_after=True)
-    if (ros_bridge.node.mapping_online()
-            and 'lio_map' not in await asyncio.to_thread(system.running_modules)):
-        return system._err('建图由外部 launch 管理，请在对应进程停止', 409)
-    # system.stop 首位是 FastAPI 注入的 BackgroundTasks，data 需关键字传入。
-    return await system.stop(background_tasks, {'modules': ['lio_map']})
+        return await _queue_save(name, stop_after=True)
+    return await _cancel()
+
+
+@router.post('/cancel')
+async def slam_cancel():
+    return await _cancel()
 
 
 @router.post('/save')

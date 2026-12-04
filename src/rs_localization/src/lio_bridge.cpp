@@ -38,6 +38,10 @@ public:
   LioBridge()
   : Node("lio_bridge"),
     mapping_(declare_parameter("mapping", false)),
+    // 常驻建图模式下与 loc 同启时置 false：map->odom 与 /global_pose 由定位节点负责，
+    // 这里只保留里程计、配准点云和栅格地图累积（save_map 仍可用）。
+    publish_global_pose_(declare_parameter("publish_global_pose", true)),
+    publish_grid_(declare_parameter("publish_grid", true)),
     imu_frame_(declare_parameter("imu_frame", "imu_link")),
     base_frame_(declare_parameter("base_frame", "base_footprint")),
     odom_at_imu_(declare_parameter("odom_at_imu", false)),
@@ -73,8 +77,10 @@ public:
         throw std::invalid_argument("preview_period must be finite and nonnegative");
       }
       const auto map_qos = rclcpp::QoS(1).reliable().transient_local();
-      grid_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("map", map_qos);
-      cloud_pub_ = create_publisher<Scan>("global_map_cloud", map_qos);
+      if (publish_grid_) {
+        grid_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("map", map_qos);
+        cloud_pub_ = create_publisher<Scan>("global_map_cloud", map_qos);
+      }
       if (preview_period > 0.0) {
         preview_timer_ = create_wall_timer(std::chrono::duration<double>(preview_period), [this] {
           if (map_dirty_) {
@@ -142,12 +148,14 @@ private:
     broadcaster_.sendTransform(stamped_transform(odom_from_base, stamp, "odom", base_frame_));
     odom_pub_->publish(odometry);
     if (mapping_) {
-      broadcaster_.sendTransform(stamped_transform(Eigen::Isometry3d::Identity(), stamp, "map", "odom"));
       geometry_msgs::msg::PoseStamped pose;
       pose.header = odometry.header;
       pose.header.frame_id = "map";
       pose.pose = odometry.pose.pose;
-      pose_pub_->publish(pose);
+      if (publish_global_pose_) {
+        broadcaster_.sendTransform(stamped_transform(Eigen::Isometry3d::Identity(), stamp, "map", "odom"));
+        pose_pub_->publish(pose);
+      }
       robot_path_->append(pose);
     }
   }
@@ -239,6 +247,9 @@ private:
 
   void publish_snapshot(const Cloud & cloud, const nav_msgs::msg::OccupancyGrid & grid)
   {
+    if (!publish_grid_ || !grid_pub_ || !cloud_pub_) {
+      return;
+    }
     Scan message;
     pcl::toROSMsg(cloud, message);
     message.header = grid.header;
@@ -309,7 +320,7 @@ private:
     }
   }
 
-  bool mapping_;
+  bool mapping_, publish_global_pose_, publish_grid_;
   std::string imu_frame_, base_frame_;
   bool odom_at_imu_;
   std::string map_path_;

@@ -41,13 +41,14 @@ async def get_status():
 
 @router.get('/mode')
 async def get_mode():
-    """robot_stack 没有统一的"顶层模式"话题——当前处于建图还是导航由跑哪个
-    launch 文件决定，不是运行时可读写的状态。这里把能反映"当前在做什么"的信号
-    拼成一个近似值，供 App 展示用；不支持 POST 切换（见下方 set_mode）。"""
+    """当前模式：建图由 /slam/start 的会话标记决定（lio 的 /save_map 一直在线，
+    不能拿它当判据，否则导航时也会报 mapping）；其余按 coverage/nav 状态推断。"""
+    from . import mapping
+
     node = ros_bridge.node
     cov = node.get_latest('coverage/state', max_age=5.0)
     nav_state = node.get_latest('system/navigation_state', max_age=10.0)
-    if node.mapping_online():
+    if mapping.is_mapping():
         mode = 'mapping'
     elif cov and cov[0].data == 'RUNNING':
         mode = 'region_grinding'
@@ -55,7 +56,7 @@ async def get_mode():
         mode = 'navigation'
     else:
         mode = 'idle'
-    return ok_result({'mode': mode, 'note': 'robot_stack 无运行时可切换的顶层模式话题，此为推断值'})
+    return ok_result({'mode': mode})
 
 
 @router.post('/mode')

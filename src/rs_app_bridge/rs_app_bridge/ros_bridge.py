@@ -196,10 +196,12 @@ class AppBridgeNode(Node):
         status = self.get_latest('localization/status', max_age=2.0)
         state = self.get_latest('localization/state', max_age=2.0)
         ready = self.get_latest('localization/ready', max_age=2.0)
-        pose = self.get_latest('global_pose', max_age=2.0)
         state_name = status[0].state if status else (state[0].data if state else '')
         is_ready = bool(ready and ready[0].data) or bool(status and status[0].ready)
-        if state_name != 'TRACKING' or not is_ready or pose is None:
+        # status.ready=true 的语义就是"已有有效位姿"。不再把 /global_pose 的缓存
+        # 新鲜度作为硬门槛：DDS 发现偶发延迟时它会误判，导致 App 明明 TRACKING 却
+        # 一直提示"定位未就绪"。位姿展示仍由 /global_pose 缓存负责。
+        if state_name != 'TRACKING' or not is_ready:
             return False, '定位未就绪，请先启动定位并等待 TRACKING 与有效位姿'
         return True, '定位已就绪'
 
