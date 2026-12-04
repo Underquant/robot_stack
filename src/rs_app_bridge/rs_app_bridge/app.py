@@ -1,7 +1,8 @@
 """FastAPI 应用入口：生命周期里启动/停止 ROS 桥接节点，挂载各业务模块的路由。
 
 装配：登录（auth）、地图库（maps）、进程管理（system，包装 robot.sh）、
-以及驱动 ROS 的各路由。tasks/statistics/log/camera/wifi 等纯业务模块仍不在本包。
+机器人基本信息（robot，读 config/config.yaml）以及驱动 ROS 的各路由。
+tasks/statistics/log/camera/wifi 等纯业务模块仍不在本包。
 """
 from contextlib import asynccontextmanager
 
@@ -15,7 +16,7 @@ from .response import err_result, ok_result
 from .auth_store import store
 from .ros_bridge import ros_bridge
 from .routes import (auth, calib, chassis, maps, mapping, localization, navigation, region,
-                     status, system, ws)
+                     robot, status, system, ws)
 
 
 @asynccontextmanager
@@ -31,7 +32,7 @@ async def lifespan(_app: FastAPI):
 def create_app() -> FastAPI:
     app = FastAPI(title='robot_stack App Bridge', version='0.1.0', lifespan=lifespan)
     for module in (auth, maps, system, mapping, localization, navigation, region, status, ws,
-                   chassis, calib):
+                   chassis, calib, robot):
         app.include_router(module.router)
 
     # 错误统一成 {"status":"error","message":...}（乙方 GlobalExceptionHandler 同口径），

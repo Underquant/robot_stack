@@ -155,7 +155,22 @@ async def delete(name: str):
         return bad
     from .system import running_modules
     if ms.selected() == name and {'lio', 'loc', 'nav'}.intersection(await asyncio.to_thread(running_modules)):
-        return _err('该地图正被运行中的栈使用，请先停止再删除', 409)
+        # 当前地图被运行中的定位/导航栈占用时，不再直接拒绝：若还有别的地图，
+        # 先把"当前选中"切到最新的一张再删。运行中的栈仍持有旧地图文件（启动时
+        # 传入的 PCD/YAML 不会热切换），所以回包里提示需要重启栈才会用上新地图。
+        others = [m for m in await asyncio.to_thread(ms.list_maps) if m['name'] != name]
+        if not others:
+            return _err('该地图正被运行中的栈使用，且没有其他地图可切换，请先停止再删除', 409)
+        latest = max(others, key=lambda m: (m.get('modified') or 0, m['name']))['name']
+
+        def _switch_then_delete():
+            ms.select(latest)
+            ms.delete(name)
+
+        await asyncio.to_thread(_switch_then_delete)
+        return ok_result({'selected': latest},
+                         f'已切换到最新地图 {latest} 并删除 {name}；'
+                         '运行中的定位/导航栈需重启后才会使用新地图')
     await asyncio.to_thread(ms.delete, name)
     return ok_result({}, '已删除')
 
@@ -302,3 +317,18 @@ async def areas_delete(map_name: str | None = None, area_id: str | None = None,
     areas.pop(idx)
     ms.set_areas(map_name, areas)
     return ok_result({}, '分区已删除')
+
+
+# App 按 api-usage.md 10.3/10.4 调 /map/areas/{id}（id 在路径上）；本模块原实现
+# 只收 /map/areas?area_id=...，App 因此拿到 404。这里加路径参数形式的兼容入口，
+# 两种形状共用同一处理逻辑，id 以路径为准。
+@router.put('/map/areas/{area_id}')
+async def areas_update_by_path(area_id: str, map_name: str | None = None,
+                               data: dict = Body(default={})):
+    return await areas_update(map_name=map_name, area_id=area_id, data=data)
+
+
+@router.delete('/map/areas/{area_id}')
+async def areas_delete_by_path(area_id: str, map_name: str | None = None,
+                               data: dict = Body(default={})):
+    return await areas_delete(map_name=map_name, area_id=area_id, data=data)

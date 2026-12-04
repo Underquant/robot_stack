@@ -1,0 +1,63 @@
+# 另注（与「换型号」无关，但同属易丢信息）：`Ros2/livox` 是「官方 CommonLivox/livox03
+# + 本地定制」的混合树，livox03 为官方原样**不得改动**；从它同步更新时必须保留下列本地
+# 定制，否则会被官方内容覆盖（路径相对 `Ros2/livox/`）：
+#   配置 6 处：ws_livox/src/livox_ros_driver2/config/MID360_config.json、MID360s_config.json
+#     （车机 IP 192.168.3.x）；ws_livox/src/FAST_LIO_ROS2/config/mid360.yaml
+#     （lid_topic=/cloud_tilt_corrected）；Livox-SDK2/samples/logger/mid360_config.json、
+#     mid360s_config.json（主机 IP）；ws_livox/src/livox_ros_driver2/launch_ROS2/
+#     rviz_MID360_launch.py（xfer_format=1）
+#   代码 1 处：ws_livox/src/livox_ros_driver2/src/comm/pub_handler.cpp 的 line_num 分支含
+#     kLivoxLidarTypeMid360l（官方缺此分支，覆盖回去会让 Mid-360L 点云 line 恒为 0）
+#   仅本仓有：ws_livox/src/livox_ros_driver2/package.xml（上游以 .gitignore 排除，
+#     官方树里没有），ROS2 构建必需，同步时勿删
+#
+# 雷达型号表 —— **与机型无关**，按台装配决定，由 config/config.yaml 的 lidar_type 引用
+# （留空/未写则该键取默认值 mid360s，见 sbRos/config/__init__.py）
+#
+# 「雷达型号」在本项目里等价于一对**文件名**（launch 文件名, config 文件名）：
+# livox_ros_driver2 自带的 msg_<型号>_launch.py 除「指向哪个 config 文件」那一行外
+# 逐字节相同（xfer_format=1 / multi_topic=0 / publish_freq=10.0 / output_type=0 /
+# frame_id='livox_frame'），所以换型号只换这两个文件名，
+# 不动驱动源码、不重编。
+#
+# **雷达 IP 不在本表**：它跟型号无关 —— 同一型号装在不同车上，雷达 IP 可以不同，
+# 属「每台各自」的现场配置，放 config/config.yaml 的 lidar_ip。
+# 本表是**随包分发的出厂固定内容**（install.sh 整目录覆盖 / update.sh 每次以包内为准重铺），
+# 把每台不同的值塞进来，等于每次升级都把现场改好的 IP 冲掉。
+#
+# 换型号时另有一处**必须人工核对**（当前无代码消费，故不设键，只在此记录）：
+#   config 里的 host_net_info 结构随型号变：
+#     MID360   扁平对象 {cmd_data_ip, cmd_data_port, push_msg_ip, …}
+#     MID360s  数组     [{host_ip, cmd_data_port, push_msg_port, …}]
+#     MID360l  数组     [{host_ip, cmd_data_port, push_msg_port, …}]（同 MID360s）
+#   现在 app/services/lidar_apply.py 只改 lidar_configs[0]、不碰 host_net_info，
+#   故换型号不受影响；将来要下发 host IP 时必须按型号分支。
+#   同时 host_net_info 里的本机 IP 必须与本机雷达网口（eth1）同网段。
+#
+# 换型号时还有一处硬编码**有代码消费**（与上面 host_net_info 那处不同，那处目前无代码消费），
+# 必须一并改：Fast-LIO 的配置文件名不在本表，是写死的，且 FAST_LIO_ROS2/config/ 下
+# 只有 avia / horizon / mid360 / ouster64 / velodyne 五个，没有 mid360s.yaml：
+#   sbRosPackage/robot_actions/robot_actions/protocol.py 的
+#   FAST_LIO_LAUNCH_FALLBACK（由 fast_lio_launch() 返回，仅在 start.sh 派生的
+#   ros_ws/params/fast_lio.yaml 不存在时使用）
+#     = "ros2 launch fast_lio mapping.launch.py config_file:=mid360.yaml"
+# 当前 mid360 / mid360s / mid360l 共用 mid360.yaml —— 驱动里三者同协议、同消息结构，Fast-LIO 的
+# 参数照样适用，故无影响；将来加 HAP / AVIA2 时必须一并改，否则驱动切了型号、Fast-LIO
+# 还按 mid360 的 scan_line / lidar_type 跑，出的是**静默的错误地图**。
+# 该文件属 Cython 保护包（deploy/cython_build.py 的 ROS_PROTECTED_PKGS），改它要走
+# colcon build + 上车 Cython 编译；本表是 config/ 下的数据文件，走 install/update 即可，
+# 两者上线成本差一个量级 —— 故选在本表注释里备忘，而不是把它也提升成配置项。
+#
+# 新增型号：在本表加一项即可，驱动侧切换不用改代码（Fast-LIO 侧见上）。
+
+mid360:
+  launch: msg_MID360_launch.py
+  config: MID360_config.json
+
+mid360s:
+  launch: msg_MID360s_launch.py
+  config: MID360s_config.json
+
+mid360l:
+  launch: msg_MID360l_launch.py
+  config: MID360l_config.json

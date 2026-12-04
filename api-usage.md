@@ -1,0 +1,1502 @@
+# 洛科智能 App 服务端接口调用文档
+
+> 本文档基于当前工程源码整理，覆盖 App 对车机服务端（FastAPI）发起的全部 HTTP 接口与 WebSocket 通信。
+> 每个接口写明：调用方法、路径、客户端函数、请求参数、响应字段、调用页面，并尽量给出请求/响应示例。
+>
+> 接口封装目录：`common/api/robot-http/`、`common/api/robot-ws/`
+> 地图接口的协议细节另见 [map-api.md](./map-api.md)。
+
+---
+
+## 0. 快速索引（按功能找接口）
+
+| 功能 | 方法 | 路径 | 关键参数 | 说明 |
+|---|---|---|---|---|
+| **开灯 / 关灯（灯光）** | POST | `/aux/control` | `device="light"`、`on=true/false` | 见 [5.3 灯光控制](#53-post-auxcontrol--灯光控制) |
+| **喷淋 / 洒水** | POST | `/aux/control` | `device="water"`、`on=true/false` | 见 5.4 |
+| **风机** | POST | `/aux/control` | `device="fan"`、`on=true/false` | 见 5.5 |
+| **打磨升降（辅助）** | POST | `/aux/control` | `device="grind_lift"`、`on=true/false` | 见 5.6 |
+| **升降控制（实际使用）** | WS | `ws://.../ws` | `action="lift"`、`cmd=0/1/2` | 见 13.2 |
+| **磨盘启停** | POST | `/vfd/cmd` | `cmd="fwd"/"stop"` | 见 5.2 |
+| **磨盘转速** | POST | `/vfd/speed` | `speed=0~1800` | 见 5.1 |
+| 登录 | POST | `/auth/login` | `username`、`password(MD5)` | 见 3.1 |
+| 退出 | POST | `/auth/logout` | 无 | 见 3.2 |
+| 当前用户 | GET | `/auth/me` | 无 | 见 3.3 |
+| 修改密码 | PUT | `/auth/password` | `old_password`、`new_password`（均 MD5） | 见 3.4 |
+| 管理口令校验 | POST | `/auth/verify-safety` | `password(MD5)` | 见 3.5 |
+| 用户列表 | GET | `/auth/users` | 无 | 见 3.6 |
+| 新增用户 | POST | `/auth/users` | `username`、`password(MD5)`、`nickname`、`role` | 见 3.7 |
+| 修改用户 | PUT | `/auth/users/{id}` | `role`/`nickname`/`password`/`status` | 见 3.8 |
+| 删除用户 | DELETE | `/auth/users/{id}` | 路径 `id` | 见 3.9 |
+| 环境自检 | GET | `/system/selfcheck` | 无 | 见 4.1 |
+| 一键修复 | POST | `/system/selfcheck/repair` | 无 | 见 4.2 |
+| WiFi 状态 | GET | `/system/wifi/status` | 无 | 见 4.3 |
+| 扫描 WiFi | GET | `/system/wifi/scan` | `rescan` | 见 4.4 |
+| 连接 WiFi | POST | `/system/wifi/connect` | `ssid`、`password`、`hidden` | 见 4.5 |
+| 断开 WiFi | POST | `/system/wifi/disconnect` | `ssid`、`forget` | 见 4.6 |
+| 出网策略 | POST | `/system/wifi/uplink` | `mode` | 见 4.7 |
+| 版本信息 | GET | `/system/version` | 无 | 见 4.8 |
+| 检查更新 | POST | `/system/update/check` | 无 | 见 4.9 |
+| 触发升级 | POST | `/system/update/apply` | 无 | 见 4.10 |
+| 全量参数 | GET | `/config/params` | 无 | 见 6.1 |
+| 保存参数分组 | PUT | `/config/params/{groupKey}` | `values` | 见 6.2 |
+| 恢复参数默认值 | POST | `/config/params/reset` | `group_key` | 见 6.3 |
+| 设备配置选项 | GET | `/robot/device-options` | 无 | 见 6.4 |
+| 机器人信息 | GET | `/robot/info` | 无 | 见 6.5 |
+| 切换机型 | PUT | `/robot/type` | `robot_type` | 见 6.6 |
+| 切换雷达类型 | PUT | `/robot/lidar-type` | `lidar_type` | 见 6.7 |
+| 重启主控 | POST | `/robot/restart` | 无 | 见 6.8 |
+| 雷达纠偏-开始 | POST | `/robot/lidar-offset-calib/start` | `step` | 见 6.9 |
+| 雷达纠偏-进度 | GET | `/robot/lidar-offset-calib/status` | 无 | 见 6.10 |
+| 雷达纠偏-中止 | POST | `/robot/lidar-offset-calib/abort` | 无 | 见 6.11 |
+| TF 位姿 | GET | `/slam/tf_pose` | 无 | 见 7.1 |
+| 激光扫描点 | GET | `/slam/scan` | 无 | 见 7.2 |
+| 手动设原点 | POST | `/slam/origin` | `map_name`、`x`、`y`、`theta` | 见 7.3 |
+| 全局自动定位 | POST | `/slam/origin/auto` | `map_name` | 见 7.4 |
+| 开始建图 | POST | `/slam/start` | 无 | 见 8.1 |
+| 停止建图 | POST | `/slam/stop` | `save` | 见 8.2 |
+| 建图中保存 | POST | `/slam/save` | `name?` | 见 8.3 |
+| SLAM 状态 | GET | `/slam/status` | 无 | 见 8.4 |
+| 实时建图栅格 | GET | `/slam/map` | 无 | 见 8.5 |
+| 保存进度 | GET | `/slam/save/status` | 无 | 见 8.6 |
+| 地图列表 | GET | `/slam/maps` | 无 | 见 9.1 |
+| 地图栅格 | GET | `/slam/map/nav` | `name` | 见 9.2 |
+| 地图缩略图 | GET | `/slam/map/thumbnail` | `name`、`kind` | 见 9.3 |
+| 选中地图 | GET | `/slam/map/select` | `name` | 见 9.4 |
+| 重命名地图 | PUT | `/slam/map/rename` | `old_name`、`new_name` | 见 9.5 |
+| 删除地图 | DELETE | `/slam/map` | `name` | 见 9.6 |
+| 地图详情 | GET | `/slam/map/detail` | `name` | 见 9.7 |
+| 地图擦除/补障 | POST | `/slam/map/erase` | `name`、`shapes`、`paint_rects`、`erase_unknown` | 见 9.8 |
+| 分区列表 | GET | `/map/areas` | `map_name` | 见 10.1 |
+| 新增分区 | POST | `/map/areas` | `map_name`、`name`、`type`、`points`、`visible` | 见 10.2 |
+| 修改分区 | PUT | `/map/areas/{areaId}` | `map_name` + body | 见 10.3 |
+| 删除分区 | DELETE | `/map/areas/{areaId}` | `map_name` | 见 10.4 |
+| 当前作业快照 | GET | `/region/current` | 无 | 见 11.1 |
+| 提交框选区域 | POST | `/region/selected` | `frame_id`、`points` | 见 11.2 |
+| 清除框选 | DELETE | `/region/selected` | 无 | 见 11.3 |
+| 开始/继续作业 | POST | `/region/start` | `seg_from?`、`seg_to?`、`timeout?` | 见 11.4 |
+| 暂停作业 | POST | `/region/stop` | 无 | 见 11.5 |
+| 结束作业 | POST | `/region/abort` | 无 | 见 11.6 |
+| 停障开关 | POST | `/region/obstacle-mode` | `mode` | 见 11.7 |
+| 作业参数 | POST | `/working/params` | `working_width` 等 | 见 11.8 |
+| 路径方案 | POST | `/path/set-variant` | `variant`、`edge_sweep?` | 见 11.9 |
+| 研磨压力 | PUT | `/config/params/grinder_1_3_2` | `values.grind_pressure` | 见 11.10 |
+| 探活 | GET | `/status` | 无 | 见 12.1 |
+| 首页看板统计 | GET | `/statistics/dashboard` | 无 | 见 12.2 |
+| 急停（HTTP 兜底） | POST | `/stop` | `emergency` | 见 12.3 |
+| 遥控点动（HTTP 兜底） | POST | `/move` | `linear_x`、`linear_y`、`angular_z` | 见 12.4 |
+
+---
+
+## 1. 通信基础
+
+### 1.1 车机地址
+
+| 项 | 值 |
+|---|---|
+| HTTP 地址 | `http://{host}:{port}` |
+| 默认车机热点 IP | `192.168.90.1` |
+| 默认端口 | `8000` |
+| 统一前缀 | `/api/v1` |
+| WebSocket 地址 | `ws://{host}:{port}/ws` |
+| 地址设置函数 | `setHost(host, port)`（登录成功后调用，全局生效） |
+
+完整 URL 示例：
+
+```
+http://192.168.90.1:8000/api/v1/auth/login
+http://192.168.90.1:8000/api/v1/aux/control
+```
+
+### 1.2 统一请求封装
+
+所有 HTTP 调用都经过 `request(path, opts)`，业务模块只拼接 `path`：
+
+```ts
+request<T>(path, {
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  data?: UTSJSONObject | null,   // 请求体
+  noAuth?: boolean,              // 跳过 token 注入（仅登录接口）
+  timeout?: number,              // 毫秒，默认 15000
+  noKickOn401?: boolean,         // 401 当业务错误，不踢回登录页
+  silent?: boolean               // 失败不打印 console.error
+})
+```
+
+便捷函数：
+
+| 函数 | 说明 |
+|---|---|
+| `get(path, opts)` | GET |
+| `post(path, data, opts)` | POST，`data` 为请求体 |
+| `put(path, data, opts)` | PUT |
+| `del(path, opts)` | DELETE |
+
+- 请求头固定带 `Content-Type: application/json`
+- 非 `noAuth` 请求自动注入 `Authorization: Bearer <token>`
+- 成功时 resolve 响应体的 `data` 字段；失败时 reject `Error(message)`
+
+### 1.3 鉴权与密码
+
+| 项 | 约定 |
+|---|---|
+| 登录返回 | JWT `token` + 用户信息 |
+| 后续鉴权 | `Authorization: Bearer <token>` |
+| 密码处理 | 前端先 `MD5(明文)` 转 32 位小写 hex，再提交 |
+| 401 行为 | 默认视为登录失效：立即清登录态并回登录页 |
+| 管理口令错误 | `/auth/verify-safety` 后端用 401/429 表示，设置 `noKickOn401`，不踢登录 |
+
+> 注意：密码字段传的都是 MD5 后的 32 位小写字符串，不是明文。
+> 例如明文 `123456` → `e10adc3949ba59abbe56e057f20f883e`。
+
+### 1.4 响应格式
+
+后端统一返回：
+
+```json
+{ "status": "success", "message": "", "data": { } }
+```
+
+成功示例：
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": { "available": true, "is_mapping": false }
+}
+```
+
+失败示例：
+
+```json
+{
+  "status": "error",
+  "message": "车机正在作业中，无法开始建图",
+  "data": null
+}
+```
+
+客户端判定：
+
+| 情况 | 处理 |
+|---|---|
+| HTTP 401 且未设 `noKickOn401` | 清登录态、踢回登录页 |
+| HTTP >= 400 | reject，message 优先取后端 `message` |
+| `status == "success"` 或 `"ok"` | resolve `data` |
+| `status == "error"` | reject `message` |
+| 网络失败 | reject「无法连接车机…」，触发离线计时 |
+
+### 1.5 HTTP 状态码约定
+
+| 状态码 | 含义 |
+|---|---|
+| 400 | 参数错误 |
+| 401 | token 失效 / 口令校验失败 |
+| 404 | 地图 / 文件不存在 |
+| 409 | 车机运行态冲突 |
+| 502 | 下发车机指令失败 |
+
+### 1.6 超时一览
+
+| 超时 | 接口 |
+|---|---|
+| 3s | `POST /auth/logout`、`GET /status` 探活 |
+| 8s | `GET /slam/tf_pose`、`GET /slam/scan` |
+| 15s | 默认值（多数接口） |
+| 25s | `GET /system/selfcheck` |
+| 30s | `GET /config/params`、`GET /slam/map/nav`、`POST /slam/map/erase`、`POST /system/update/*`、`POST /robot/restart`、`POST /robot/lidar-offset-calib/*` |
+| 45s | `GET /system/wifi/scan` |
+| 60s | `PUT /robot/type`、`PUT /robot/lidar-type` |
+| 95s | `POST /system/wifi/connect` |
+| 160s | `POST /system/wifi/uplink` |
+| 180s | `POST /slam/origin`、`POST /slam/origin/auto`、`PUT /config/params/{group}`、`POST /config/params/reset` |
+| 300s | `POST /system/selfcheck/repair` |
+
+---
+
+## 2. 认证与用户管理
+
+代码位置：[auth.uts](../common/api/robot-http/auth.uts)
+
+### 2.1 POST `/auth/login` —— 登录
+
+- 函数：`login(host, port, username, password)`
+- 场景：登录页
+- 鉴权：无（`noAuth: true`）
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `username` | string | 是 | 用户名 |
+| `password` | string | 是 | `MD5(明文密码)` |
+
+请求示例：
+
+```http
+POST /api/v1/auth/login
+Content-Type: application/json
+
+{
+  "username": "admin",
+  "password": "e10adc3949ba59abbe56e057f20f883e"
+}
+```
+
+响应 `data`：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `token` | string | JWT |
+| `user.id` | number | 用户 ID |
+| `user.username` | string | 用户名 |
+| `user.nickname` | string | 昵称 |
+| `user.role` | number | 1=管理员，2=操作员，3=只读 |
+| `user.status` | number | 1=正常，0=禁用 |
+
+响应示例：
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "token": "eyJhbGciOiJIUzI1NiIs...",
+    "user": { "id": 1, "username": "admin", "nickname": "管理员", "role": 1, "status": 1 }
+  }
+}
+```
+
+登录成功后前端会：保存 token → 记录车机 IP/端口 → `setHost` → 建立 WebSocket。
+
+### 2.2 POST `/auth/logout` —— 退出登录
+
+- 函数：`logout()`
+- 鉴权：有
+- 请求体：无
+- 超时：3s（审计接口，失败不影响本地退出）
+- 说明：后端只记审计日志；前端无论成功与否都会清除本地登录态
+
+### 2.3 GET `/auth/me` —— 当前用户
+
+- 函数：`fetchMe()` / `fetchCurrentUser()`
+- 鉴权：有
+- 参数：无
+- 响应 `data`：
+
+```json
+{
+  "user": {
+    "id": 1, "username": "admin", "nickname": "管理员",
+    "role": 1, "status": 1, "created_at": "2026-01-01 10:00:00"
+  }
+}
+```
+
+### 2.4 PUT `/auth/password` —— 修改密码
+
+- 函数：`changePassword(oldPassword, newPassword)`
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `old_password` | string | 是 | `MD5(旧密码)` |
+| `new_password` | string | 是 | `MD5(新密码)` |
+
+### 2.5 POST `/auth/verify-safety` —— 管理口令二次确认
+
+- 函数：`verifySafetyPassword(password)`
+- 特性：`noKickOn401: true`，口令错误不会被当作登录失效
+- 场景：高级设置等敏感操作前校验
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `password` | string | 是 | `MD5(管理口令)` |
+
+- 说明：所有角色都要输入，连续错误超上限后端会锁定 60s
+
+### 2.6 GET `/auth/users` —— 用户列表
+
+- 函数：`fetchUsers()`
+- 鉴权：管理员
+- 参数：无
+- 响应 `data`：
+
+```json
+{
+  "users": [
+    { "id": 1, "username": "admin", "nickname": "管理员", "role": 1, "status": 1, "created_at": "2026-01-01 10:00:00" }
+  ]
+}
+```
+
+### 2.7 POST `/auth/users` —— 新增用户
+
+- 函数：`createUser(username, password, nickname, role)`
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `username` | string | 是 | 用户名 |
+| `password` | string | 是 | `MD5(明文)` |
+| `nickname` | string | 是 | 为空时前端用用户名回填 |
+| `role` | number | 是 | 1/2/3 |
+
+### 2.8 PUT `/auth/users/{id}` —— 修改用户
+
+- 函数：
+  - `updateUserInfo(id, nickname, role, password)` —— 改资料/角色/密码
+  - `updateUserStatus(id, enabled)` —— 启用/禁用
+  - `resetUserPassword(id, password)` —— 重置密码
+- 路径参数：`id`（用户 ID）
+- 请求体（按场景携带）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `role` | number | 角色，改资料时必带 |
+| `nickname` | string | 非空时提交 |
+| `password` | string | 非空时提交，值为 `MD5(明文)` |
+| `status` | number | 1=启用，0=禁用 |
+
+示例（禁用账号）：
+
+```http
+PUT /api/v1/auth/users/3
+Content-Type: application/json
+Authorization: Bearer <token>
+
+{ "status": 0 }
+```
+
+### 2.9 DELETE `/auth/users/{id}` —— 删除用户
+
+- 函数：`deleteUser(id)`
+- 路径参数：`id`
+
+---
+
+## 3. 系统设置
+
+代码位置：[system.uts](../common/api/robot-http/system.uts)
+
+### 3.1 GET `/system/selfcheck` —— 环境自检
+
+- 函数：`fetchSelfCheck()`
+- 超时：25s
+- 参数：无
+- 响应 `data`：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `timestamp` | string | 自检时间 |
+| `elapsed_ms` | number | 耗时 |
+| `simulation` | boolean | 是否仿真 |
+| `device_id` / `device_no` | string | 设备标识 |
+| `summary` | object | `{ total, pass, warn, fail, skip, level }` |
+| `categories` | array | 分类自检项 |
+
+`categories[i]` 结构：
+
+```json
+{
+  "key": "ros",
+  "name": "ROS 节点",
+  "pass": 5, "warn": 1, "fail": 0, "skip": 0,
+  "items": [
+    { "key": "lidar", "name": "雷达节点", "status": "pass", "value": "running", "detail": "", "hint": "" }
+  ]
+}
+```
+
+`status` 取值：`pass` / `warn` / `fail` / `skip`。
+
+### 3.2 POST `/system/selfcheck/repair` —— 一键修复
+
+- 函数：`repairSelfCheck()`
+- 超时：300s（最坏数分钟）
+- 请求体：无
+- 响应 `data`：
+
+| 字段 | 说明 |
+|---|---|
+| `timestamp` | 修复时间 |
+| `elapsed_ms` | 耗时 |
+| `service_restart` | `true` 表示已安排重启主控 |
+| `actions` | `[{ key, name, status, detail }]`，status：`done`/`skip`/`fail` |
+| `selfcheck` | 修复后重新自检的结果；重启场景可能为 `null` |
+
+### 3.3 GET `/system/wifi/status` —— 车机 WiFi 状态
+
+- 函数：`fetchWifiStatus()`
+- 参数：无
+- 响应 `data`：
+
+| 字段 | 说明 |
+|---|---|
+| `ap` | `{ iface, active, ssid, address }` 车机热点 |
+| `sta` | `{ iface, exists, active, connection, ssid, address, signal, rate, saved }` 上行 WiFi |
+| `uplink` | `{ iface, gateway, kind, label }`，kind：`wifi`/`4g`/`ethernet`/`none` |
+| `uplink_pref` | `auto` / `wifi` / `4g` |
+| `saved` | `[{ name, ssid, active, autoconnect }]` 已保存网络 |
+
+### 3.4 GET `/system/wifi/scan` —— 扫描现场 WiFi
+
+- 函数：`scanWifi(rescan = true)`
+- 超时：45s
+- 查询参数：
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `rescan` | boolean | 否 | 默认 `true`，是否触发重新扫描 |
+
+- 响应 `data`：
+
+| 字段 | 说明 |
+|---|---|
+| `iface` | 网卡名 |
+| `networks` | `[{ ssid, signal, security, secure, in_use, saved }]` |
+| `message` | 非空表示扫描不可用原因（如 `wlan1` 不存在） |
+
+### 3.5 POST `/system/wifi/connect` —— 连接现场 WiFi
+
+- 函数：`connectWifi(ssid, password, hidden = false)`
+- 超时：95s（等 DHCP）
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `ssid` | string | 是 | WiFi 名称 |
+| `password` | string | 是 | WiFi 密码（明文） |
+| `hidden` | boolean | 是 | 是否隐藏网络 |
+
+- 响应 `data`：同 `/system/wifi/status`
+
+### 3.6 POST `/system/wifi/disconnect` —— 断开 / 忘记 WiFi
+
+- 函数：`disconnectWifi(ssid, forget = false)`
+- 超时：30s
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `ssid` | string | 是 | WiFi 名称 |
+| `forget` | boolean | 是 | `true` 同时删除保存的配置 |
+
+- 响应 `data`：同 `/system/wifi/status`
+
+### 3.7 POST `/system/wifi/uplink` —— 切换出网策略
+
+- 函数：`setWifiUplink(mode)`
+- 超时：160s
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `mode` | string | 是 | `auto` / `wifi` / `4g` |
+
+- 响应 `data`：同 `/system/wifi/status`
+
+### 3.8 GET `/system/version` —— 版本信息
+
+- 函数：`fetchVersion()`
+- 参数：无
+- 响应 `data`：
+
+```json
+{
+  "version": "1.2.0",
+  "remote_version": "1.3.0",
+  "update_available": true,
+  "update_status": "idle",
+  "update_message": "",
+  "upgrade_api_url": "http://..."
+}
+```
+
+### 3.9 POST `/system/update/check` —— 检查更新
+
+- 函数：`checkUpdate()`
+- 超时：30s
+- 请求体：无
+- 响应 `data`：
+
+```json
+{ "current_version": "1.2.0", "remote_version": "1.3.0", "update_available": true, "changelog": "..." }
+```
+
+### 3.10 POST `/system/update/apply` —— 触发升级
+
+- 函数：`applyUpdate()`
+- 超时：30s
+- 请求体：无
+- 说明：返回成功代表已受理，升级进度通过 WebSocket `upgrade_status` 推送
+
+---
+
+## 4. 遥控：磨盘
+
+代码位置：[control.uts](../common/api/robot-http/control.uts)
+
+### 4.1 POST `/vfd/speed` —— 设置磨盘转速
+
+- 函数：`setVfdSpeed(rpm)`（control.uts、region.uts 各有一份）
+- 场景：遥控页调速、自动作业页设置转速
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `speed` | number | 是 | 目标转速，0~1800 RPM |
+
+示例：
+
+```http
+POST /api/v1/vfd/speed
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{ "speed": 1200 }
+```
+
+### 4.2 POST `/vfd/cmd` —— 启动 / 停止磨盘
+
+- 函数：`vfdStart()` / `vfdStop()`
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `cmd` | string | 是 | `fwd`（正转启动）/ `stop`（停止） |
+
+示例（启动）：
+
+```json
+{ "cmd": "fwd" }
+```
+
+示例（停止）：
+
+```json
+{ "cmd": "stop" }
+```
+
+---
+
+## 5. 遥控：辅助设备（含灯光）
+
+代码位置：[control.uts](../common/api/robot-http/control.uts)
+页面位置：[remote-view.uvue](../pages/index/components/remote-view.uvue)
+
+### 5.1 接口总说明
+
+辅助设备全部走同一个接口：
+
+```http
+POST /api/v1/aux/control
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{ "device": "<设备名>", "on": true }
+```
+
+请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `device` | string | 是 | 设备名，见下表 |
+| `on` | boolean | 是 | `true`=开启，`false`=关闭 |
+
+设备名对照：
+
+| App 按钮 | `device` 值 | 含义 |
+|---|---|---|
+| 磨盘 | —— | 不走本接口，走 `/vfd/cmd` |
+| 喷淋 | `water` | 喷淋 / 洒水 |
+| **灯光** | **`light`** | **照明灯开 / 关** |
+| 风机 | `fan` | 风机 / 吸尘 |
+| 打磨升降（辅助位） | `grind_lift` | 打磨头升降；当前 App 的升降操作实际走 WebSocket `lift` |
+
+响应 `data`：返回控制后的 4 个开关全量状态：
+
+```json
+{
+  "aux": {
+    "grind_lift": false,
+    "water": false,
+    "light": true,
+    "fan": false
+  }
+}
+```
+
+客户端函数：`setAux(device, on)`，返回 `{ grindLift, water, light, fan }`。
+
+### 5.2 POST `/aux/control` —— 磨盘辅助升降
+
+- 函数：`setAux('grind_lift', on)`
+- 请求体：
+
+```json
+{ "device": "grind_lift", "on": true }
+```
+
+- 说明：接口支持该设备；当前 App 打磨头升降主要在遥控页通过 WebSocket `lift` 指令控制，`grind_lift` 更多用于状态回显。
+
+### 5.3 POST `/aux/control` —— 灯光控制
+
+- 函数：`setAux('light', on)`
+- 场景：遥控页「功能」卡片 →「灯光」按钮
+- 交互流程：
+  1. 点击「灯光」按钮，读取当前状态
+  2. 乐观更新 UI（先变色，不等接口）
+  3. 调用 `POST /aux/control`，`device` 固定为 `light`，`on` 取反后的目标状态
+  4. 用响应里的 `aux` 四个开关值刷新 UI
+  5. 失败则回滚 UI 并 toast「设备控制失败」
+- 开灯请求示例：
+
+```http
+POST /api/v1/aux/control
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{ "device": "light", "on": true }
+```
+
+- 关灯请求示例：
+
+```json
+{ "device": "light", "on": false }
+```
+
+- 响应示例：
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "aux": { "grind_lift": false, "water": false, "light": true, "fan": false }
+  }
+}
+```
+
+- 状态回显：WebSocket `ws_status` 帧里的 `aux.light` 也会同步灯光状态（`aux.water`=喷淋、`aux.fan`=风机），页面以状态帧为准回显按钮。
+
+### 5.4 POST `/aux/control` —— 喷淋 / 洒水
+
+- 函数：`setAux('water', on)`
+- 场景：遥控页「喷淋」按钮（UI key 为 `spray`，实际下发 `water`）
+- 请求体：
+
+```json
+{ "device": "water", "on": true }
+```
+
+- 响应：同 5.1（`aux` 全量状态）
+
+### 5.5 POST `/aux/control` —— 风机
+
+- 函数：`setAux('fan', on)`
+- 场景：遥控页「风机」按钮
+- 请求体：
+
+```json
+{ "device": "fan", "on": true }
+```
+
+- 响应：同 5.1（`aux` 全量状态）
+
+### 5.6 辅助开关状态字段说明
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `aux.grind_lift` | boolean | 打磨升降状态 |
+| `aux.water` | boolean | 喷淋状态 |
+| `aux.light` | boolean | 灯光状态 |
+| `aux.fan` | boolean | 风机状态 |
+
+> 页面读取容错：字段缺失时按 `false` 处理。
+
+---
+
+## 6. 参数与设备配置
+
+代码位置：[params.uts](../common/api/robot-http/params.uts)
+
+### 6.1 GET `/config/params` —— 全量参数
+
+- 函数：`fetchAllParams()`
+- 超时：30s
+- 参数：无
+- 响应 `data`：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `simulation` | boolean | 是否仿真 |
+| `sections` | object | 分区元信息 |
+| `values` | object | 当前值，以分组 key 索引 |
+| `defaults` | object | 默认值，以分组 key 索引 |
+
+结构示例：
+
+```json
+{
+  "simulation": false,
+  "sections": { "grinder_1_3_2": { "name": "研磨参数" } },
+  "values": { "grinder_1_3_2": { "grind_pressure": 120 } },
+  "defaults": { "grinder_1_3_2": { "grind_pressure": 100 } }
+}
+```
+
+### 6.2 PUT `/config/params/{groupKey}` —— 保存单个分组
+
+- 函数：`saveGroupParams(groupKey, values)`
+- 超时：180s（保存会重启雷达/底盘节点）
+- 路径参数：`groupKey`（分组 key）
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `values` | object | 是 | 该分组的参数键值对 |
+
+示例：
+
+```http
+PUT /api/v1/config/params/grinder_1_3_2
+Content-Type: application/json
+
+{ "values": { "grind_pressure": 120 } }
+```
+
+### 6.3 POST `/config/params/reset` —— 恢复分组默认值
+
+- 函数：`resetParams(groupKey)`
+- 超时：180s
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `group_key` | string | 是 | 分组 key |
+
+### 6.4 GET `/robot/device-options` —— 设备配置选项
+
+- 函数：`fetchDeviceOptions()`
+- 参数：无
+- 响应 `data`：
+
+| 字段 | 说明 |
+|---|---|
+| `version` | 版本 |
+| `robot_type` / `lidar_type` | 当前机型 / 雷达类型 |
+| `models` / `lidars` | 候选项 `[{ value, label }]` |
+| `lidar_net_iface` + `lidar_net_iface_options` | 雷达网卡及候选项 |
+| `chassis_serial_port` + `chassis_serial_port_options` | 底盘串口及候选项 |
+| `chassis_serial_baud` + `baud_options` | 波特率及候选项 |
+
+### 6.5 GET `/robot/info` —— 机器人信息
+
+- 函数：`fetchRobotInfo()`
+- 参数：无
+- 响应 `data`：`{ robot_type, robot_model }`
+- 场景：首页侧边栏底部展示机型
+
+### 6.6 PUT `/robot/type` —— 切换机器型号
+
+- 函数：`setRobotType(value)`
+- 超时：60s
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `robot_type` | string | 是 | 目标机型 |
+
+### 6.7 PUT `/robot/lidar-type` —— 切换雷达类型
+
+- 函数：`setLidarType(value)`
+- 超时：60s
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `lidar_type` | string | 是 | 目标雷达类型 |
+
+### 6.8 POST `/robot/restart` —— 重启主控
+
+- 函数：`restartController()`
+- 超时：30s
+- 请求体：无
+- 说明：接口先回包，约 4 秒后真正重启
+
+### 6.9 POST `/robot/lidar-offset-calib/start` —— 发起雷达纠偏标定
+
+- 函数：`startLidarCalib(step)`
+- 超时：30s
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `step` | string | 是 | `spin`（原地自转标雷达偏移）/ `straight`（直行标斜走角与漂移） |
+
+- 响应 `data`：标定状态
+
+| 字段 | 说明 |
+|---|---|
+| `running` | 是否运行中 |
+| `step` / `phase` | 当前步骤 / 阶段 |
+| `message` / `error` | 提示 / 错误 |
+| `progress` | `{ turn_deg, target_deg, samples, elapsed, yaw_deg, buckets, sector_min, dist_m, target_m }` |
+| `result` | 结果（可能为 null） |
+
+### 6.10 GET `/robot/lidar-offset-calib/status` —— 查询标定进度
+
+- 函数：`fetchLidarCalibStatus()`
+- 参数：无
+- 响应 `data`：同 6.9 的标定状态
+
+### 6.11 POST `/robot/lidar-offset-calib/abort` —— 中止标定
+
+- 函数：`abortLidarCalib()`
+- 超时：30s
+- 请求体：无
+
+---
+
+## 7. 定位 / 原点
+
+代码位置：[origin.uts](../common/api/robot-http/origin.uts)
+
+### 7.1 GET `/slam/tf_pose` —— 当前 TF 位姿
+
+- 函数：`fetchTfPose()`
+- 超时：8s，静默失败（老固件可能 404，返回 `available=false`）
+- 参数：无
+- 响应 `data`：
+
+```json
+{ "available": true, "x": 1.23, "y": 4.56, "yaw": 0.78, "yaw_deg": 44.7 }
+```
+
+### 7.2 GET `/slam/scan` —— 激光扫描点
+
+- 函数：`fetchScanPoints()`
+- 超时：8s，静默失败
+- 参数：无
+- 响应 `data`：
+
+```json
+{ "available": true, "points": [[1.0, 2.0], [1.1, 2.1]] }
+```
+
+- 坐标：`base_link` 系，单位米
+- 客户端拍平成 `[x0, y0, x1, y1, ...]`
+
+### 7.3 POST `/slam/origin` —— 手动设置原点
+
+- 函数：`setRobotOrigin(mapName, x, y, theta)`
+- 超时：180s（后端最长约 60s）
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `map_name` | string | 是 | 当前地图名 |
+| `x` | number | 是 | 世界坐标 X（米） |
+| `y` | number | 是 | 世界坐标 Y（米） |
+| `theta` | number | 是 | 朝向（弧度） |
+
+示例：
+
+```json
+{ "map_name": "auto_map_20261123", "x": 1.2, "y": 3.4, "theta": 1.57 }
+```
+
+- 响应 `data`：
+
+```json
+{
+  "localized": true,
+  "map_name": "auto_map_20261123",
+  "x": 1.2, "y": 3.4, "yaw": 1.57,
+  "confidence": 0.95,
+  "auto_searched": false,
+  "source": "manual"
+}
+```
+
+### 7.4 POST `/slam/origin/auto` —— 全局自动定位
+
+- 函数：`autoRelocalize(mapName)`
+- 超时：180s（全流程约 120~150s）
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `map_name` | string | 是 | 当前地图名 |
+
+- 响应 `data`：`{ localized, map_name, x, y, yaw, confidence, auto_searched }`
+- 说明：失败时后端返回 `status:error`，客户端直接 reject
+
+---
+
+## 8. 建图（SLAM）
+
+代码位置：[slam.uts](../common/api/robot-http/slam.uts)
+
+### 8.1 POST `/slam/start` —— 开始建图
+
+- 函数：`startMapping()`
+- 请求体：无
+- 说明：充电中 / ROS 异常会被后端拒绝（409）
+
+### 8.2 POST `/slam/stop?save=` —— 停止建图
+
+- 函数：`stopMapping(save = true)`
+- 查询参数：
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `save` | boolean | 是 | `true` 保存地图（异步）；`false` 丢弃 |
+
+- 保存后需轮询 `/slam/save/status` 直到 `saved=true`
+
+### 8.3 POST `/slam/save` —— 建图中单独保存
+
+- 函数：`saveMap(name = null)`
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string | 否 | 地图名；不传则后端自动命名 |
+
+### 8.4 GET `/slam/status` —— SLAM 状态
+
+- 函数：`getSlamStatus()`
+- 参数：无
+- 响应 `data`：`{ available, is_mapping }`
+
+### 8.5 GET `/slam/map` —— 实时建图栅格
+
+- 函数：`getMappingMap()`
+- 参数：无
+- 响应 `data`：
+
+| 字段 | 说明 |
+|---|---|
+| `available` | 是否可用 |
+| `width` / `height` | 栅格宽高 |
+| `resolution` | 米/格 |
+| `origin_x` / `origin_y` | 左下角世界坐标（米） |
+| `data` | base64 占据栅格 |
+
+- 说明：非建图时后端回退到最近的 `auto_map`
+
+### 8.6 GET `/slam/save/status` —— 保存进度
+
+- 函数：`getSaveStatus()`（内部 `waitForMapSaved` 轮询）
+- 参数：无
+- 响应 `data`：
+
+| 字段 | 说明 |
+|---|---|
+| `saved` | 是否保存完成 |
+| `saving` | 是否保存中 |
+| `failed` | 是否失败 |
+| `map_name` | 保存后的地图名 |
+
+---
+
+## 9. 地图管理
+
+代码位置：[map.uts](../common/api/robot-http/map.uts)
+
+### 9.1 GET `/slam/maps` —— 已保存地图列表
+
+- 函数：`fetchMaps()`
+- 参数：无
+- 响应 `data`：`{ count, maps: [...] }`，客户端读取 `maps` 数组
+- `maps[i]` 字段：
+
+| 字段 | 说明 |
+|---|---|
+| `name` / `display_name` | 地图名 / 显示名 |
+| `dir` / `size` / `modified` / `modified_str` | 目录、占用、修改时间 |
+| `width` / `height` / `resolution` | 栅格尺寸与分辨率 |
+| `width_m` / `height_m` / `area_m2` | 物理尺寸与面积 |
+| `landmark_count` / `area_count` | 标点数 / 分区数 |
+| `thumbnail_url` | 缩略图相对路径 |
+
+### 9.2 GET `/slam/map/nav?name=` —— 地图占据栅格（主接口）
+
+- 函数：`fetchMapGrid(name)`
+- 超时：30s（后端转换约 2s，有缓存）
+- 查询参数：
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string | 是 | 地图名（`encodeURIComponent`） |
+
+- 响应 `data`：`{ available, name, width, height, resolution, origin_x, origin_y, data }`
+- 说明：`data` 为 base64 字节串；该接口带切图副作用（与当前 selected_map 不同时后端会切图）
+
+### 9.3 GET `/slam/map/thumbnail?name=&kind=` —— 地图缩略图
+
+- 函数：`downloadThumbnail(urlPath)`、`mapThumbnailPath(name, kind)`
+- 查询参数：
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string | 是 | 地图名 |
+| `kind` | string | 是 | `2d` / `3d` |
+
+- 返回：PNG 二进制（不走 JSON 封装）
+- 客户端实现：`uni.downloadFile` 并手动带 `Authorization: Bearer <token>`
+
+### 9.4 GET `/slam/map/select?name=` —— 选中地图
+
+- 函数：`selectMap(name)`
+- 查询参数：
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string | 是 | 地图名 |
+
+- 说明：后端记录 `selected_map` 并下发切图指令（定位会重新启动）
+
+### 9.5 PUT `/slam/map/rename?old_name=&new_name=` —— 重命名地图
+
+- 函数：`renameMap(oldName, newName)`
+- 查询参数：
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `old_name` | string | 是 | 原地图名 |
+| `new_name` | string | 是 | 新地图名 |
+
+### 9.6 DELETE `/slam/map?name=` —— 删除地图
+
+- 函数：`deleteMap(name)`
+- 查询参数：
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string | 是 | 地图名 |
+
+### 9.7 GET `/slam/map/detail?name=` —— 地图详情聚合
+
+- 函数：`fetchMapDetail(name)`
+- 查询参数：
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string | 是 | 地图名 |
+
+- 响应 `data`：
+
+| 字段 | 说明 |
+|---|---|
+| `available` | 是否可用 |
+| `boundary` | `map_boundary.json`：`create_time`、`description`、`dimensions{width_m,height_m,area_m2}`、`map_info{resolution,origin_x,origin_y,image_width,image_height}`、`center_point{x,y}`、`boundary_corners[]` |
+| `loc_points` | 标点数组 |
+| `areas` | 分区数组 |
+
+### 9.8 POST `/slam/map/erase` —— 手动改图（擦除 / 补障）
+
+- 函数：`eraseMap(name, shapes, paintRects, eraseUnknown)`
+- 超时：30s
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string | 是 | 地图名 |
+| `shapes` | array | 是 | 擦除图形（世界坐标矩形/圆/多边形） |
+| `paint_rects` | array | 是 | 补障矩形（世界坐标） |
+| `erase_unknown` | boolean | 是 | 是否同时处理未知格 |
+
+- 响应 `data`：`{ erased, painted, width, height, backup, shapes, paint_rects, name }`
+
+---
+
+## 10. 地图分区（areas）
+
+代码位置：[map-area.uts](../common/api/robot-http/map-area.uts)
+
+区域类型常量：`FORBIDDEN` / `WORKING` / `CHARGING` / `PARKING` / `CUSTOM`
+
+### 10.1 GET `/map/areas?map_name=` —— 分区列表
+
+- 函数：`fetchAreas(mapName)`
+- 查询参数：
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `map_name` | string | 是 | 地图名 |
+
+- 响应：`data` 直接是数组（不是 `{areas:[]}`）
+
+```json
+[
+  { "id": "a1", "name": "禁行区", "type": "FORBIDDEN", "points": [[0,0],[1,0],[1,1]], "visible": true }
+]
+```
+
+### 10.2 POST `/map/areas?map_name=` —— 新增分区
+
+- 函数：`createArea(mapName, name, type, points)`
+- 查询参数：`map_name`
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string | 是 | 分区名 |
+| `type` | string | 是 | 区域类型 |
+| `points` | number[][] | 是 | 世界坐标顶点 `[[x,y],...]` |
+| `visible` | boolean | 是 | 固定 `true` |
+
+### 10.3 PUT `/map/areas/{areaId}?map_name=` —— 修改分区
+
+- 函数：`updateArea(mapName, areaId, name, type, points)`
+- 路径参数：`areaId`
+- 查询参数：`map_name`
+- 请求体：同新增
+
+### 10.4 DELETE `/map/areas/{areaId}?map_name=` —— 删除分区
+
+- 函数：`deleteArea(mapName, areaId)`
+- 路径参数：`areaId`
+- 查询参数：`map_name`
+
+---
+
+## 11. 作业区域与作业参数
+
+代码位置：[region.uts](../common/api/robot-http/region.uts)
+
+### 11.1 GET `/region/current` —— 当前作业快照
+
+- 函数：`fetchCurrentRegion()`
+- 参数：无
+- 响应 `data`：
+
+| 字段 | 说明 |
+|---|---|
+| `path_variant` | 路径方案编号 |
+| `working_width` / `robot_width` | 作业宽 / 车宽 |
+| `obstacle_mode` | 停障模式 |
+| `servo_mode` | 伺服模式 |
+| `job_state` | 作业状态 |
+| `segment_progress` | 段进度 |
+| `selected_points_count` | 框选点数 |
+| `region_stats` | 区域统计（全图模式可能为 null） |
+| `full_path_pts` | 完整路径点 `[[x,y],...]` |
+| `region_polygon` | 选区区多边形 |
+| `segment_labels` | 段号标签 `[[段号,x,y],...]` |
+
+### 11.2 POST `/region/selected` —— 提交框选作业区域
+
+- 函数：`selectRegion(points)`
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `frame_id` | string | 是 | 固定 `map` |
+| `points` | number[][] | 是 | 世界坐标框选点，≥3 个 |
+
+示例：
+
+```json
+{ "frame_id": "map", "points": [[0,0],[5,0],[5,5],[0,5]] }
+```
+
+- 响应 `data`：区域统计
+
+```json
+{
+  "total_area_m2": 25.0,
+  "estimated_duration_min": 12.5,
+  "total_segments": 8,
+  "segment_count": 8,
+  "working_width": 2.0,
+  "robot_width": 2.5,
+  "overlap_ratio": 0.1,
+  "effective_width_m": 1.8
+}
+```
+
+### 11.3 DELETE `/region/selected` —— 清除框选
+
+- 函数：`clearSelectedRegion()`
+- 参数：无
+- 说明：回到全图覆盖模式
+
+### 11.4 POST `/region/start` —— 开始 / 继续作业
+
+- 函数：`startJob(segFrom, segTo, timeoutSec)`
+- 请求体（按需携带）：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `seg_from` | number | 否 | 起始段（绝对 0-based） |
+| `seg_to` | number | 否 | 结束段，`-1` 表示到末尾 |
+| `timeout` | number | 否 | 超时秒数 |
+
+- 说明：`seg_from` 不为空时才下发段范围，`seg_to` 默认 `-1`
+
+### 11.5 POST `/region/stop` —— 暂停作业
+
+- 函数：`pauseJob()`
+- 请求体：无
+- 说明：保留段/进度/选区，可再次开始续走
+
+### 11.6 POST `/region/abort` —— 结束作业
+
+- 函数：`abortJob()`
+- 请求体：无
+- 说明：作废现场并清后端选区
+
+### 11.7 POST `/region/obstacle-mode` —— 停障开关
+
+- 函数：`setObstacleMode(mode)`
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `mode` | string | 是 | `stop`（判障停车）/ `off`（不判障） |
+
+### 11.8 POST `/working/params` —— 作业参数
+
+- 函数：`setWorkingParams(workingWidth, robotWidth, workSpeed, turnSpeed)`
+- 请求体（部分更新，按需携带）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `working_width` | number | 作业宽度 |
+| `robot_width` | number | 车宽 |
+| `work_speed` | number | 作业速度 |
+| `turn_speed` | number | 转向速度 |
+
+### 11.9 POST `/path/set-variant` —— 路径方案
+
+- 函数：`setPathVariant(variant, edgeSweep)`
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `variant` | number | 是 | 后端取值 0~23 |
+| `edge_sweep` | boolean | 否 | 贴边补扫 |
+
+### 11.10 PUT `/config/params/grinder_1_3_2` —— 研磨压力
+
+- 函数：`setGrinderPressure(pressure)`
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `values` | object | 是 | `{ grind_pressure: number }`，0~300 N |
+
+---
+
+## 12. 其他直接调用（页面内）
+
+以下接口未封装进 `common/api/robot-http`，由页面直接调用 `get/post`。
+
+### 12.1 GET `/status` —— 车机连通性探活
+
+- 位置：[App.uvue](../App.uvue)
+- 超时：3s
+- 参数：无
+- 场景：App 回到前台时探测车机是否可达，失败则标记离线
+
+### 12.2 GET `/statistics/dashboard` —— 首页看板统计
+
+- 位置：[dashboard-view.uvue](../pages/index/components/dashboard-view.uvue)
+- 参数：无
+- 响应 `data`（客户端读取的字段）：
+
+| 字段 | 说明 |
+|---|---|
+| `summary.boot_time` | 累计开机时长文本 |
+| `summary.net_efficiency_m2ph` | 净作业效率（㎡/h） |
+| `summary.yesterday.work_duration_h` | 昨日作业时长（小时） |
+| `summary.yesterday.work_ratio` | 昨日作业占比 |
+| `summary.yesterday.boot_duration_h` | 昨日开机时长（小时） |
+| `summary.yesterday.boot_ratio` | 昨日开机占比 |
+| `summary.yesterday.area_m2` | 昨日作业面积 |
+| `today.work_duration_h` / `today.boot_duration_h` | 今日作业/开机时长 |
+| `today.area_m2` | 今日面积 |
+| `today.first_boot_time` | 今日首次开机时间 |
+| `today.work_ratio` / `today.boot_ratio` / `today.all_ratio` | 今日各类占比 |
+| `trends.dates` | 近 7 天日期 |
+| `trends.boot_hours` | 近 7 天开机时长 |
+| `trends.area_m2` | 近 7 天作业面积 |
+
+### 12.3 POST `/stop` —— 急停（HTTP 兜底）
+
+- 位置：[remote-view.uvue](../pages/index/components/remote-view.uvue)
+- 场景：WebSocket 急停失败时改走 HTTP
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `emergency` | boolean | 是 | 固定 `true` |
+
+### 12.4 POST `/move` —— 遥控点动（HTTP 兜底）
+
+- 位置：[remote-view.uvue](../pages/index/components/remote-view.uvue)
+- 场景：WS 未连接时补发首帧遥控指令
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `linear_x` | number | 是 | 线速度 X |
+| `linear_y` | number | 是 | 线速度 Y，通常 0 |
+| `angular_z` | number | 是 | 角速度 Z |
+
+---
+
+## 13. WebSocket 长连接
+
+代码位置：[socket.uts](../common/api/robot-ws/socket.uts)
+
+### 13.1 连接信息
+
+| 项 | 值 |
+|---|---|
+| 地址 | `ws://{host}:{port}/ws` |
+| 鉴权 | 不需要 token |
+| 建立时机 | 登录成功后、冷启动已登录恢复地址后 |
+| 状态帧 | 连上立即收 `ws_status` 全量快照；之后活跃期 0.5s / 空闲期 10s 推增量 |
+| 升级帧 | `upgrade_status`，进度在 `update` 字段 |
+
+### 13.2 客户端下行指令
+
+每条指令都带 `request_id`，服务端按 `request_id` 回执。
+
+| 指令 | 参数 | 说明 | 客户端函数 |
+|---|---|---|---|
+| `move` | `linear_x`、`linear_y`、`angular_z`、`request_id` | 遥控点动，10Hz 流式，不等回执 | `robotSocket.move(lx, ly, az)` |
+| `stop` | `emergency`、`request_id` | 停止 / 急停 | `robotSocket.stop(emergency)` |
+| `lift` | `cmd`、`request_id` | `0`=停止，`1`=升起，`2`=下降 | `robotSocket.lift(cmd)` |
+| `status` | `request_id` | 主动拉一次全量快照 | `robotSocket.status()` |
+| `select_map` | `name`、`request_id` | 切换地图（字段名是 `name`） | `robotSocket.selectMap(name)` |
+
+指令示例：
+
+```json
+{ "action": "lift", "cmd": 1, "request_id": "c1730000000000_1" }
+```
+
+```json
+{ "action": "move", "linear_x": 0.3, "linear_y": 0, "angular_z": 0.0, "request_id": "c1730000000000_2" }
+```
+
+### 13.3 服务端上行帧
+
+| `action` | 说明 |
+|---|---|
+| `ws_status` | 全量/增量状态快照（`status` 指令的回执也是该帧，带 `request_id`） |
+| `upgrade_status` | 升级进度，数据在 `update` 字段 |
+| `move` / `stop` / `lift` / `select_map` | 指令回执，含 `status: success \| moving \| stopped \| error` 与 `message` |
+
+回执示例：
+
+```json
+{ "action": "lift", "status": "success", "request_id": "c1730000000000_1" }
+```
+
+客户端订阅事件：
+
+| 事件名 | 常量 | 数据 |
+|---|---|---|
+| `robot:status` | `EVT_STATUS` | `ws_status` 帧 |
+| `robot:upgrade` | `EVT_UPGRADE` | `upgrade_status` 的 `update` |
+| `robot:conn` | `EVT_CONN` | boolean（true=已连接） |
+
+### 13.4 状态帧常用字段（App 侧消费）
+
+> 字段以服务端实际推送为准，以下为当前页面读取的常用字段。
+
+| 分组 | 字段 |
+|---|---|
+| 作业 | `job_state`、`robot_status`、`robot_mode`、`segment_progress`、`path_variant`、`map_name` |
+| 辅助开关 | `aux{ grind_lift, water, light, fan }`（灯光状态在 `aux.light`） |
+| 位姿 | `map_pose{ x, y, yaw_deg }`、`odom{ linear_actual, angular_actual, yaw_deg, total_distance }` |
+| 磨盘 | `vfd{ disc_rpm, run_speed_rpm, current_a, bus_voltage_v, temp_c, left_voltage_v, right_voltage_v, left_current_a, right_current_a }` |
+| 研磨头 | `grinder{ job_state, head_lift_state, grinder_runtime_min, current_pressure, grinder_wear_pct, path_variant }` |
+| 底盘 | `chassis_fb.bms_fb{ soc, voltage, current, capacity, temp_high, temp_low }`、`chassis_fb.ctrl_fb{ velocity }` |
+| 定位 | `ndt_confidence{ confidence_percent }` |
+| IO | `io` |
+
+### 13.5 连接管理策略
+
+| 项 | 策略 |
+|---|---|
+| 心跳超时 | 15s 内未收到任何帧判定断开（TCP 半开兜底） |
+| 看门狗 | 每 3s 检查一次 |
+| 重连退避 | 2s 起翻倍，最大 15s；稳定连接 10s 以上才重置退避 |
+| 回执超时 | 离散指令 3s |
+| 被踢/退出 | 先尽力发一帧急停，再关闭连接并停止重连 |
+
+---
+
+## 14. 页面 ↔ 接口映射
+
+| 页面 / 模块 | 调用的接口 |
+|---|---|
+| `pages/common/login.uvue` | `POST /auth/login`、建立 WebSocket |
+| `App.uvue` | `GET /status`（探活）、WebSocket 连接 |
+| `pages/index/index.uvue` | `GET /robot/info`、WebSocket |
+| `pages/index/components/dashboard-view.uvue` | `GET /statistics/dashboard`、WebSocket `ws_status` |
+| `pages/index/components/remote-view.uvue` | 磨盘：`POST /vfd/speed`、`POST /vfd/cmd`；辅助：`POST /aux/control`（灯光/喷淋/风机/打磨升降）；兜底：`POST /stop`、`POST /move`；WS `move/stop/lift` |
+| `pages/index/components/auto-view.uvue` | `/region/current`、`/region/selected`、`/region/start|stop|abort`、`/region/obstacle-mode`、`/working/params`、`/path/set-variant`、`/vfd/speed`、`/config/params/grinder_1_3_2`、`/map/areas`、WS `status` |
+| `pages/index/components/map/map-view.uvue` | `GET /slam/maps`、`GET /slam/map/nav`、`GET /slam/map/select`、`PUT /slam/map/rename`、`DELETE /slam/map` |
+| `pages/index/components/status-view.uvue` | WebSocket `status` + `ws_status` |
+| `pages/index/components/settings-view.uvue` | `GET /system/version` |
+| `pages/map/detail.uvue` | `GET /slam/maps`、`GET /slam/map/detail`、`GET /slam/map/thumbnail` |
+| `pages/map/build-logic.uts` | `POST /slam/start`、`POST /slam/stop`、`POST /slam/save`、`GET /slam/status`、`GET /slam/map`、`GET /slam/save/status`、WS `move/stop` |
+| `pages/map/erase.uvue` | `GET /slam/map/nav`、`POST /slam/map/erase` |
+| `pages/map/areas-logic.uts` | `GET /slam/map/nav`、`GET/POST/PUT/DELETE /map/areas` |
+| `pages/map/area-form-dialog.uvue` | `POST/PUT/DELETE /map/areas` |
+| `pages/map/pick-origin-logic.uts` | `GET /slam/tf_pose`、`GET /slam/scan`、`POST /slam/origin`、`POST /slam/origin/auto`、`GET /slam/map/nav` |
+| `pages/settings/selfcheck.uvue` | `GET /system/selfcheck`、`POST /system/selfcheck/repair` |
+| `pages/settings/network.uvue` | `/system/wifi/status|scan|connect|disconnect|uplink` |
+| `pages/settings/account.uvue` | `GET/POST/PUT/DELETE /auth/users` |
+| `pages/settings/profile.uvue` | `GET /auth/me`、`PUT /auth/password` |
+| `pages/settings/advanced.uvue` | `POST /auth/verify-safety` |
+| `pages/settings/params.uvue` | `GET /config/params`、`PUT /config/params/{group}`、`POST /config/params/reset` |
+| `pages/settings/device_config.uvue` | `GET /robot/device-options`、`PUT /robot/type`、`PUT /robot/lidar-type`、`POST /robot/restart`、`PUT /config/params/{group}` |
+| `pages/settings/lidar_calib.uvue` | `POST /robot/lidar-offset-calib/start`、`GET /robot/lidar-offset-calib/status`、`POST /robot/lidar-offset-calib/abort` |
+| `pages/settings/version.uvue` | `GET /system/version`、`POST /system/update/check`、`POST /system/update/apply`、WS `upgrade_status` |
+
+---
+
+## 15. 附录
+
+### 15.1 关键单位与坐标系
+
+| 项 | 约定 |
+|---|---|
+| 坐标单位 | 米（m） |
+| 角度 | 弧度（rad），逆时针为正；部分字段直接给 `yaw_deg` |
+| 栅格分辨率 | 米/格 |
+| 栅格行序 | 第 0 行是地图最上方（y 最大） |
+| 速度 | m/s |
+| 磨盘转速 | RPM |
+| 研磨压力 | N（0~300） |
+
+### 15.2 角色与状态码
+
+| 字段 | 取值 |
+|---|---|
+| `role` | 1=管理员，2=操作员，3=只读 |
+| `status` | 1=正常，0=禁用 |
+| 自检 `level` | `pass` / `warn` / `fail` |
+| 自检项 `status` | `pass` / `warn` / `fail` / `skip` |
+| 辅助设备 `device` | `grind_lift` / `water` / `light` / `fan` |
+
+### 15.3 常见问题
+
+| 问题 | 原因 / 处理 |
+|---|---|
+| 找不到「灯光接口」 | 灯光没有独立路径，走 `POST /api/v1/aux/control`，`device` 传 `light` |
+| 灯光按钮状态不回显 | 以 WebSocket `ws_status` 帧的 `aux.light` 为准 |
+| 图片/缩略图 401 | `<image>` 不带 Authorization；改用 `uni.downloadFile` 并带 Bearer |
+| 建图开始被拒 | 充电中或 ROS 异常，后端返回 409 |
+| 手动设原点超时 | 后端最长约 60s，客户端超时需 ≥180s |

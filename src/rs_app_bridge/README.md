@@ -100,7 +100,7 @@ scripts/robot.sh system
 | `GET /slam/map/pointcloud?name=` | 下载 PCD |
 | `GET|POST /slam/map/select` | 选择地图（GET 兼容接口清单） |
 | `PUT /slam/map/rename` `{name,new_name}` | 改名（同步目录/文件/yaml） |
-| `DELETE /slam/map?name=` | 删除；正被运行中的栈使用时 409 |
+| `DELETE /slam/map?name=` | 删除；当前选中的地图被运行中的栈占用时，若还有别的地图会自动切到最新一张再删（运行中栈需重启才用上新地图）；只有这一张图时才 409 |
 | `POST /slam/map/generate-all-thumbnails` | 校验所有栅格可读 |
 | `auto-gen` `add-start-end` `erase` `boundary`、`/map/landmarks` `/map/areas` | **501 未实现**：robot_stack 没有这层数据 |
 
