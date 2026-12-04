@@ -82,6 +82,8 @@ scripts/robot.sh system
 - `/api/v1/status` 提供 `localization_ready` 和 `localization_message`。导航目标、区域规划和作业起步会在定位未进入 `TRACKING` 或位姿过期时返回定位未就绪。
 - 定位模块启动后异步收敛，`system/start` 不等待 180 秒。用 `/api/v1/status` 观察状态，并从 `/api/v1/system/log?module=loc` 查看定位日志。
 - `system/stop` 不带模块会在返回确认后关闭全部受管模块与 App Bridge。需要恢复服务时由 systemd 或 `robot.sh system` 启动。
+- `/api/v1/move` 收到非零速度后会锁存并按 20 Hz 续发 `cmd_vel_joy`，直到 `/api/v1/stop` 或 1 s 无新指令自动停车；WS 的 `move`/`stop` 走同一套锁存。这样 HTTP 帧间隔偶尔超过安全层 0.25 s 看门狗也不会被清零造成顿挫。
+- WS 状态帧的 `grinder.full_path_pts` 取自 `coverage_node` 的 `/coverage/path`（规划结果，最多 2000 点，清区/未规划时为 `[]`）；`grinder.region_polygon` 取自 `/region/selected` 最近一次成功提交的框选顶点，`/region/selected`（DELETE）清区后为 `[]`。两者只反映当前栈真实状态，不是占位数据。
 
 ## 二、接口一览
 

@@ -25,7 +25,7 @@ from typing import Any, Callable, Optional
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Path
 from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -37,6 +37,8 @@ from std_srvs.srv import Trigger
 
 from rs_interfaces.msg import ChassisState, LocalizationStatus, MissionState
 from rs_interfaces.srv import MissionCommand
+
+from .msg_convert import path_to_points
 
 
 _LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
@@ -50,6 +52,11 @@ class AppBridgeNode(Node):
         super().__init__('app_bridge')
         self._latest: dict[str, Any] = {}
         self._lock = threading.RLock()
+        # App 当前框选的作业区域顶点（map 系）：由 /region/selected 提交成功后写入，
+        # 清区/中止/切图时清空。WS 状态帧的 grinder.region_polygon 从此处回推给 App——
+        # App 的 MapManagerFragment.observeRegionPolygon 只认这个字段作为区域图层来源，
+        # 写成空数组会把本地刚画的选区抹掉（原 bug），所以这里必须是权威且持久的。
+        self._selected_region: list = []
         cb = ReentrantCallbackGroup()
 
         # ---- 状态类话题：直接缓存最新一条 ----
@@ -60,6 +67,9 @@ class AppBridgeNode(Node):
                                                                  # 由 /api/v1/status 用别的信号推断
             (String, 'coverage/state', _LATCHED),
             (Bool, 'coverage/active', _LATCHED),
+            # App 作业规划路径：coverage_node 在 cmd_plan/cmd_clear 时发布（latched，空 Path 表示已清除）。
+            # WS 状态帧的 grinder.full_path_pts 从这里读，不再硬编码 []。
+            (Path, 'coverage/path', _LATCHED),
             # —— segment_planner 对齐的分段执行协议（coverage_node 新增，见 ros/coverage_node.py）——
             # /segment_progress 不是 latched（低频、无需给新订阅者补发历史值，拿不到就是"还没跑过"）；
             # /job_state 是 latched，节点重启后新连的订阅者也能立刻拿到当前值。
@@ -139,6 +149,25 @@ class AppBridgeNode(Node):
         if max_age is not None and age > max_age:
             return None
         return msg, age
+
+    def full_path_points(self, max_points: int = 2000) -> list:
+        """App 用的作业路径点 [[x,y], ...]；无规划/已清区时返回 []。"""
+        entry = self.get_latest('coverage/path')
+        return path_to_points(entry[0], max_points) if entry else []
+
+    # ------------------------------------------------------------------ region (App 作业选区，供 WS 回推)
+    def set_selected_region(self, points):
+        """记录 App 提交成功的框选区域（map 系顶点列表），供 WS 回推。"""
+        with self._lock:
+            self._selected_region = [[float(p[0]), float(p[1])] for p in (points or [])]
+
+    def clear_selected_region(self):
+        with self._lock:
+            self._selected_region = []
+
+    def selected_region(self) -> list:
+        with self._lock:
+            return [list(p) for p in self._selected_region]
 
     # ------------------------------------------------------------------ publish
     def publish_cmd_vel_manual(self, linear_x: float, angular_z: float):

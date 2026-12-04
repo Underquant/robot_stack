@@ -13,7 +13,8 @@
 接口名——这版 grinder_remote.py 用的是 /grinder/disc_speed、/grinder/disc_switch）
 一一核实后对接：
   - move/stop：发 /cmd_vel_joy（twist_mux 里优先级 100，走 safety_guard 的急停/
-    限速保护，不是直接发到 /cmd_vel_out 绕过安全层）；
+    限速保护，不是直接发到 /cmd_vel_out 绕过安全层）。HTTP /move 会锁存速度并
+    按 20Hz 续发，避免 HTTP 帧间隔超过 safety_guard 的 0.25s 看门狗造成顿挫；
   - motor/reset：/grinder/reset（Int16，1=左 2=右），grinder_remote.py 已经
     订阅了这个话题（_reset_cb），能直接接；
   - vfd/*：robot_stack 没有独立的"变频器"抽象，磨盘转速/开关就是 grinder_remote
@@ -26,7 +27,9 @@
   - aux/control：只接"灯光"（/grinder/light），water/fan 这两个设备
     robot_stack 没有对应话题，不支持；grind_lift 接 /grinder/disc_lift。
 """
+import asyncio
 import math
+import time
 
 from fastapi import APIRouter
 
@@ -39,6 +42,70 @@ router = APIRouter(prefix='/api/v1')
 
 _SPEED_LIMIT_LINEAR = 0.6   # 跟 rs_safety/config/safety.yaml 的 max_v 对齐，仅做入口粗校验
 _SPEED_LIMIT_ANGULAR = 0.6
+
+# HTTP /move 在 api-usage.md 里定位为"WS 未连接时补首帧"的兜底：它本来不是
+# 连续控制通道。但 safety_guard 的 cmd_timeout 只有 0.25s、twist_mux 的
+# joystick timeout 0.5s，HTTP 帧间隔偶尔超过 0.25s 就会被下游清零，表现为
+# 车一顿一顿。这里把最近一次速度锁存，由内部 20Hz 定时器持续续发到
+# cmd_vel_joy，直到收到 /stop 或超过空闲时限（防止 App 断线后车一直跑）。
+REPUBLISH_HZ = 20.0
+LATCH_IDLE_SEC = 1.0
+_latch_target = (0.0, 0.0)
+_latch_until = 0.0
+_latch_task: asyncio.Task | None = None
+
+
+def _publish_twist_now(lx: float, az: float):
+    t = Twist()
+    t.linear.x = float(lx)
+    t.angular.z = float(az)
+    ros_bridge.node.cmd_vel_manual_pub.publish(t)
+
+
+def clear_manual_velocity():
+    """停止续发并立即发一帧零速；/stop 与 WS stop 共用。"""
+    global _latch_task, _latch_until, _latch_target
+    task = _latch_task
+    _latch_task = None
+    _latch_until = 0.0
+    _latch_target = (0.0, 0.0)
+    if task is not None and not task.done():
+        task.cancel()
+    _publish_twist_now(0.0, 0.0)
+
+
+async def _republish_loop():
+    """锁存期间按固定频率续发；空闲超时后补一帧零速并自然退出。"""
+    global _latch_task
+    period = 1.0 / REPUBLISH_HZ
+    while True:
+        await asyncio.sleep(period)
+        try:
+            if time.monotonic() >= _latch_until:
+                _publish_twist_now(0.0, 0.0)
+                if _latch_task is asyncio.current_task():
+                    _latch_task = None
+                return
+            _publish_twist_now(*_latch_target)
+        except Exception:
+            # ROS 链路不可用时停止续发，避免后台任务反复抛错/刷日志；
+            # 下一次 /move 会重新锁存并启动新的定时器。
+            if _latch_task is asyncio.current_task():
+                _latch_task = None
+            return
+
+
+def arm_manual_velocity(lx: float, az: float):
+    """更新目标速度并（必要时）启动续发定时器；零速按停止处理。"""
+    global _latch_target, _latch_until, _latch_task
+    if lx == 0.0 and az == 0.0:
+        clear_manual_velocity()
+        return
+    _latch_target = (float(lx), float(az))
+    _latch_until = time.monotonic() + LATCH_IDLE_SEC
+    _publish_twist_now(*_latch_target)
+    if _latch_task is None or _latch_task.done():
+        _latch_task = asyncio.create_task(_republish_loop())
 
 
 @router.post('/move')
@@ -54,18 +121,22 @@ async def move(data: dict):
         return err_result(f'速度超出安全层硬限速（线速度 ±{_SPEED_LIMIT_LINEAR} m/s，'
                           f'角速度 ±{_SPEED_LIMIT_ANGULAR} rad/s），已拒绝下发；'
                           f'真正的硬限速仍由 safety_guard 兜底，这里只是提前拦截明显超范围的输入。')
-    twist = Twist()
-    twist.linear.x = linear_x
-    twist.angular.z = angular_z
-    ros_bridge.node.cmd_vel_manual_pub.publish(twist)
+    try:
+        arm_manual_velocity(linear_x, angular_z)
+    except Exception as e:
+        return err_result(f'ROS 不可用: {e}')
     return ok_result({'linear_x': linear_x, 'angular_z': angular_z},
-                     message='已发布 /cmd_vel_joy（经 twist_mux→safety_guard）')
+                     message='已锁存速度并按 20Hz 续发 /cmd_vel_joy（经 twist_mux→safety_guard）；'
+                             f'{LATCH_IDLE_SEC}s 无新指令自动停车')
 
 
 @router.post('/stop')
 async def stop():
-    ros_bridge.node.cmd_vel_manual_pub.publish(Twist())
-    return ok_result({}, message='已发布零速到 /cmd_vel_joy')
+    try:
+        clear_manual_velocity()
+    except Exception as e:
+        return err_result(f'ROS 不可用: {e}')
+    return ok_result({}, message='已停止续发并发布零速到 /cmd_vel_joy')
 
 
 @router.post('/motor/reset')

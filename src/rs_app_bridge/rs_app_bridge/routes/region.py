@@ -77,6 +77,13 @@ async def set_region(data: dict):
             return err_result(f'区域顶点格式错误: {error}')
         ok, message = await asyncio.to_thread(ros_bridge.node.publish_selected_region, normalized)
     if ok:
+        # 记下 App 提交的选区，供 WS 的 grinder.region_polygon 回推。
+        # App 只把 WS 里的 region_polygon 当作区域图层来源，不记下来就会被后续
+        # 空帧覆盖、出现"框选后短暂显示又消失"。空 points = 全图模式，无选区。
+        if points:
+            ros_bridge.node.set_selected_region(normalized)
+        else:
+            ros_bridge.node.clear_selected_region()
         return ok_result({'points_count': len(points)}, message=message)
     return err_result(message)
 
@@ -85,6 +92,7 @@ async def set_region(data: dict):
 async def clear_region():
     ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/clear_region')
     if ok:
+        ros_bridge.node.clear_selected_region()
         return ok_result({}, message=message)
     return err_result(message)
 

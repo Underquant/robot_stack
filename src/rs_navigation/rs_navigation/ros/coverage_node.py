@@ -166,7 +166,7 @@ class CoverageNode(Node):
         self.create_timer(1.0 / g('rate'), self._control_tick)
         self.create_timer(0.5, self._slow_tick)
         self._try_restore_checkpoint()
-        self.get_logger().info('coverage ready: drag the box in RViz, then `cov plan`, `cov start`')
+        self.get_logger().info('coverage ready')
 
     # ================================================================== helpers
     def _g(self, k):

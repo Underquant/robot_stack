@@ -24,13 +24,13 @@ import math
 import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from geometry_msgs.msg import Twist
-
 from .. import map_store as ms
 from ..msg_convert import localization_status_to_dict, pose_stamped_to_dict
 from ..ros_bridge import ros_bridge
 from . import mapping
-from .chassis import _SPEED_LIMIT_ANGULAR, _SPEED_LIMIT_LINEAR  # 与 HTTP /move 同一限速
+from .chassis import (  # 与 HTTP /move 同一限速、同一续发锁存
+    _SPEED_LIMIT_ANGULAR, _SPEED_LIMIT_LINEAR, arm_manual_velocity, clear_manual_velocity,
+)
 
 router = APIRouter()
 
@@ -86,6 +86,20 @@ def _build_status() -> dict:
     sel = ms.selected() or ''
     estop = bool(getattr(ch, 'estop_pressed', False)) if ch is not None else False
     loc_ok = loc_state.upper() == 'TRACKING'
+
+    # 作业规划路径 / 作业选区：从 ROS 桥接的真实状态读取。
+    # 这两项原先在下面被硬编码为 []：coverage_node 规划好的 coverage/path 没被订阅，
+    # 而 App 的 AutoFragment.syncNavPath / MapManagerFragment.observeRegionPolygon
+    # 只认 ws_status 的这两个字段，每 0.5s 的空帧会把刚画的选区抹掉、路径永远画不出。
+    # 取不到（ROS 未启动 / 尚未规划 / 已清区）时安全降级为空，语义等价"无路径/无选区"。
+    try:
+        full_path_pts = ros_bridge.node.full_path_points()
+    except Exception:
+        full_path_pts = []
+    try:
+        region_polygon = ros_bridge.node.selected_region()
+    except Exception:
+        region_polygon = []
 
     data = {
         'linear_x': 0.0, 'angular_z': 0.0,
@@ -150,7 +164,8 @@ def _build_status() -> dict:
             'segment_progress': '', 'job_state': job_state, 'resume_pending': False,
             'ndt_confidence_raw': round(conf, 3), 'ndt_confidence_percent': round(conf, 1),
             'start_navigation_allowed': loc_ok,
-            'full_path_pts': [], 'full_path_variant': 1, 'segment_labels': [], 'region_polygon': [],
+            'full_path_pts': full_path_pts, 'full_path_variant': 1, 'segment_labels': [],
+            'region_polygon': region_polygon,
             'vfd_status': '', 'head_lift_state': 0, 'grinder_runtime_min': 0.0,
             'grinder_wear_pct': 0.0, 'pressure_level': 0, 'current_pressure': 0.0,
         },
@@ -218,13 +233,6 @@ class _Conn:
 
 
 # ───────────────────────── 指令处理 ─────────────────────────
-def _publish_twist(lx, az):
-    t = Twist()
-    t.linear.x = float(lx)
-    t.angular.z = float(az)
-    ros_bridge.node.cmd_vel_manual_pub.publish(t)
-
-
 async def _h_move(c: _Conn, m, rid):
     try:
         lx = float(m.get('linear_x', 0.0)); ly = float(m.get('linear_y', 0.0))
@@ -234,7 +242,7 @@ async def _h_move(c: _Conn, m, rid):
     if not all(math.isfinite(v) for v in (lx, ly, az)) or abs(lx) > _SPEED_LIMIT_LINEAR or abs(az) > _SPEED_LIMIT_ANGULAR:
         return await c.err('move', f'速度超限（线速度±{_SPEED_LIMIT_LINEAR}，角速度±{_SPEED_LIMIT_ANGULAR}）', rid)
     try:
-        _publish_twist(lx, az)
+        arm_manual_velocity(lx, az)
     except Exception as e:
         return await c.err('move', f'ROS 不可用: {e}', rid)
     await c.reply('move', 'moving', {'linear_x': lx, 'linear_y': ly, 'angular_z': az}, rid)
@@ -242,7 +250,7 @@ async def _h_move(c: _Conn, m, rid):
 
 async def _h_stop(c: _Conn, m, rid):
     try:
-        _publish_twist(0.0, 0.0)
+        clear_manual_velocity()
     except Exception as e:
         return await c.err('stop', f'ROS 不可用，请尝试重启 ROS: {e}', rid)
     await c.reply('stop', 'stopped', {'linear_x': 0.0, 'angular_z': 0.0}, rid)
