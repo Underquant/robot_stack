@@ -199,7 +199,7 @@ ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-fil
 EOF
 ;;
     bridge) cat <<EOF
-env WS=$(printf '%q' "$WS") RS_SIMULATION=false RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host $(printf '%q' "${APP_BRIDGE_HOST:-192.168.1.219}") --port ${APP_BRIDGE_PORT:-8000}
+env WS=$(printf '%q' "$WS") RS_SIMULATION=false RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host $(printf '%q' "${APP_BRIDGE_HOST:-192.168.1.6}") --port ${APP_BRIDGE_PORT:-8000}
 EOF
 ;;
     rviz) cat <<EOF
@@ -213,7 +213,7 @@ EOF
 # 默认全栈：建图能力已常驻在 lio，导航/定位与建图不再分两套启动。
 # lidar 由用户手动单独启动（scripts/robot.sh start lidar 仍可用），默认全栈不再带它，
 # 避免和手动起的 /livox_lidar_publisher 冲突导致"已有由其它进程启动的节点"而中止。
-ALL_NAV=(bridge tf chassis lio loc safety nav app)
+ALL_NAV=(lidar bridge tf chassis lio loc safety nav app)
 # 建图态刻意不带 loc/nav：loc 会加载上一张图的 PCD/YAML（map_server 的 /map 就变成旧图），
 # 并让 lio 让出 /map，App 的"实时地图"就看不到这一轮的点云了。建图时 lio 自己发 /map。
 ALL_MAP=(tf chassis lio safety app)
@@ -284,7 +284,7 @@ start_mod() {
     tf) pattern='robot_state_publisher|base_to_mid360|mid360_to_imu' ;;
     chassis) pattern='grinder_remote|chassis' ;;
     lidar) pattern='livox_lidar_publisher' ;;
-    lio|lio_map) pattern='laser_mapping|sim_lio|lio_bridge' ;;
+    lio|lio_map) pattern='laser_mapping|lio_bridge' ;;
     loc) pattern='relocalization|ground_truth_localizer|map_server|lifecycle_manager_localization' ;;
     nav) pattern='controller_server|planner_server|bt_navigator|lifecycle_manager_navigation' ;;
     safety) pattern='twist_mux|safety_guard|goal_hold|speed_manager' ;;
@@ -372,7 +372,7 @@ start_mod() {
     bport="${APP_BRIDGE_PORT:-8000}"
     for _ in $(seq 1 20); do
       is_running "$m" || break
-      curl -fsS -m 1 "http://127.0.0.1:$bport/health/live" > /dev/null 2>&1 && break
+      curl -fsS -m 1 "http://192.168.1.6:$bport/health/live" > /dev/null 2>&1 && break
       sleep 0.3
     done
   fi
@@ -391,10 +391,30 @@ stop_mod() {
 }
 
 # ------------------------------------------------------------------ 就绪等待
-wait_topic() {   # wait_topic <topic> <超时秒> <说明>
+# ------------------------------------------------------------------ 就绪等待
+# wait_topic <topic> <超时秒> <说明>
+# 为什么不用 `ros2 topic echo --once` 一轮定胜负：某些话题（如雷达 IMU）的 publisher
+# 是「惰性创建」的——只有第一条数据要发时才会 create publisher。雷达启动后要先切工作
+# 模式（Normal）、再等 IMU 数据流起来，头 1~2s 话题根本没有 publisher；此时
+# `ros2 topic echo --once` 会因匹配不到 publisher 而**立即失败退出**，而不是等满超时，
+# 导致「雷达明明在正常启动、却被判没数据、被回滚杀掉」的假超时（超时值改再大也没用，
+# 因为 --once 根本不傻等）。
+# 所以改成轮询：在超时窗口内反复检查「话题已有 publisher 且能收到数据」，任一时刻满足
+# 即就绪；窗口耗尽仍未满足才判超时。这样雷达的惰性 publisher 有足够时间被创建出来。
+wait_topic() {
   local t=$1 to=$2 what=$3
+  local deadline now
+  deadline=$(( $(date +%s) + to ))
   printf '  等待 %s (%s) ...' "$what" "$t"
-  if timeout "$to" ros2 topic echo --once --qos-reliability best_effort "$t" > /dev/null 2>&1; then c_ok " OK"; return 0; fi
+  while :; do
+    # 能成功 echo 到一条就立即算就绪（说明既有 publisher 又有数据）
+    if timeout 3 ros2 topic echo --once --qos-reliability best_effort "$t" > /dev/null 2>&1; then
+      c_ok " OK"; return 0
+    fi
+    now=$(date +%s)
+    [ "$now" -ge "$deadline" ] && break
+    sleep 1
+  done
   c_err " 超时 ${to}s"; return 1
 }
 
@@ -402,7 +422,7 @@ after_start() {   # 关键模块启动后的就绪检查
   case "$1" in
     lidar)
       [ "$SYSTEM_STARTUP" = true ] && return 0
-      wait_topic /livox/imu 15 "雷达 IMU" || { c_err "雷达无数据，先运行: $0 net"; return 1; } ;;
+      wait_topic /livox/imu  15 "雷达 IMU" || { c_err "雷达无数据，先运行: $0 net"; return 1; } ;;
     lio|lio_map)
       wait_topic /odom 30 "LIO 里程计" || return $? ;;
     # 定位节点启动与定位收敛是两件事。App 通过状态接口观察 TRACKING，
@@ -467,7 +487,7 @@ module_procs() {
     tf)      echo 'robot_state_publisher|description.launch.py' ;;
     chassis) echo 'chassis_node|grinder_remote' ;;
     lidar)   echo 'livox_ros_driver2' ;;
-    lio|lio_map) echo 'fastlio_mapping|sim_lio|lio_bridge' ;;
+    lio|lio_map) echo 'fastlio_mapping|lio_bridge' ;;
     loc)     echo 'relocalization|ground_truth_localizer|map_server|lifecycle_manager' ;;
     nav)     echo 'controller_server|planner_server|bt_navigator|behavior_server|waypoint_follower|velocity_smoother|collision_monitor|nav2' ;;
     safety)  echo 'twist_mux|goal_hold|speed_manager|safety_guard' ;;

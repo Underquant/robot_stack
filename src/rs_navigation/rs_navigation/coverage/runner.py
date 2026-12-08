@@ -12,9 +12,12 @@
                某段被挡 → 从当前位置重新规划同一目标。
   失败：同一步重试 max_retries 次后跳过；连续跳过 max_skips 次 → FAILED。
 """
+import logging
 import math
 
 import numpy as np
+
+log = logging.getLogger(__name__)
 
 IDLE, RUNNING, DONE, FAILED = 'IDLE', 'RUNNING', 'DONE', 'FAILED'
 
@@ -35,6 +38,9 @@ class CoverageRunner:
         self.status = RUNNING
         self.detouring = False
         self.log = []
+        log.info('CoverageRunner init: %d steps, idx=%d idx_to=%s max_retries=%d max_skips=%d',
+                 len(self.steps), self.idx, self.idx_to if self.idx_to >= 0 else 'end',
+                 self.max_retries, self.max_skips)
 
     # ------------------------------------------------------------------ public
     @property
@@ -60,22 +66,32 @@ class CoverageRunner:
         self.detouring = False
         if self.status == DONE:          # 重新指定范围可以让已完成的作业再跑一段
             self.status = RUNNING
+        log.info('CoverageRunner range set: idx=%d idx_to=%s status=%s',
+                 self.idx, self.idx_to if self.idx_to >= 0 else 'end', self.status)
 
     def next_action(self, yaw_now=None):
         while self.status == RUNNING:
             if not self.queue:
                 if self.idx > self._limit():
                     self.status = DONE
+                    log.info('CoverageRunner DONE: all steps up to idx_to=%s completed',
+                             self.idx_to if self.idx_to >= 0 else 'end')
                     return None
-                self.queue = self._expand(self.steps[self.idx])
+                step = self.steps[self.idx]
+                self.queue = self._expand(step)
                 self.retries = 0
                 self.detouring = False
+                log.info('CoverageRunner step %d/%d kind=%s expanded -> %d action(s): %s',
+                         self.idx, len(self.steps) - 1, step.kind, len(self.queue),
+                         [a[0] for a in self.queue])
             act = self.queue.pop(0)
             if act[0] == 'turn' and yaw_now is not None and abs(_wrap(act[1] - yaw_now)) < self.min_turn:
+                log.debug('CoverageRunner skip trivial turn (|delta|<%.3f) at step %d', self.min_turn, self.idx)
                 if not self.queue:                  # 跳过的是本步最后一个动作 → 本步完成
                     self._step_done()
                 continue
             self.current = act
+            log.debug('CoverageRunner action dispatched: %s (step %d)', act[0], self.idx)
             return act
         return None
 
@@ -86,12 +102,16 @@ class CoverageRunner:
         if act is None:
             return
         if ok:
+            log.debug('CoverageRunner action %s OK (step %d)', act[0], self.idx)
             if act[0] == 'plan':
                 self.queue = self._path_actions(path, act[2]) + self.queue
+                log.info('CoverageRunner plan action OK, expanded into %d path action(s)', len(self.queue))
             elif not self.queue:
                 self._step_done()
             return
         self.retries += 1
+        log.warning('CoverageRunner action %s FAILED (step %d, retry %d/%d)',
+                    act[0], self.idx, self.retries, self.max_retries)
         if self.retries > self.max_retries:
             self._skip(f'{act[0]} failed {self.retries} times')
             return
@@ -105,13 +125,17 @@ class CoverageRunner:
             self.detouring = True
             rest = [] if np.linalg.norm(b - rejoin) < 0.05 else [('turn', step.heading), ('line', rejoin, b, act[3])]
             self.queue = [('plan', rejoin, step.heading, 'detour')] + rest
+            log.info('CoverageRunner row blocked at step %d, detouring via rejoin point %s', self.idx, tuple(rejoin))
         elif act[0] == 'line':                     # 转移段被挡 → 重新规划同一目标
             goal = self._transit_goal()
             self.queue = [('plan', goal[0], goal[1], 'replan')]
+            log.info('CoverageRunner transit blocked at step %d, replanning to %s', self.idx, goal[0])
         elif act[0] == 'plan':
             self.queue = [act] + self.queue        # 规划失败：稍后重试
+            log.info('CoverageRunner plan action failed, will retry')
         else:
             self.queue = [act] + self.queue        # 转向失败：重试
+            log.info('CoverageRunner turn action failed, will retry')
 
     # ------------------------------------------------------------------ internals
     def _expand(self, step):
@@ -145,17 +169,20 @@ class CoverageRunner:
         return acts
 
     def _step_done(self):
+        log.info('CoverageRunner step %d DONE -> advancing to %d/%d', self.idx, self.idx + 1, len(self.steps) - 1)
         self.idx += 1
         self.skips = 0
         self.detouring = False
 
     def _skip(self, why):
         self.log.append(f'skip step {self.idx}: {why}')
+        log.warning('CoverageRunner SKIP step %d: %s (skips=%d/%d)', self.idx, why, self.skips + 1, self.max_skips)
         self.skips += 1
         self.queue = []
         self.detouring = False
         if self.skips >= self.max_skips:
             self.status = FAILED
+            log.error('CoverageRunner FAILED: reached max_skips=%d at step %d', self.max_skips, self.idx)
             return
         self.idx += 1
         self.retries = 0

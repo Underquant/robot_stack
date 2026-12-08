@@ -1,0 +1,44 @@
+===== 2026-12-04 09:04:03 start app =====
++ ros2 run rs_mission mission_manager --ros-args -p use_sim_time:=false
++ ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-file /home/linaro/robot_stack/install/rs_navigation/share/rs_navigation/config/coverage.yaml -p use_sim_time:=false
+[INFO] [1796346246.056149370] [coverage]: coverage: IDLE
+[INFO] [1796346246.056999019] [coverage]: coverage ready: drag the box in RViz, then `cov plan`, `cov start`
+[INFO] [1796346407.783000221] [coverage]: coverage: PLANNED
+[INFO] [1796346408.796921502] [coverage]: 规划预览图已保存: /tmp/coverage_preview.png（确认无误后再 cov start）
+[INFO] [1796346408.797619185] [coverage]: planned in 5.54s: {'drive_clearance': 0.345, 'turn_clearance': 0.495, 'cells': 1, 'rows': 5, 'right_turns': 8, 'sweep_length': 11.5, 'transit_length': 3.3, 'covered_area': 5.8, 'free_area': 4293.4, 'angle_deg': 0.0, 'max_spacing': 0.45}
+[INFO] [1796346608.406200202] [coverage]: 规划预览图已保存: /tmp/coverage_preview.png（确认无误后再 cov start）
+[INFO] [1796346608.408423329] [coverage]: planned in 4.97s: {'drive_clearance': 0.345, 'turn_clearance': 0.495, 'cells': 1, 'rows': 5, 'right_turns': 8, 'sweep_length': 11.5, 'transit_length': 3.3, 'covered_area': 5.8, 'free_area': 4293.4, 'angle_deg': 0.0, 'max_spacing': 0.45}
+[INFO] [1796346608.412033065] [coverage]: coverage: RUNNING
+[INFO] [1796346608.412667161] [coverage]: started
+Traceback (most recent call last):
+  File "/home/linaro/robot_stack/install/rs_mission/lib/rs_mission/mission_manager", line 33, in <module>
+    sys.exit(load_entry_point('rs-mission', 'console_scripts', 'mission_manager')())
+  File "/home/linaro/robot_stack/build/rs_mission/rs_mission/mission_manager.py", line 56, in main
+    rclpy.spin(MissionManager())
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/__init__.py", line 229, in spin
+    executor.spin_once()
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 812, in spin_once
+    self._spin_once_impl(timeout_sec)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 801, in _spin_once_impl
+    handler, entity, node = self.wait_for_ready_callbacks(timeout_sec=timeout_sec)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 784, in wait_for_ready_callbacks
+    return next(self._cb_iter)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 685, in _wait_for_ready_callbacks
+    raise ExternalShutdownException()
+rclpy.executors.ExternalShutdownException
+Traceback (most recent call last):
+  File "/home/linaro/robot_stack/install/rs_navigation/lib/rs_navigation/coverage_node", line 33, in <module>
+    sys.exit(load_entry_point('rs-navigation', 'console_scripts', 'coverage_node')())
+  File "/home/linaro/robot_stack/build/rs_navigation/rs_navigation/ros/coverage_node.py", line 741, in main
+    rclpy.spin(node)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/__init__.py", line 229, in spin
+    executor.spin_once()
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 812, in spin_once
+    self._spin_once_impl(timeout_sec)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 801, in _spin_once_impl
+    handler, entity, node = self.wait_for_ready_callbacks(timeout_sec=timeout_sec)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 784, in wait_for_ready_callbacks
+    return next(self._cb_iter)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 685, in _wait_for_ready_callbacks
+    raise ExternalShutdownException()
+rclpy.executors.ExternalShutdownException

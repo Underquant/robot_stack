@@ -1,0 +1,23 @@
+===== 2026-12-04 09:03:40 start tf =====
++ ros2 launch rs_description description.launch.py sim:=false
++ ros2 launch rs_bringup mid360_mount.launch.py fastlio_config:=/home/linaro/robot_stack/install/fast_lio/share/fast_lio/config/mid360_rk3588.yaml
+[INFO] [launch]: All log files can be found below /home/linaro/.ros/log/2026-12-04-09-03-41-077147-rk3588s-ubuntu-55195
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [launch]: All log files can be found below /home/linaro/.ros/log/2026-12-04-09-03-41-083509-rk3588s-ubuntu-55196
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [static_transform_publisher-1]: process started with pid [55215]
+[INFO] [static_transform_publisher-2]: process started with pid [55217]
+[static_transform_publisher-2] [INFO] [1796346221.301262102] [mid360_to_imu]: Spinning until stopped - publishing transform
+[static_transform_publisher-2] translation: ('0.011000', '0.023290', '-0.044120')
+[static_transform_publisher-2] rotation: ('0.000000', '0.000000', '0.000000', '1.000000')
+[static_transform_publisher-2] from 'livox_frame' to 'imu_link'
+[INFO] [robot_state_publisher-1]: process started with pid [55241]
+[static_transform_publisher-1] [INFO] [1796346221.305744277] [base_to_mid360]: Spinning until stopped - publishing transform
+[static_transform_publisher-1] translation: ('-0.349244', '0.000226', '0.278934')
+[static_transform_publisher-1] rotation: ('0.003662', '0.009399', '0.004484', '0.999939')
+[static_transform_publisher-1] from 'base_footprint' to 'livox_frame'
+[robot_state_publisher-1] [INFO] [1796346221.415559740] [robot_state_publisher]: got segment base_footprint
+[robot_state_publisher-1] [INFO] [1796346221.415690702] [robot_state_publisher]: got segment base_link
+[robot_state_publisher-1] [INFO] [1796346221.415703244] [robot_state_publisher]: got segment caster
+[robot_state_publisher-1] [INFO] [1796346221.415710828] [robot_state_publisher]: got segment left_wheel
+[robot_state_publisher-1] [INFO] [1796346221.415717536] [robot_state_publisher]: got segment right_wheel

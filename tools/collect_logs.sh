@@ -13,12 +13,12 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 # 把机器人端(RK3588)的日志打包成一个 zip，拉到当前这台机器上。
 # 用法：tools/collect_logs.sh [输出文件名]
-#   默认从 linaro@192.168.1.5 的 /home/linaro/robot_logs/current 打包
+#   默认从 linaro@192.168.1.4 的 /home/linaro/robot_logs/current 打包
 #   （已配置 SSH key 免密登录；如果主机/路径/用户不同，用环境变量覆盖，见下）
 set -e
-HOST="${ROBOT_HOST:-192.168.1.5}"
+HOST="${ROBOT_HOST:-192.168.1.4}"
 USER_="${ROBOT_USER:-linaro}"
-REMOTE_DIR="${ROBOT_LOG_DIR:-/home/linaro/robot_logs/current}"
+REMOTE_DIR="${ROBOT_LOG_DIR:-/home/linaro/robot_stack/robot_logs/current}"
 # 2026-11-29：tools/record_motion.sh 录的 rosbag 存在 robot_logs/bags/ 下（和 current/
 # 平级，同一个 robot_logs 根目录），默认一起打包拉回来，排查问题时日志和运动数据对得上。
 # 不想带 bag（可能比较大）时： NO_BAGS=1 tools/collect_logs.sh

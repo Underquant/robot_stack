@@ -1,0 +1,81 @@
+===== 2026-12-04 09:03:29 start bridge =====
++ env WS=/home/linaro/robot_stack RS_SIMULATION=false RS_MAPS_DIR=/home/linaro/robot_stack/maps RS_ROBOT_SH=/home/linaro/robot_stack/scripts/robot.sh RS_LOG_ROOT=/home/linaro/robot_logs ros2 run rs_app_bridge app_bridge --host 192.168.1.5 --port 8000
+INFO:     Started server process [54723]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://192.168.1.5:8000 (Press CTRL+C to quit)
+INFO:     192.168.1.199:60846 - "POST /api/v1/auth/login HTTP/1.1" 200 OK
+INFO:     192.168.1.199:60846 - "GET /api/v1/robot/info HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:60854 - "WebSocket /ws" [accepted]
+INFO:     connection open
+INFO:     192.168.1.199:60846 - "GET /api/v1/statistics/dashboard HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:60846 - "GET /api/v1/slam/maps HTTP/1.1" 200 OK
+INFO:     192.168.1.199:45156 - "GET /api/v1/map/areas?map_name=map_20261204_085514_118853 HTTP/1.1" 200 OK
+INFO:     192.168.1.199:45156 - "GET /api/v1/slam/map/nav?name=map_20261204_085514_118853 HTTP/1.1" 200 OK
+INFO:     192.168.1.199:60466 - "PUT /api/v1/map/areas/cd534a9e-2186-4764-96f9-d8ec388c876f?map_name=map_20261204_085514_118853 HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:34516 - "GET /api/v1/robot/info HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:34516 - "GET /api/v1/map/areas?map_name=map_20261204_085514_118853 HTTP/1.1" 200 OK
+INFO:     192.168.1.199:34516 - "GET /api/v1/slam/map/nav?name=map_20261204_085514_118853 HTTP/1.1" 200 OK
+INFO:     192.168.1.199:49322 - "DELETE /api/v1/map/areas/cd534a9e-2186-4764-96f9-d8ec388c876f?map_name=map_20261204_085514_118853 HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:52496 - "DELETE /api/v1/map/areas/cd534a9e-2186-4764-96f9-d8ec388c876f?map_name=map_20261204_085514_118853 HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:40714 - "PUT /api/v1/map/areas/cd534a9e-2186-4764-96f9-d8ec388c876f?map_name=map_20261204_085514_118853 HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:39814 - "POST /api/v1/map/areas?map_name=map_20261204_085514_118853 HTTP/1.1" 200 OK
+INFO:     192.168.1.199:39830 - "GET /api/v1/map/areas?map_name=map_20261204_085514_118853 HTTP/1.1" 200 OK
+INFO:     192.168.1.199:39814 - "GET /api/v1/slam/maps HTTP/1.1" 200 OK
+INFO:     192.168.1.199:39814 - "GET /api/v1/slam/map/nav?name=map_20261204_085514_118853 HTTP/1.1" 200 OK
+INFO:     192.168.1.199:56244 - "GET /api/v1/status HTTP/1.1" 200 OK
+INFO:     192.168.1.199:56248 - "GET /api/v1/robot/info HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:56248 - "GET /api/v1/region/current HTTP/1.1" 200 OK
+INFO:     192.168.1.199:56248 - "GET /api/v1/map/areas?map_name=map_20261204_085514_118853 HTTP/1.1" 200 OK
+INFO:     192.168.1.199:56248 - "POST /api/v1/region/selected HTTP/1.1" 200 OK
+INFO:     192.168.1.199:56248 - "GET /api/v1/slam/tf_pose HTTP/1.1" 200 OK
+INFO:     192.168.1.199:56248 - "GET /api/v1/slam/map/nav?name=map_20261204_085514_118853 HTTP/1.1" 200 OK
+INFO:     192.168.1.199:51300 - "GET /api/v1/robot/info HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:54208 - "GET /api/v1/slam/tf_pose HTTP/1.1" 200 OK
+INFO:     192.168.1.199:54208 - "GET /api/v1/slam/map/nav?name=map_20261204_085514_118853 HTTP/1.1" 200 OK
+INFO:     192.168.1.199:41468 - "GET /api/v1/robot/info HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:54160 - "POST /api/v1/path/set-variant HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:54160 - "POST /api/v1/path/set-variant HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:38676 - "POST /api/v1/vfd/speed HTTP/1.1" 200 OK
+INFO:     192.168.1.199:38676 - "POST /api/v1/vfd/cmd HTTP/1.1" 200 OK
+INFO:     192.168.1.199:38676 - "POST /api/v1/move HTTP/1.1" 200 OK
+INFO:     192.168.1.199:45206 - "POST /api/v1/move HTTP/1.1" 200 OK
+INFO:     192.168.1.199:45206 - "POST /api/v1/move HTTP/1.1" 200 OK
+INFO:     192.168.1.199:53228 - "POST /api/v1/aux/control HTTP/1.1" 200 OK
+INFO:     192.168.1.199:53228 - "POST /api/v1/aux/control HTTP/1.1" 200 OK
+INFO:     192.168.1.199:53228 - "POST /api/v1/aux/control HTTP/1.1" 200 OK
+INFO:     192.168.1.199:53228 - "POST /api/v1/aux/control HTTP/1.1" 200 OK
+INFO:     192.168.1.199:53228 - "POST /api/v1/vfd/cmd HTTP/1.1" 200 OK
+INFO:     192.168.1.199:53228 - "POST /api/v1/vfd/speed HTTP/1.1" 200 OK
+INFO:     192.168.1.199:53228 - "POST /api/v1/vfd/cmd HTTP/1.1" 200 OK
+INFO:     192.168.1.199:43010 - "POST /api/v1/move HTTP/1.1" 200 OK
+INFO:     192.168.1.199:43010 - "POST /api/v1/move HTTP/1.1" 200 OK
+INFO:     192.168.1.199:50576 - "GET /api/v1/slam/maps HTTP/1.1" 200 OK
+INFO:     192.168.1.199:50576 - "GET /api/v1/region/current HTTP/1.1" 200 OK
+INFO:     192.168.1.199:43918 - "GET /api/v1/region/current HTTP/1.1" 200 OK
+INFO:     192.168.1.199:43918 - "GET /api/v1/map/areas?map_name=map_20261204_085514_118853 HTTP/1.1" 200 OK
+INFO:     192.168.1.199:43918 - "POST /api/v1/region/selected HTTP/1.1" 200 OK
+INFO:     192.168.1.199:43918 - "POST /api/v1/region/start HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [54723]
+===== 2026-12-04 10:15:30 start bridge =====
++ env WS=/home/linaro/robot_stack RS_SIMULATION=false RS_MAPS_DIR=/home/linaro/robot_stack/maps RS_ROBOT_SH=/home/linaro/robot_stack/scripts/robot.sh RS_LOG_ROOT=/home/linaro/robot_logs ros2 run rs_app_bridge app_bridge --host 192.168.1.5 --port 8000
+INFO:     Started server process [53284]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://192.168.1.5:8000 (Press CTRL+C to quit)
+INFO:     192.168.1.199:39746 - "POST /api/v1/auth/login HTTP/1.1" 200 OK
+INFO:     192.168.1.199:39746 - "GET /api/v1/robot/info HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:39756 - "WebSocket /ws" [accepted]
+INFO:     connection open
+INFO:     192.168.1.199:39746 - "GET /api/v1/statistics/dashboard HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:39746 - "GET /api/v1/system/version HTTP/1.1" 404 Not Found
+INFO:     192.168.1.199:39746 - "POST /api/v1/auth/logout HTTP/1.1" 200 OK
+INFO:     192.168.1.219:42682 - "GET / HTTP/1.1" 404 Not Found
+INFO:     192.168.1.219:42682 - "GET /favicon.ico HTTP/1.1" 404 Not Found
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [53284]

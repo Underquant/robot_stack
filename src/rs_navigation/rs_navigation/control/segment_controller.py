@@ -13,6 +13,7 @@
 每段仍是"静止 → 静止"的调用方式不变：Line(a→b) 或 Turn(→heading)，对上层
 （coverage_node / runner）接口保持兼容，只是内部不再做轨迹插值。
 """
+import logging
 import math
 from collections import deque
 from dataclasses import dataclass
@@ -20,6 +21,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from .lateral import LateralController, LateralParams
+
+log = logging.getLogger(__name__)
 
 RUNNING, DONE, BLOCKED = 'running', 'done', 'blocked'
 SEG_RUNNING, SEG_DONE, SEG_BLOCKED = RUNNING, DONE, BLOCKED   # 兼容别名
@@ -71,6 +74,7 @@ class SegmentController:
     def _new_lateral(self):
         lp = self.p.lateral or LateralParams()
         self._lat = LateralController.create(self.p.lateral_kind, lp)
+        log.debug('lateral controller (re)created: kind=%s params=%s', self.p.lateral_kind, lp)
 
     # ------------------------------------------------------------------ start
     def start_line(self, a, b):
@@ -82,6 +86,8 @@ class SegmentController:
         self.heading = math.atan2(d[1], d[0])
         self._new_lateral()
         self._reset_run()
+        log.info('segment START line a=(%.3f, %.3f) b=(%.3f, %.3f) L=%.3fm heading=%.1fdeg v_cmd=%.3f',
+                  self.a[0], self.a[1], self.b[0], self.b[1], self.L, math.degrees(self.heading), self.p.v_cmd)
 
     def start_turn(self, yaw_now, target):
         self.kind = 'turn'
@@ -89,6 +95,9 @@ class SegmentController:
         self.target = float(target)
         self.delta = wrap(self.target - self.yaw0)
         self._reset_run()
+        log.info('segment START turn yaw0=%.1fdeg target=%.1fdeg delta=%.1fdeg w_cmd=%.3f kp_turn=%.3f',
+                  math.degrees(self.yaw0), math.degrees(self.target), math.degrees(self.delta),
+                  self.p.w_cmd, self.p.kp_turn)
 
     def _reset_run(self):
         self.t_after = 0.0
@@ -106,6 +115,8 @@ class SegmentController:
         self._osc_window = deque()  # (t, |err|) 滑动窗口：检测『持续在容差外来回摆动不收敛』
 
     def stop(self):
+        if self.kind is not None:
+            log.info('segment STOP (aborted) kind=%s status=%s err=%.4f', self.kind, self.status, self.err)
         self.kind = None
 
     @property
@@ -131,21 +142,35 @@ class SegmentController:
             v_cmd, w_cmd, err, lag = self._turn_step(pose, dt, w_meas, meas_ok)
 
         if lag:
+            was_frozen = self.frozen
             self.frozen += dt
+            if was_frozen < self.p.stall_time <= self.frozen:
+                log.warning('segment LAG detected kind=%s err=%.4f frozen=%.2fs (stall_time=%.2fs)',
+                            self.kind, err, self.frozen, self.p.stall_time)
             if self.frozen > self.p.stall_time:
+                log.warning('segment BLOCKED kind=%s err=%.4f frozen=%.2fs seg_t=%.2fs',
+                            self.kind, err, self.frozen, self._seg_t)
                 return self._finish(SEG_BLOCKED)
         else:
+            if self.frozen > 0.0:
+                log.debug('segment lag cleared kind=%s frozen_was=%.2fs', self.kind, self.frozen)
             self.frozen = 0.0
 
         tol = self.p.goal_tol if self.kind == 'line' else self.p.yaw_tol
         if abs(err) < tol:
+            if self.t_after == 0.0:
+                log.debug('segment within tolerance kind=%s err=%.4f tol=%.4f', self.kind, err, tol)
             self.t_after += dt
             still = (abs(v_meas) < self.p.stop_v and abs(w_meas) < self.p.stop_w) if meas_ok \
                 else (v_cmd == 0.0 and w_cmd == 0.0)
             self.still = self.still + dt if still else 0.0
             if self.still >= self.p.settle_time:
+                log.info('segment DONE (settled) kind=%s err=%.4f settle=%.2fs seg_t=%.2fs',
+                         self.kind, err, self.still, self._seg_t)
                 return self._finish(SEG_DONE)
             if self.t_after > self.p.finish_timeout:
+                log.info('segment DONE (finish_timeout) kind=%s err=%.4f t_after=%.2fs seg_t=%.2fs',
+                         self.kind, err, self.t_after, self._seg_t)
                 return self._finish(SEG_DONE)
             v_cmd, w_cmd = 0.0, 0.0
         else:
@@ -191,7 +216,12 @@ class SegmentController:
         window_span = max(t_now - dq[0][0], 1e-6)
         expected_progress = abs(p.w_cmd) * window_span * p.osc_min_progress
         actual_progress = start_err - abs(err)
-        return actual_progress < expected_progress
+        stuck = actual_progress < expected_progress
+        if stuck:
+            log.warning('oscillation-stuck detected kind=%s window=%.2fs start_err=%.4f err=%.4f '
+                        'actual_progress=%.4f expected_progress=%.4f',
+                        self.kind, window_span, start_err, err, actual_progress, expected_progress)
+        return stuck
 
     def _delayed_turn_p(self, err, w_meas, meas_ok, tol):
         """带执行延迟预测的 P 角速度控制（_turn_step 与 _line_step 的原地对准共用）。
@@ -249,9 +279,13 @@ class SegmentController:
             if abs(psi) > p.align_tol and self._aligned:
                 self._aligned = False
                 self._align_hold = 0.0
+                log.info('line heading align: DRIVE -> ALIGNING psi=%.1fdeg (align_tol=%.1fdeg) seg_t=%.2fs',
+                         math.degrees(psi), math.degrees(p.align_tol), self._seg_t)
             elif abs(psi) < p.align_release and not self._aligned:
                 self._aligned = True
                 self._align_hold = 0.0
+                log.info('line heading align: ALIGNING -> DRIVE psi=%.1fdeg (align_release=%.1fdeg) seg_t=%.2fs',
+                         math.degrees(psi), math.degrees(p.align_release), self._seg_t)
         drive = self._aligned and remain > p.goal_tol
         v_cmd = math.copysign(p.v_cmd, p.v_cmd) if drive else 0.0
         v_for_lateral = p.v_cmd

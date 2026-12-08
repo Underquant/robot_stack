@@ -7,7 +7,9 @@ coverage:
     # 默认 false），点云避障待点云延迟根因排查清楚后再开。
     cmd_topic: cmd_vel_smoothed
     imu_topic: /livox/imu          # 高频航向积分源（替代 /wheel/odom，见 fusion.py 注释）
-    pose_timeout: 0.3              # 全局位姿超过此时间未更新 → 原地等待
+    pose_timeout: 0.3              # 全局位姿超过此时间未更新 → turn 用 IMU yaw 续控、line 用航位推算（见 pose_grace）
+    pose_grace: 1.5                # 位姿失明宽限 s：超时后继续用 IMU 积分+已发速度外推的最长时间，超过才真正停车。
+                                   # scheduled 配准间隔常 >0.3s，旧版一超时就发零速会把 turn 打断成极限环
     imu_timeout: 0.3               # IMU 超过此时间未更新 → 完成判定退化为"指令是否为零"
     require_region: true
     box_size: 6.0                  # RViz 初始框边长 m（也是 cov plan-pose 的默认正方形边长，可用 cov plan-pose <size> 临时覆盖）

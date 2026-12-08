@@ -1,0 +1,16 @@
+===== 2026-12-04 09:03:45 start chassis =====
++ ros2 run grinder_remote grinder_remote --ros-args --params-file /home/linaro/robot_stack/install/grinder_remote/share/grinder_remote/config/grinder_remote.yaml -p port:=/dev/ttyS3
+[INFO] [1796346226.019521440] [grinder_remote]: 遥控器串口: /dev/ttyS3 19200bps ID=1
+[INFO] [1796346226.027883769] [grinder_remote]: 里程计 ω 使用陀螺仪 /livox/imu (livox_frame.z, 取反=False)
+[WARN] [1796346232.542194735] [grinder_remote]: 设备不支持一帧读取多寄存器(0x03 count=2)，轮速反馈回退为逐个读(~40ms/次)
+[ERROR] [1796346766.047163408] [grinder_remote]: 轮询线程异常(非串口):
+Traceback (most recent call last):
+  File "/home/linaro/robot_stack/build/grinder_remote/grinder_remote/grinder_remote.py", line 608, in _poll_loop
+    self._poll()
+  File "/home/linaro/robot_stack/build/grinder_remote/grinder_remote/grinder_remote.py", line 705, in _poll
+    self._lfault_pub.publish(Int16(data=self._to_int16(Lflt)))
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/publisher.py", line 70, in publish
+    self.__publisher.publish(msg)
+rclpy._rclpy_pybind11.RCLError: Failed to publish: publisher's context is invalid, at ./src/rcl/publisher.c:389
+
+Failed to publish log message to rosout: publisher's context is invalid, at ./src/rcl/publisher.c:389

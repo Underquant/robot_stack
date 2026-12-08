@@ -1,0 +1,157 @@
+===== 2026-12-04 09:03:59 start nav =====
++ ros2 launch rs_navigation nav2.launch.py params_file:=/home/linaro/robot_stack/install/rs_navigation/share/rs_navigation/config/nav2_lowspeed.yaml controller:=rpp use_sim_time:=false enable_collision_monitor:=false
+[INFO] [launch]: All log files can be found below /home/linaro/.ros/log/2026-12-04-09-04-00-236575-rk3588s-ubuntu-56344
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [controller_server-1]: process started with pid [56359]
+[INFO] [planner_server-2]: process started with pid [56361]
+[INFO] [behavior_server-3]: process started with pid [56363]
+[INFO] [bt_navigator-4]: process started with pid [56365]
+[INFO] [waypoint_follower-5]: process started with pid [56367]
+[INFO] [velocity_smoother-6]: process started with pid [56369]
+[INFO] [lifecycle_manager-7]: process started with pid [56379]
+[INFO] [twist_relay-8]: process started with pid [56415]
+[controller_server-1] [INFO] [1796346240.769107816] [controller_server]: 
+[controller_server-1] 	controller_server lifecycle node launched. 
+[controller_server-1] 	Waiting on external lifecycle transitions to activate
+[controller_server-1] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[behavior_server-3] [INFO] [1796346240.744389809] [behavior_server]: 
+[behavior_server-3] 	behavior_server lifecycle node launched. 
+[behavior_server-3] 	Waiting on external lifecycle transitions to activate
+[behavior_server-3] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[bt_navigator-4] [INFO] [1796346240.721247723] [bt_navigator]: 
+[bt_navigator-4] 	bt_navigator lifecycle node launched. 
+[bt_navigator-4] 	Waiting on external lifecycle transitions to activate
+[bt_navigator-4] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[bt_navigator-4] [INFO] [1796346240.722485884] [bt_navigator]: Creating
+[velocity_smoother-6] [INFO] [1796346240.801997101] [velocity_smoother]: 
+[velocity_smoother-6] 	velocity_smoother lifecycle node launched. 
+[velocity_smoother-6] 	Waiting on external lifecycle transitions to activate
+[velocity_smoother-6] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[controller_server-1] [INFO] [1796346240.829350392] [controller_server]: Creating controller server
+[lifecycle_manager-7] [INFO] [1796346240.859542849] [lifecycle_manager_navigation]: Creating
+[lifecycle_manager-7] [INFO] [1796346240.876735638] [lifecycle_manager_navigation]: [34m[1mCreating and initializing lifecycle service clients[0m[0m
+[velocity_smoother-6] [WARN] [1796346240.923887836] [rclcpp]: Failed to set parameter: parameter 'max_velocity' cannot be set because it was not declared
+[velocity_smoother-6] [WARN] [1796346240.923938588] [rclcpp]: Failed to set parameter: parameter 'min_velocity' cannot be set because it was not declared
+[velocity_smoother-6] [WARN] [1796346240.923955505] [rclcpp]: Failed to set parameter: parameter 'max_accel' cannot be set because it was not declared
+[velocity_smoother-6] [WARN] [1796346240.923973297] [rclcpp]: Failed to set parameter: parameter 'max_decel' cannot be set because it was not declared
+[controller_server-1] [INFO] [1796346240.969758997] [local_costmap.local_costmap]: 
+[controller_server-1] 	local_costmap lifecycle node launched. 
+[controller_server-1] 	Waiting on external lifecycle transitions to activate
+[controller_server-1] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[controller_server-1] [INFO] [1796346240.970403015] [local_costmap.local_costmap]: Creating Costmap
+[velocity_smoother-6] [WARN] [1796346241.024076484] [velocity_smoother.rclcpp]: failed to send response to /velocity_smoother/set_parameters (timeout): client will not receive response, at ./src/rmw_response.cpp:154, at ./src/rcl/service.c:314
+[controller_server-1] [WARN] [1796346241.067847291] [rclcpp]: Failed to set parameter: parameter 'FollowPath.desired_linear_vel' cannot be set because it was not declared
+[controller_server-1] [WARN] [1796346241.067909709] [rclcpp]: Failed to set parameter: parameter 'FollowPath.rotate_to_heading_angular_vel' cannot be set because it was not declared
+[controller_server-1] [WARN] [1796346241.067927502] [rclcpp]: Failed to set parameter: parameter 'FollowPath.regulated_linear_scaling_min_speed' cannot be set because it was not declared
+[planner_server-2] [INFO] [1796346241.104450474] [planner_server]: 
+[planner_server-2] 	planner_server lifecycle node launched. 
+[planner_server-2] 	Waiting on external lifecycle transitions to activate
+[planner_server-2] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[planner_server-2] [INFO] [1796346241.114676311] [planner_server]: Creating
+[planner_server-2] [INFO] [1796346241.238083169] [global_costmap.global_costmap]: 
+[planner_server-2] 	global_costmap lifecycle node launched. 
+[planner_server-2] 	Waiting on external lifecycle transitions to activate
+[planner_server-2] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[planner_server-2] [INFO] [1796346241.239578879] [global_costmap.global_costmap]: Creating Costmap
+[waypoint_follower-5] [INFO] [1796346241.343329752] [waypoint_follower]: 
+[waypoint_follower-5] 	waypoint_follower lifecycle node launched. 
+[waypoint_follower-5] 	Waiting on external lifecycle transitions to activate
+[waypoint_follower-5] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[waypoint_follower-5] [INFO] [1796346241.344110275] [waypoint_follower]: Creating
+[lifecycle_manager-7] [INFO] [1796346241.472492527] [lifecycle_manager_navigation]: [34m[1mStarting managed nodes bringup...[0m[0m
+[lifecycle_manager-7] [INFO] [1796346241.473456513] [lifecycle_manager_navigation]: [34m[1mConfiguring controller_server[0m[0m
+[controller_server-1] [INFO] [1796346241.476401556] [controller_server]: Configuring controller interface
+[controller_server-1] [INFO] [1796346241.478012769] [controller_server]: getting goal checker plugins..
+[controller_server-1] [INFO] [1796346241.478371822] [controller_server]: Controller frequency set to 20.0000Hz
+[controller_server-1] [INFO] [1796346241.478523784] [local_costmap.local_costmap]: Configuring
+[controller_server-1] [INFO] [1796346241.532780894] [local_costmap.local_costmap]: Using plugin "voxel_layer"
+[controller_server-1] [INFO] [1796346241.563808416] [local_costmap.local_costmap]: Subscribed to Topics: lidar
+[controller_server-1] [INFO] [1796346241.629896742] [local_costmap.local_costmap]: Initialized plugin "voxel_layer"
+[controller_server-1] [INFO] [1796346241.630000578] [local_costmap.local_costmap]: Using plugin "inflation_layer"
+[controller_server-1] [INFO] [1796346241.631874299] [local_costmap.local_costmap]: Initialized plugin "inflation_layer"
+[controller_server-1] [INFO] [1796346241.744221129] [controller_server]: Created progress_checker : progress_checker of type nav2_controller::SimpleProgressChecker
+[controller_server-1] [INFO] [1796346241.748142701] [controller_server]: Created goal checker : general_goal_checker of type nav2_controller::SimpleGoalChecker
+[controller_server-1] [INFO] [1796346241.751874101] [controller_server]: Created goal checker : precise_goal_checker of type nav2_controller::SimpleGoalChecker
+[controller_server-1] [INFO] [1796346241.754805435] [controller_server]: Controller Server has general_goal_checker precise_goal_checker  goal checkers available.
+[controller_server-1] [INFO] [1796346241.755633792] [controller_server]: Created controller : FollowPath of type nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-1] [INFO] [1796346241.770707561] [controller_server]: Controller Server has FollowPath  controllers available.
+[lifecycle_manager-7] [INFO] [1796346241.792788825] [lifecycle_manager_navigation]: [34m[1mConfiguring planner_server[0m[0m
+[planner_server-2] [INFO] [1796346241.793196586] [planner_server]: Configuring
+[planner_server-2] [INFO] [1796346241.793253755] [global_costmap.global_costmap]: Configuring
+[planner_server-2] [INFO] [1796346241.805417190] [global_costmap.global_costmap]: Using plugin "static_layer"
+[planner_server-2] [INFO] [1796346241.812198344] [global_costmap.global_costmap]: Subscribing to the map topic (/map) with transient local durability
+[planner_server-2] [INFO] [1796346241.815424562] [global_costmap.global_costmap]: Initialized plugin "static_layer"
+[planner_server-2] [INFO] [1796346241.815488147] [global_costmap.global_costmap]: Using plugin "obstacle_layer"
+[planner_server-2] [INFO] [1796346241.817634876] [global_costmap.global_costmap]: Subscribed to Topics: lidar
+[planner_server-2] [INFO] [1796346241.840055649] [global_costmap.global_costmap]: Initialized plugin "obstacle_layer"
+[planner_server-2] [INFO] [1796346241.840113109] [global_costmap.global_costmap]: Using plugin "inflation_layer"
+[planner_server-2] [INFO] [1796346241.843676795] [global_costmap.global_costmap]: Initialized plugin "inflation_layer"
+[planner_server-2] [INFO] [1796346241.876940006] [global_costmap.global_costmap]: StaticLayer: Resizing costmap to 1551 X 1115 at 0.050000 m/pix
+[planner_server-2] [INFO] [1796346241.879533581] [planner_server]: Created global planner plugin GridBased of type nav2_smac_planner/SmacPlanner2D
+[planner_server-2] [INFO] [1796346241.879631001] [planner_server]: Configuring GridBased of type SmacPlanner2D
+[planner_server-2] [INFO] [1796346241.891345256] [planner_server]: Configured plugin GridBased of type SmacPlanner2D with tolerance 0.25, maximum iterations 1000000, max on approach iterations 1000, and allowing unknown traversal.
+[planner_server-2] [INFO] [1796346241.891406508] [planner_server]: Planner Server has GridBased  planners available.
+[velocity_smoother-6] [WARN] [1796346241.924457963] [rclcpp]: Failed to set parameter: parameter 'max_velocity' cannot be set because it was not declared
+[velocity_smoother-6] [WARN] [1796346241.924506673] [rclcpp]: Failed to set parameter: parameter 'min_velocity' cannot be set because it was not declared
+[velocity_smoother-6] [WARN] [1796346241.924523298] [rclcpp]: Failed to set parameter: parameter 'max_accel' cannot be set because it was not declared
+[velocity_smoother-6] [WARN] [1796346241.924538757] [rclcpp]: Failed to set parameter: parameter 'max_decel' cannot be set because it was not declared
+[behavior_server-3] [WARN] [1796346241.925302362] [rclcpp]: Failed to set parameter: parameter 'max_rotational_vel' cannot be set because it was not declared
+[behavior_server-3] [WARN] [1796346241.925425158] [rclcpp]: Failed to set parameter: parameter 'min_rotational_vel' cannot be set because it was not declared
+[behavior_server-3] [WARN] [1796346241.925484076] [rclcpp]: Failed to set parameter: parameter 'rotational_acc_lim' cannot be set because it was not declared
+[lifecycle_manager-7] [INFO] [1796346241.946056796] [lifecycle_manager_navigation]: [34m[1mConfiguring behavior_server[0m[0m
+[behavior_server-3] [INFO] [1796346241.946441515] [behavior_server]: Configuring
+[behavior_server-3] [INFO] [1796346242.066397563] [behavior_server]: Creating behavior plugin spin of type nav2_behaviors/Spin
+[behavior_server-3] [INFO] [1796346242.068616335] [behavior_server]: Configuring spin
+[twist_relay-8] [INFO] [1796346242.217213999] [collision_monitor_bypass]: 转发 cmd_vel_smoothed -> cmd_vel_localized
+[behavior_server-3] [INFO] [1796346242.244321406] [behavior_server]: Creating behavior plugin backup of type nav2_behaviors/BackUp
+[behavior_server-3] [INFO] [1796346242.258580235] [behavior_server]: Configuring backup
+[behavior_server-3] [INFO] [1796346242.283797296] [behavior_server]: Creating behavior plugin drive_on_heading of type nav2_behaviors/DriveOnHeading
+[behavior_server-3] [INFO] [1796346242.285713309] [behavior_server]: Configuring drive_on_heading
+[behavior_server-3] [INFO] [1796346242.303518323] [behavior_server]: Creating behavior plugin wait of type nav2_behaviors/Wait
+[behavior_server-3] [INFO] [1796346242.304761151] [behavior_server]: Configuring wait
+[lifecycle_manager-7] [INFO] [1796346242.320119886] [lifecycle_manager_navigation]: [34m[1mConfiguring bt_navigator[0m[0m
+[bt_navigator-4] [INFO] [1796346242.320550398] [bt_navigator]: Configuring
+[lifecycle_manager-7] [INFO] [1796346242.613086217] [lifecycle_manager_navigation]: [34m[1mConfiguring waypoint_follower[0m[0m
+[waypoint_follower-5] [INFO] [1796346242.613928574] [waypoint_follower]: Configuring
+[waypoint_follower-5] [INFO] [1796346242.687430404] [waypoint_follower]: Created waypoint_task_executor : wait_at_waypoint of type nav2_waypoint_follower::WaitAtWaypoint
+[waypoint_follower-5] [INFO] [1796346242.688065089] [waypoint_follower]: Waypoint pause duration is set to zero, disabling task executor plugin.
+[lifecycle_manager-7] [INFO] [1796346242.688686649] [lifecycle_manager_navigation]: [34m[1mConfiguring velocity_smoother[0m[0m
+[velocity_smoother-6] [INFO] [1796346242.689580050] [velocity_smoother]: Configuring velocity smoother
+[lifecycle_manager-7] [INFO] [1796346242.707119931] [lifecycle_manager_navigation]: [34m[1mActivating controller_server[0m[0m
+[controller_server-1] [INFO] [1796346242.707656321] [controller_server]: Activating
+[controller_server-1] [INFO] [1796346242.707722240] [local_costmap.local_costmap]: Activating
+[controller_server-1] [INFO] [1796346242.707740907] [local_costmap.local_costmap]: Checking transform
+[controller_server-1] [INFO] [1796346242.707849119] [local_costmap.local_costmap]: start
+[controller_server-1] [INFO] [1796346242.858899478] [controller_server]: Activating controller: FollowPath of type regulated_pure_pursuit_controller::RegulatedPurePursuitController
+[controller_server-1] [INFO] [1796346242.859037732] [controller_server]: Creating bond (controller_server) to lifecycle manager.
+[lifecycle_manager-7] [INFO] [1796346242.970671121] [lifecycle_manager_navigation]: Server controller_server connected with bond.
+[lifecycle_manager-7] [INFO] [1796346242.970769999] [lifecycle_manager_navigation]: [34m[1mActivating planner_server[0m[0m
+[planner_server-2] [INFO] [1796346242.971694901] [planner_server]: Activating
+[planner_server-2] [INFO] [1796346242.971760528] [global_costmap.global_costmap]: Activating
+[planner_server-2] [INFO] [1796346242.971775986] [global_costmap.global_costmap]: Checking transform
+[planner_server-2] [INFO] [1796346242.971871072] [global_costmap.global_costmap]: start
+[planner_server-2] [INFO] [1796346243.523155924] [planner_server]: Activating plugin GridBased of type SmacPlanner2D
+[planner_server-2] [INFO] [1796346243.525485824] [planner_server]: Creating bond (planner_server) to lifecycle manager.
+[lifecycle_manager-7] [INFO] [1796346243.634896936] [lifecycle_manager_navigation]: Server planner_server connected with bond.
+[lifecycle_manager-7] [INFO] [1796346243.634968397] [lifecycle_manager_navigation]: [34m[1mActivating behavior_server[0m[0m
+[behavior_server-3] [INFO] [1796346243.635473578] [behavior_server]: Activating
+[behavior_server-3] [INFO] [1796346243.635557580] [behavior_server]: Activating spin
+[behavior_server-3] [INFO] [1796346243.635601040] [behavior_server]: Activating backup
+[behavior_server-3] [INFO] [1796346243.635633999] [behavior_server]: Activating drive_on_heading
+[behavior_server-3] [INFO] [1796346243.635666084] [behavior_server]: Activating wait
+[behavior_server-3] [INFO] [1796346243.635710127] [behavior_server]: Creating bond (behavior_server) to lifecycle manager.
+[lifecycle_manager-7] [INFO] [1796346243.751798556] [lifecycle_manager_navigation]: Server behavior_server connected with bond.
+[lifecycle_manager-7] [INFO] [1796346243.751938269] [lifecycle_manager_navigation]: [34m[1mActivating bt_navigator[0m[0m
+[bt_navigator-4] [INFO] [1796346243.752754667] [bt_navigator]: Activating
+[bt_navigator-4] [INFO] [1796346243.906909611] [bt_navigator]: Creating bond (bt_navigator) to lifecycle manager.
+[lifecycle_manager-7] [INFO] [1796346244.016153885] [lifecycle_manager_navigation]: Server bt_navigator connected with bond.
+[lifecycle_manager-7] [INFO] [1796346244.016226512] [lifecycle_manager_navigation]: [34m[1mActivating waypoint_follower[0m[0m
+[waypoint_follower-5] [INFO] [1796346244.016704859] [waypoint_follower]: Activating
+[waypoint_follower-5] [INFO] [1796346244.016825321] [waypoint_follower]: Creating bond (waypoint_follower) to lifecycle manager.
+[lifecycle_manager-7] [INFO] [1796346244.131314784] [lifecycle_manager_navigation]: Server waypoint_follower connected with bond.
+[lifecycle_manager-7] [INFO] [1796346244.131367285] [lifecycle_manager_navigation]: [34m[1mActivating velocity_smoother[0m[0m
+[velocity_smoother-6] [INFO] [1796346244.132156850] [velocity_smoother]: Activating
+[velocity_smoother-6] [INFO] [1796346244.132357230] [velocity_smoother]: Creating bond (velocity_smoother) to lifecycle manager.
+[lifecycle_manager-7] [INFO] [1796346244.248438947] [lifecycle_manager_navigation]: Server velocity_smoother connected with bond.
+[lifecycle_manager-7] [INFO] [1796346244.248545409] [lifecycle_manager_navigation]: [34m[1mManaged nodes are active[0m[0m
+[lifecycle_manager-7] [INFO] [1796346244.248594702] [lifecycle_manager_navigation]: [34m[1mCreating bond timer...[0m[0m

@@ -14,11 +14,14 @@
     w_corr = ctrl.update(e, psi, v, dt)
     ctrl.reset()
 """
+import logging
 import math
 from dataclasses import dataclass, field
 from typing import List
 
 import numpy as np
+
+log = logging.getLogger(__name__)
 
 
 def clamp(x, lo, hi):
@@ -58,7 +61,11 @@ class LateralController:
 
     def update(self, e: float, psi: float, v: float, dt: float) -> float:
         w = self._update(e, psi, v, dt)
-        return clamp(w, -self.p.w_max, self.p.w_max)
+        w_clamped = clamp(w, -self.p.w_max, self.p.w_max)
+        if w_clamped != w:
+            log.debug('lateral output saturated: raw=%.4f clamped=%.4f w_max=%.3f e=%.4f psi=%.4f',
+                      w, w_clamped, self.p.w_max, e, psi)
+        return w_clamped
 
     def _update(self, e, psi, v, dt):
         raise NotImplementedError
@@ -67,7 +74,10 @@ class LateralController:
     def create(kind: str, params: LateralParams = None) -> 'LateralController':
         kind = kind.lower()
         if kind not in _REGISTRY:
+            log.error('unknown lateral controller kind=%r, available=%s', kind, list(_REGISTRY))
             raise ValueError(f'未知横向控制器: {kind!r}，可选 {list(_REGISTRY)}')
+        log.info('lateral controller created: kind=%s w_max=%.3f v_ref=%.3f', kind, (params or LateralParams()).w_max,
+                 (params or LateralParams()).v_ref)
         return _REGISTRY[kind](params)
 
 
@@ -132,6 +142,7 @@ class LqrLateral(LateralController):
         if self._v_for_k is None or abs(v - self._v_for_k) > 0.03:
             self._k = self._gain(v if abs(v) > 1e-3 else self.p.v_ref)
             self._v_for_k = v
+            log.debug('LQR gain recomputed for v=%.3f: k_e=%.4f k_psi=%.4f', v, *self._k)
         k_e, k_psi = self._k
         return -(k_e * e + k_psi * psi)
 
@@ -175,6 +186,7 @@ class MpcLateral(LateralController):
         if self._K_seq is None or self._cache_v is None or abs(v_lin - self._cache_v) > 0.03:
             self._K_seq = self._solve_gains(v_lin, p.mpc_dt, p.mpc_horizon)
             self._cache_v = v_lin
+            log.debug('MPC gain sequence recomputed for v=%.3f (horizon=%d, dt=%.3f)', v_lin, p.mpc_horizon, p.mpc_dt)
         K0 = self._K_seq[0]
         x = np.array([[e], [psi]])
         u = -(K0 @ x)[0, 0]

@@ -1,0 +1,16 @@
+===== 2026-12-04 09:03:48 start lio =====
++ ros2 run fast_lio fastlio_mapping --ros-args -r __node:=laser_mapping --params-file /home/linaro/robot_stack/install/fast_lio/share/fast_lio/config/mid360_rk3588.yaml -p use_sim_time:=false -p publish.tf_en:=false -p publish.scan_publish_en:=true -p publish.map_en:=false -p pcd_save.pcd_save_en:=false
++ ros2 run rs_localization lio_bridge --ros-args --params-file /home/linaro/robot_stack/install/rs_bringup/share/rs_bringup/config/map_export.yaml -p mapping:=true -p use_sim_time:=false -p imu_frame:=imu_link -p base_frame:=base_footprint -p pcd_path:=/home/linaro/robot_stack/maps/map.pcd -p export.directory:=/home/linaro/robot_stack/maps -p publish_global_pose:=false -p publish_grid:=false
+[INFO] [1796346228.413410457] [laser_mapping]: p_pre->lidar_type 1
+Multi thread started 
+~~~~/home/linaro/robot_stack/src/third_party/FAST_LIO/ file opened
+[INFO] [1796346228.424144689] [laser_mapping]: Node init finished.
+IMU Initial Done
+[WARN] [1796346228.616607760] [laser_mapping]: No point, skip this scan!
+
+[INFO] [1796346228.723152639] [laser_mapping]: Initialize the map kdtree
+[INFO] [1796346228.846988027] [lio_bridge]: odom origin: first base pose
+[INFO] [1796346230.648712829] [laser_mapping]: ground prior armed: up=(-0.012 0.002 1.000) h0=-0.015
+[INFO] [1796346765.624042666] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[INFO] [1796346765.624058708] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+Rebuild thread terminated normally

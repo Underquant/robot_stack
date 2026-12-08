@@ -1,0 +1,50 @@
+===== 2026-12-04 09:03:53 start loc =====
++ ros2 run rs_localization relocalization --ros-args --params-file /home/linaro/robot_stack/install/rs_bringup/share/rs_bringup/config/localization.yaml -p pcd_path:=/home/linaro/robot_stack/maps/map_20261204_085514_118853/map_20261204_085514_118853.pcd -p base_frame:=base_footprint -p gate_navigation_commands:=true -r cmd_vel:=cmd_vel_gated
++ ros2 run nav2_map_server map_server --ros-args -p yaml_filename:=/home/linaro/robot_stack/maps/map_20261204_085514_118853/map_20261204_085514_118853.yaml
++ ros2 run nav2_lifecycle_manager lifecycle_manager --ros-args -r __node:=lifecycle_manager_localization -p autostart:=true -p node_names:=[map_server]
+[INFO] [1796346234.154360182] [lifecycle_manager_localization]: Creating
+[INFO] [1796346234.158557680] [lifecycle_manager_localization]: [34m[1mCreating and initializing lifecycle service clients[0m[0m
+[INFO] [1796346234.237591151] [map_server]: 
+	map_server lifecycle node launched. 
+	Waiting on external lifecycle transitions to activate
+	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[INFO] [1796346234.238145625] [map_server]: Creating
+[INFO] [1796346234.387526772] [relocalization]: Loaded prior map with 58621 GICP points
+[INFO] [1796346234.387739987] [relocalization]: relocalization mode=scheduled planar=1 submap=1 threads=2
+[INFO] [1796346234.398116039] [relocalization]: localization state:  -> INITIALIZING
+[INFO] [1796346235.160307880] [lifecycle_manager_localization]: [34m[1mStarting managed nodes bringup...[0m[0m
+[INFO] [1796346235.160456926] [lifecycle_manager_localization]: [34m[1mConfiguring map_server[0m[0m
+[INFO] [1796346235.161058068] [map_server]: Configuring
+[INFO] [1796346235.161148488] [map_io]: Loading yaml file: /home/linaro/robot_stack/maps/map_20261204_085514_118853/map_20261204_085514_118853.yaml
+[INFO] [1796346235.161440746] [map_io]: resolution: 0.05
+[INFO] [1796346235.161456788] [map_io]: origin[0]: -43.8851
+[INFO] [1796346235.161463788] [map_io]: origin[1]: -18.6888
+[INFO] [1796346235.161469914] [map_io]: origin[2]: 0
+[INFO] [1796346235.161476330] [map_io]: free_thresh: 0.25
+[INFO] [1796346235.161482456] [map_io]: occupied_thresh: 0.65
+[INFO] [1796346235.161488872] [map_io]: mode: trinary
+[INFO] [1796346235.161495873] [map_io]: negate: 0
+[INFO] [1796346235.161665044] [map_io]: Loading image_file: /home/linaro/robot_stack/maps/map_20261204_085514_118853/map_20261204_085514_118853.pgm
+[INFO] [1796346235.546372913] [map_io]: Read map /home/linaro/robot_stack/maps/map_20261204_085514_118853/map_20261204_085514_118853.pgm: 1551 X 1115 map @ 0.05 m/cell
+[INFO] [1796346235.556586210] [lifecycle_manager_localization]: [34m[1mActivating map_server[0m[0m
+[INFO] [1796346235.556744590] [map_server]: Activating
+[INFO] [1796346235.558338886] [map_server]: Creating bond (map_server) to lifecycle manager.
+[INFO] [1796346235.591274554] [relocalization]: KISS-Matcher initialization verified by small_gicp
+[INFO] [1796346235.624671068] [relocalization]: localization state: INITIALIZING -> TRACKING
+[INFO] [1796346235.667471772] [lifecycle_manager_localization]: Server map_server connected with bond.
+[INFO] [1796346235.667595443] [lifecycle_manager_localization]: [34m[1mManaged nodes are active[0m[0m
+[INFO] [1796346235.667638027] [lifecycle_manager_localization]: [34m[1mCreating bond timer...[0m[0m
+[INFO] [1796346688.661569909] [relocalization]: localization state: TRACKING -> DEAD_RECKONING
+[WARN] [1796346688.661895707] [relocalization]: GICP tracking lost: LIO dead reckoning, re-matching around the last pose
+[INFO] [1796346765.209418319] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[INFO] [1796346765.209478111] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[INFO] [1796346765.209475195] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[INFO] [1796346765.209638239] [lifecycle_manager_localization]: Running Nav2 LifecycleManager rcl preshutdown (lifecycle_manager_localization)
+[INFO] [1796346765.209745282] [lifecycle_manager_localization]: [34m[1mTerminating bond timer...[0m[0m
+[INFO] [1796346765.210108705] [map_server]: Running Nav2 LifecycleNode rcl preshutdown (map_server)
+[INFO] [1796346765.210445003] [map_server]: Deactivating
+[INFO] [1796346765.210550005] [map_server]: Destroying bond (map_server) to lifecycle manager.
+[INFO] [1796346765.221252895] [map_server]: Cleaning up
+[INFO] [1796346765.221749028] [map_server]: Destroying bond (map_server) to lifecycle manager.
+[INFO] [1796346765.229032361] [lifecycle_manager_localization]: Destroying lifecycle_manager_localization
+[INFO] [1796346765.232253291] [map_server]: Destroying

@@ -63,7 +63,25 @@ class PoseFusion:
 
     @property
     def velocity(self):
-        return (0.0, self.imu[-1][1] if self.imu else 0.0)
+        """返回 (0, 平滑后的 IMU 角速度)。
+
+        2026-12-07：原来直接返回最近一帧瞬时角速度，喂给 _delayed_turn_p 的
+        e_pred = err - w_meas*turn_delay（turn_delay=0.4s）。IMU 单帧噪声大，
+        乘上 0.4s 后被放大成 ±0.04~0.12rad 的预测抖动，在 yaw_tol=0.04 附近
+        表现为反复翻号、永远稳不住（app.log 里 turn 段 178 次 oscillation-stuck）。
+        改成最近 0.1s 滑动平均（约 5 帧 @50Hz），既能反映真实转向速率，又滤掉
+        单帧尖峰；窗口短，不引入额外相位滞后。
+        """
+        if not self.imu:
+            return 0.0, 0.0
+        t_last = self.imu[-1][0]
+        acc = 0.0
+        n = 0
+        for t, yaw_rate in self.imu:
+            if t_last - t <= 0.1:
+                acc += yaw_rate
+                n += 1
+        return 0.0, acc / n if n else self.imu[-1][1]
 
     @property
     def wheel_time(self):

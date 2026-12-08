@@ -81,7 +81,13 @@ class CoverageNode(Node):
         for k, f in LateralParams.__dataclass_fields__.items():
             self.declare_parameter('motion.lateral.' + k, f.default)
         for k, v in dict(rate=50.0, cmd_topic='cmd_vel_out', imu_topic='/livox/imu',
-                         pose_timeout=0.3, imu_timeout=0.3, box_size=6.0, require_region=True,
+                         pose_timeout=0.3, imu_timeout=0.3,
+                         # 2026-12-07：scheduled 配准间隔常常 >0.3s，超时就发零速会把 turn 段
+                         # 打断成"转一下→停→转过头→反向"的 ±25° 极限环（app.log 里 128 次
+                         # pose unavailable + 178 次 oscillation-stuck 就是这么来的）。
+                         # turn 段只需要 yaw（IMU 高频积分独立可用），位置用航位推算短期外推；
+                         # 超过这个宽限期才真正停车，避免定位长时间丢失还盲目开。
+                         pose_grace=1.5, box_size=6.0, require_region=True,
                          costmap_topic='global_costmap/costmap', lethal_cost=90, rejoin_clear=0.8,
                          path_min_segment=0.3, max_retries=2, max_skips=3, planner_id='GridBased',
                          preview_path='/tmp/coverage_preview.png',
@@ -110,6 +116,13 @@ class CoverageNode(Node):
         self.ready = False
         self.pose_wall = None
         self.imu_wall = None
+        # 航位推算：global_pose 到达时锚定，超时期间用 IMU yaw + 已发 v 外推，
+        # 让 50Hz 控制环在 scheduled 配准的空档里仍能连续控制（见 _control_pose）。
+        # 只用于运行中的控制；规划/框选等仍走严格的 _pose()，不受外推污染。
+        self._dr_anchor = None        # (x, y, yaw, monotonic_t) 最近一次真实/外推锚点
+        self._dr_anchor_v = 0.0       # 外推用的线速度（每 tick 同步为实际发出的 v）
+        self._log_throttle = {}       # 高频告警节流时间戳
+        self._dr_stale_warned = False
         self.active_seg = None
         self.viz_dirty = True
         self.plan_pending = False
@@ -210,12 +223,13 @@ class CoverageNode(Node):
     def _set_state(self, s):
         if s == self.state:
             return
+        prev = self.state
         self.state = s
         self.state_pub.publish(String(data=s))
         self.active_pub.publish(Bool(data=s == RUNNING))
         self._publish_job_state(_JOB_STATE_MAP.get(s, 'idle'))
         self.box.locked = s == RUNNING
-        self.get_logger().info(f'coverage: {s}')
+        self.get_logger().info(f'coverage: state {prev} -> {s}')
         self.viz_dirty = True
 
     def _publish_job_state(self, v):
@@ -230,6 +244,49 @@ class CoverageNode(Node):
         if p is None or self.pose_wall is None or time.monotonic() - self.pose_wall > self._g('pose_timeout'):
             return None
         return p[:3]
+
+    def _control_pose(self, kind):
+        """控制环专用位姿：/global_pose 短暂超时不停控制，用航位推算补上空档。
+
+        2026-12-07 app 摇摆根因（app.log）：relocalization 是 scheduled 配准，间隔常常
+        > pose_timeout=0.3s。旧 _control_tick 一超时就 `publish(Twist()) + return`，把
+        50Hz 控制环打断成"发指令→失明→零速→再发指令"：转向有 0.3~0.5s 执行延迟，
+        失明期间车还在按旧指令转，恢复时误差已翻号又反向转，形成 ±25° 极限环；
+        同时 update() 不被调用，frozen 永远攒不满 stall_time，摇到天荒地老也不 BLOCKED。
+
+        这里按段类型分级处理：
+          - turn：只需 yaw，而 fusion 的 yaw 来自 IMU 高频积分，与 global_pose 刷新率
+                  无关，所以只要 IMU 新鲜就继续用（位置用上次锚点，turn 根本不读 x/y）。
+          - line：需要 x/y 算贴线误差，用上次锚点 + 已发 v·dt 沿 IMU yaw 外推，
+                  误差与"按时间判定行程"的设计假设一致；超过 pose_grace 才判失明。
+        IMU 本身超时则退化：fusion 的 yaw 不再增长，继续转只会开环乱转，此时返回 None。
+        """
+        p = self.fusion.pose()
+        if p is None or self.imu_wall is None:
+            return None
+        now = time.monotonic()
+        imu_ok = now - self.imu_wall < self._g('imu_timeout')
+        fresh = self.pose_wall is not None and now - self.pose_wall <= self._g('pose_timeout')
+        if fresh:
+            # 锚到真实位姿；turn 段的 x/y 也顺带刷新，避免切到 line 时位置突变
+            self._dr_anchor = (p[0], p[1], p[2], now)
+            return p[:3]
+        if not imu_ok:
+            return None
+        age = now - self.pose_wall if self.pose_wall is not None else float('inf')
+        if kind == 'turn':
+            # turn 只看 yaw：IMU 积分的 yaw 是新鲜的，不受配准间隔影响。
+            # 宽限只用来防止定位真丢了还盲目转（turn 无位置可校，完全靠 IMU）。
+            if age > self._g('pose_grace'):
+                return None
+            return (p[0], p[1], p[2])
+        # line：沿上次锚点用"已发速度 × 经过时间"外推位置，yaw 仍取 IMU 积分值
+        if self._dr_anchor is None or age > self._g('pose_grace'):
+            return None
+        ax, ay, ayaw, at = self._dr_anchor
+        dt = max(0.0, now - at)
+        v = self._dr_anchor_v
+        return (ax + v * dt * math.cos(ayaw), ay + v * dt * math.sin(ayaw), p[2])
 
     # ================================================================== inputs
     def _on_map(self, m):
@@ -326,12 +383,14 @@ class CoverageNode(Node):
                 (m.info.origin.position.x, m.info.origin.position.y), robot,
                 region=region, start_xy=start)
         except Exception as e:  # noqa: BLE001
+            self.get_logger().error(f'cmd_plan: planning raised exception: {e!r}')
             return False, f'planning failed: {e}'
         self.plan, self.region, self.runner = plan, region, None
         pts = [s.points for s in plan.steps if s.kind != 'turn']
         self.path_pub.publish(path_msg(self._header(), np.vstack(pts)) if pts else Path(header=self._header()))
         self._set_state(PLANNED)
         self._render_preview()
+        self.get_logger().info(f'cmd_plan: planned {len(plan.steps)} steps in {time.time() - t0:.2f}s: {plan.stats}')
         return True, f'planned in {time.time() - t0:.2f}s: {plan.stats}'
 
     def cmd_plan_from_pose(self):
@@ -449,12 +508,15 @@ class CoverageNode(Node):
     def cmd_start(self):
         if self.state == PAUSED:
             self._set_state(RUNNING)
+            self.get_logger().info('cmd_start: resumed from PAUSED')
             return True, 'resumed'
         if self.state == RUNNING:
             return False, 'already running'
         if not self.ready:
+            self.get_logger().warning('cmd_start rejected: localization not ready')
             return False, 'localization not ready'
         if self.plan is None:
+            self.get_logger().warning('cmd_start rejected: no plan')
             return False, 'no plan: drag the box, then `cov plan`'
         # 断点续作：plan 由 _try_restore_checkpoint 恢复时带着 idx/idx_to，首次 start 消费掉；
         # 之后一律从头跑（_resume_pending 只在恢复后、第一次 start 前为真）。
@@ -471,6 +533,8 @@ class CoverageNode(Node):
                                      idx=idx, idx_to=idx_to)
         self._set_state(RUNNING)
         self._publish_progress(force=True)
+        self.get_logger().info(f'cmd_start: started at step {idx} (range to '
+                               f'{idx_to if idx_to >= 0 else "end"})')
         return True, 'started'
 
     def cmd_pause(self):
@@ -479,6 +543,7 @@ class CoverageNode(Node):
         self._abort_motion(requeue=True)
         self._set_state(PAUSED)
         self._save_checkpoint(force=True)
+        self.get_logger().info(f'cmd_pause: paused at step {self.runner.idx if self.runner else "?"}')
         return True, 'paused'
 
     def cmd_stop(self):
@@ -486,6 +551,7 @@ class CoverageNode(Node):
         self.runner = None
         self._set_state(PLANNED if self.plan is not None else IDLE)
         self.ckpt.clear()               # 彻底停止=放弃现场，与 segment_planner._reset_job 语义一致
+        self.get_logger().info('cmd_stop: stopped, checkpoint cleared')
         return True, 'stopped'
 
     def cmd_clear(self):
@@ -495,6 +561,7 @@ class CoverageNode(Node):
         self.path_pub.publish(Path(header=self._header()))
         self._set_state(IDLE)
         self.ckpt.clear()
+        self.get_logger().info('cmd_clear: region and plan cleared')
         return True, 'region cleared'
 
     def _on_seg_range(self, msg):
@@ -537,6 +604,8 @@ class CoverageNode(Node):
         self._log(ok, msg_text)
 
     def _abort_motion(self, requeue):
+        if self.ctrl.kind is not None:
+            self.get_logger().info(f'_abort_motion: aborting active {self.ctrl.kind} segment (requeue={requeue})')
         if self.ctrl.kind is not None and requeue and self.runner is not None and self.runner.current is not None:
             self.runner.queue.insert(0, self.runner.current)      # 暂停：当前动作恢复后重做
             self.runner.current = None
@@ -546,12 +615,24 @@ class CoverageNode(Node):
         self.cmd_pub.publish(Twist())
 
     # ================================================================== execution
+    def _warn_throttled(self, key, msg, interval=2.0):
+        now = time.monotonic()
+        if now - self._log_throttle.get(key, -interval) < interval:
+            return
+        self._log_throttle[key] = now
+        self.get_logger().warning(msg)
+
     def _control_tick(self):
         if self.state != RUNNING or self.runner is None:
             return
-        pose = self._pose()
+        pose = self._control_pose(self.ctrl.kind)
         if pose is None:
-            self.cmd_pub.publish(Twist())                        # 定位过期：原地等
+            if self.ctrl.kind is not None:
+                self._warn_throttled('pose_lost',
+                                     'control_tick: pose unavailable (IMU/global_pose stale) while segment active, '
+                                     'holding still')
+            self.cmd_pub.publish(Twist())                        # 定位真丢了：原地等
+            self._dr_anchor_v = 0.0
             return
         if self.plan_pending:
             return
@@ -560,23 +641,33 @@ class CoverageNode(Node):
             return
         v_meas, w_meas = self.fusion.velocity
         meas_ok = self.imu_wall is not None and time.monotonic() - self.imu_wall < self._g('imu_timeout')
+        if not meas_ok:
+            self.get_logger().debug('control_tick: IMU measurement stale/unavailable, meas_ok=False')
         v, w, st = self.ctrl.update(pose, v_meas, w_meas, 1.0 / self._g('rate'), meas_ok)
         cmd = Twist()
         cmd.linear.x, cmd.angular.z = float(v), float(w)
         self.cmd_pub.publish(cmd)
+        # 供下次 global_pose 空档做航位推算：记下实际发出的速度；anchor 只由真实位姿刷新
+        self._dr_anchor_v = float(v)
+        self.get_logger().debug(f'control_tick: pose={tuple(round(p, 3) for p in pose)} '
+                                f'v_meas={v_meas:.3f} w_meas={w_meas:.3f} meas_ok={meas_ok} '
+                                f'-> v={v:.3f} w={w:.3f} status={st}')
         if st in (DONE, BLOCKED):
+            self.get_logger().info(f'control_tick: segment finished with status={st} (step {self.runner.idx})')
             self.ctrl.stop()
             self.active_seg = None
             prev_idx = self.runner.idx
             self.runner.on_result(st == DONE)
             self.viz_dirty = True
             if self.runner.idx != prev_idx:        # 完成了一个 step → 对齐 segment_planner 的逐段进度播报
+                self.get_logger().info(f'control_tick: step advanced {prev_idx} -> {self.runner.idx}')
                 self._publish_progress()
                 self._save_checkpoint()
 
     def _next_action(self, pose):
         act = self.runner.next_action(yaw_now=pose[2])
         if act is None:
+            self.get_logger().info(f'_next_action: runner exhausted, status={self.runner.status}')
             self._set_state(DONE_S if self.runner.status == 'DONE' else FAILED)
             for line in self.runner.log:
                 self.get_logger().warning(line)
@@ -587,17 +678,24 @@ class CoverageNode(Node):
             return
         self.ctrl.p = self._motion_params()
         if act[0] == 'turn':
+            self.get_logger().info(f'_next_action: dispatch turn -> target={math.degrees(act[1]):.1f}deg '
+                                   f'(step {self.runner.idx})')
             self.ctrl.start_turn(pose[2], act[1])
         elif act[0] == 'line':
             a = np.array(pose[:2]) if act[3] == 'transit' else np.asarray(act[1], float)
+            self.get_logger().info(f'_next_action: dispatch line[{act[3]}] -> a={tuple(round(float(v), 3) for v in a)} '
+                                   f'b={tuple(round(float(v), 3) for v in act[2])} (step {self.runner.idx})')
             self.ctrl.start_line(a, act[2])
             self.active_seg = np.array([a, act[2]])
         else:
+            self.get_logger().info(f'_next_action: dispatch plan[{act[3] if len(act) > 3 else "?"}] '
+                                   f'-> goal={tuple(round(float(v), 3) for v in act[1])} (step {self.runner.idx})')
             self._request_path(act[1], act[2])
         self.viz_dirty = True
 
     def _request_path(self, goal_xy, heading):
         if not self.planner.wait_for_server(timeout_sec=0.5):
+            self.get_logger().warning('_request_path: compute_path_to_pose server unavailable')
             self.runner.on_result(False)
             return
         goal = ComputePathToPose.Goal()
@@ -607,18 +705,28 @@ class CoverageNode(Node):
         goal.use_start = False
         goal.planner_id = self._g('planner_id')
         self.plan_pending = True
+        self.get_logger().info(f'_request_path: requesting global plan to ({goal_xy[0]:.3f}, {goal_xy[1]:.3f}) '
+                               f'heading={math.degrees(heading):.1f}deg')
         self.planner.send_goal_async(goal).add_done_callback(self._on_plan_goal)
 
     def _on_plan_goal(self, fut):
         gh = fut.result()
         if not gh.accepted:
+            self.get_logger().warning('_on_plan_goal: global planner goal rejected')
             self._on_path(None)
             return
-        gh.get_result_async().add_done_callback(
-            lambda f: self._on_path(f.result().result.path if f.result().status == GoalStatus.STATUS_SUCCEEDED else None))
+
+        def _done(f):
+            res = f.result()
+            if res.status != GoalStatus.STATUS_SUCCEEDED:
+                self.get_logger().warning(f'_on_plan_goal: global planner goal finished with status={res.status}')
+            self._on_path(res.result.path if res.status == GoalStatus.STATUS_SUCCEEDED else None)
+
+        gh.get_result_async().add_done_callback(_done)
 
     def _on_path(self, path):
         if not self.plan_pending:
+            self.get_logger().debug('_on_path: late result ignored (paused/stopped meanwhile)')
             return                                               # 暂停/停止后迟到的结果
         self.plan_pending = False
         if path is None or not path.poses:
@@ -628,6 +736,7 @@ class CoverageNode(Node):
         pts = np.array([[p.pose.position.x, p.pose.position.y] for p in path.poses])
         grid = GridView.from_msg(self.costmap, self._g('lethal_cost')) if self.costmap is not None else None
         pts = simplify_path(pts, grid, self._g('path_min_segment'))
+        self.get_logger().info(f'_on_path: global plan received, {len(path.poses)} poses simplified to {len(pts)} points')
         self.runner.on_result(True, path=pts)
         self.viz_dirty = True
 

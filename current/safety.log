@@ -1,0 +1,66 @@
+===== 2026-12-04 09:03:57 start safety =====
++ ros2 run twist_mux twist_mux --ros-args --params-file /home/linaro/robot_stack/install/rs_safety/share/rs_safety/config/twist_mux.yaml -r cmd_vel_out:=cmd_vel_mux
++ ros2 run rs_safety goal_hold
++ ros2 run rs_safety speed_manager --ros-args -p level:=slow -p hard_limit_linear:=0.6 -p hard_limit_angular:=0.6
++ ros2 run rs_safety safety_guard --ros-args --params-file /home/linaro/robot_stack/install/rs_safety/share/rs_safety/config/safety.yaml
+[INFO] [1796346237.307872937] [twist_mux]: Topic handler 'topics.joystick' subscribed to topic 'cmd_vel_joy': timeout = 0.500000s , priority = 100.
+[INFO] [1796346237.309098264] [twist_mux]: Topic handler 'topics.navigation' subscribed to topic 'cmd_vel_gated': timeout = 0.500000s , priority = 10.
+[INFO] [1796346237.310118544] [twist_mux]: Topic handler 'locks.nav_hold' subscribed to topic 'nav_hold': timeout = 1.000000s , priority = 50.
+[INFO] [1796346237.311319078] [twist_mux]: Topic handler 'locks.pause' subscribed to topic 'safety/pause': timeout = None , priority = 255.
+[INFO] [1796346237.892038154] [goal_hold]: navigation locked (goal finished)
+[INFO] [1796346238.751112120] [safety_guard]: safety state: NO_LOCALIZATION
+[INFO] [1796346239.393140979] [safety_guard]: safety state: OK
+[INFO] [1796346242.305617801] [speed_manager]: speed set: linear 0.10 m/s, angular 0.20 rad/s
+[INFO] [1796346242.931563326] [speed_manager]: speed set: linear 0.10 m/s, angular 0.20 rad/s
+[INFO] [1796346608.414382486] [goal_hold]: navigation unlocked (new goal)
+[INFO] [1796346659.513154868] [safety_guard]: safety state: NO_LIDAR
+[INFO] [1796346660.533360201] [safety_guard]: safety state: NO_LOCALIZATION
+[INFO] [1796346764.362950488] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+Traceback (most recent call last):
+  File "/home/linaro/robot_stack/install/rs_safety/lib/rs_safety/speed_manager", line 33, in <module>
+    sys.exit(load_entry_point('rs-safety', 'console_scripts', 'speed_manager')())
+  File "/home/linaro/robot_stack/build/rs_safety/rs_safety/speed_manager.py", line 148, in main
+    rclpy.spin(SpeedManager())
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/__init__.py", line 229, in spin
+    executor.spin_once()
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 812, in spin_once
+    self._spin_once_impl(timeout_sec)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 801, in _spin_once_impl
+    handler, entity, node = self.wait_for_ready_callbacks(timeout_sec=timeout_sec)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 784, in wait_for_ready_callbacks
+    return next(self._cb_iter)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 685, in _wait_for_ready_callbacks
+    raise ExternalShutdownException()
+rclpy.executors.ExternalShutdownException
+Traceback (most recent call last):
+  File "/home/linaro/robot_stack/install/rs_safety/lib/rs_safety/goal_hold", line 33, in <module>
+    sys.exit(load_entry_point('rs-safety', 'console_scripts', 'goal_hold')())
+  File "/home/linaro/robot_stack/build/rs_safety/rs_safety/goal_hold.py", line 51, in main
+    rclpy.spin(GoalHold())
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/__init__.py", line 229, in spin
+Traceback (most recent call last):
+  File "/home/linaro/robot_stack/install/rs_safety/lib/rs_safety/safety_guard", line 33, in <module>
+    executor.spin_once()
+    sys.exit(load_entry_point('rs-safety', 'console_scripts', 'safety_guard')())
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 812, in spin_once
+  File "/home/linaro/robot_stack/build/rs_safety/rs_safety/safety_guard.py", line 112, in main
+    rclpy.spin(SafetyGuard())
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/__init__.py", line 229, in spin
+    self._spin_once_impl(timeout_sec)
+    executor.spin_once()
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 801, in _spin_once_impl
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 812, in spin_once
+    handler, entity, node = self.wait_for_ready_callbacks(timeout_sec=timeout_sec)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 784, in wait_for_ready_callbacks
+    self._spin_once_impl(timeout_sec)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 801, in _spin_once_impl
+    return next(self._cb_iter)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 685, in _wait_for_ready_callbacks
+    handler, entity, node = self.wait_for_ready_callbacks(timeout_sec=timeout_sec)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 784, in wait_for_ready_callbacks
+    raise ExternalShutdownException()
+rclpy.executors.ExternalShutdownException
+    return next(self._cb_iter)
+  File "/opt/ros/humble/local/lib/python3.10/dist-packages/rclpy/executors.py", line 685, in _wait_for_ready_callbacks
+    raise ExternalShutdownException()
+rclpy.executors.ExternalShutdownException

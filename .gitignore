@@ -3,7 +3,8 @@ install/
 log/
 __pycache__/
 *.pyc
-maps/map_*/
-src/lk_Ros2grinder/
-# src/lk_Ros2grinder/vendor/wheels/subei_sbkit-0.2.22/sbkit.zip
-current/
+maps/
+.vscode/sftp.json
+rosbag2*
+robot_logs/
+bags/
