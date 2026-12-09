@@ -69,6 +69,28 @@ def test_turn_converges_under_actuator_delay():
             assert flips <= 2, f'指令方向翻转 {flips} 次（极限环）'
 
 
+def test_turn_tail_latches_zero_no_reverse_brake():
+    """2026-12-09 实车 72.6° 转向 35.6s（8.9s 已到位、后 26s 全是尾部反向刹车）。
+
+    实车序列回放：旧逻辑 25 次方向翻转、到位后 93% 周期仍在下令；纯 PID 89 次（最差）；
+    "进容差即闩锁零指令" 0 次、到位后仅 1% 非零命令。这里固化闩锁行为，防止回退。
+    """
+    p = MotionParams()
+    c = SegmentController(p)
+    c.start_turn(0.0, math.radians(72.6))
+    # 进入容差 → 直接零；随后误差在容差内抖动（模拟 IMU 噪声）也必须保持零
+    cmds = []
+    for e in (0.05, 0.02, -0.01, 0.03, 0.0):
+        cmds.append(c._delayed_turn_p(e, 0.12, True, p.yaw_tol))
+    assert all(abs(u) < 1e-9 for u in cmds), f'容差内不应再下令: {cmds}'
+    # 冲过 3 倍容差（≈10°）才重新接管纠偏
+    assert c._delayed_turn_p(0.25, 0.0, True, p.yaw_tol) > 0.0
+
+    # 端到端：闩锁后仍能 DONE，且不出现极限环
+    st, err, flips = sim_turn(math.radians(72.6), delay=0.44)
+    assert st == DONE and err < 0.06 and flips <= 2
+
+
 def test_blocked_detected():
     c = SegmentController(MotionParams(v_cmd=0.5, stall_time=1.0))
     st, _ = sim(c, lambda c_, th: c_.start_line((0, 0), (5, 0)), (0, 0, 0), block_at=1.0)

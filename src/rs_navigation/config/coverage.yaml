@@ -52,10 +52,18 @@ coverage:
       turn_delay: 0.40             # 旋转执行延迟 s（bag 实测 0.3~0.5）：误差按 err - w_meas*turn_delay 预测
       w_min: 0.04                  # 旋转最小起转角速度 rad/s
       stop_w_turn: 0.03            # 判旋转完成要求 |实测角速度| 低于此值
+      # 2026-12-09 新 bag：72.6° 转 35.6s（8.9s 就到位、后 26s 全是尾部反向刹车震荡）。
+      # 预测会冲过目标时直接零指令滑行，闩锁到实测角速度降下来；w_min 只在远处生效。
+      no_reverse_brake: true
+      hold_until_stop: true
+      latch_in_band: true           # 进容差即闩锁零指令（实车回放方向翻转 25→0，纯PID 反而 89 次）
+      latch_release: 3.0            # 冲过 3*yaw_tol(≈10°) 才解锁纠偏
+      w_min_far_factor: 3.0
+      osc_log_interval: 2.0         # 振荡 warning 节流 s（每 20ms 一行会淹没日志）
       lateral_kind: pid            # pid | lqr | mpc —— 现场切换测试用这一个字段
       # ---- 完成 / 堵转 ----
       goal_tol: 0.03                # 直行到位距离容差 m
-      yaw_tol: 0.04                 # 原地旋转到位角度容差 rad（≈2.3°；小于执行延迟残余冲量会摆）
+      yaw_tol: 0.06                 # 原地旋转到位角度容差 rad（≈3.4°；0.04 太紧，尾部会反复刹车）
       stop_v: 0.02
       stop_w: 0.05
       settle_time: 0.25

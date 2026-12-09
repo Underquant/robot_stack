@@ -46,12 +46,22 @@ class MotionParams:
     turn_delay: float = 0.40    # 旋转执行延迟 s：误差按 err - w_meas*turn_delay 预测（2026-11-29 实车 bag 实测 0.3~0.5s）
     w_min: float = 0.04         # 旋转最小起转角速度 rad/s（低于它电机可能不动）
     stop_w_turn: float = 0.03   # 旋转判完成要求的实测角速度上限 rad/s（带着速度冲过去不算到位）
+    # ---- 2026-12-09 新 bag：72.6° 转向 35.6s（8.9s 就到位，后 26s 全在尾部来回刹车）
+    # 延迟预测 P 在收敛尾段 e_pred 提前翻号 → 反向"刹车" → 反向指令晚 0.44s 生效 →
+    # 车先继续正向冲、再猛地反向，如此反复。修复：预测停车时直接零指令，不再反向刹车。
+    no_reverse_brake: bool = True    # 预测会冲过目标时直接给零，不反向刹车
+    hold_until_stop: bool = True     # 一旦进入预测停车，保持零指令直到实测角速度真的降下来
+    latch_in_band: bool = True       # 进入容差即闩锁零指令（实车回放翻转 25→0）；冲过 release 倍容差才重新接管
+    latch_release: float = 3.0       # 闩锁解除阈值（×yaw_tol≈10°），防止滑行冲太远后不纠偏
+    w_min_far_factor: float = 3.0    # w_min 只在 |err| > factor*yaw_tol 时抬升；目标附近允许零速收敛
+    osc_log_interval: float = 2.0    # oscillation-stuck 日志最小间隔 s（防止每控制周期刷一行）
     # ---- 横向控制器（直行阶段贴线）----
     lateral_kind: str = 'pid'   # pid | lqr | mpc
     lateral: LateralParams = None   # None = 使用 LateralParams() 默认值
     # ---- 完成 / 堵转判定 ----
     goal_tol: float = 0.03      # 直行段到位距离容差 m
-    yaw_tol: float = 0.04       # 原地旋转到位角度容差 rad（≈2.3°；0.02 小于执行延迟的残余冲量，现场会摆）
+    yaw_tol: float = 0.06       # 原地旋转到位角度容差 rad（≈3.4°；执行延迟残余冲量约 0.04~0.09rad，
+                                # 0.04 太紧会让车在容差外反复刹车，新 bag 实测 26s 收敛尾段）
     stop_v: float = 0.02
     stop_w: float = 0.05
     settle_time: float = 0.25   # 到位后静止保持多久判定 DONE
@@ -69,6 +79,9 @@ class SegmentController:
     def __init__(self, params: MotionParams = None):
         self.p = params or MotionParams()
         self.kind = None
+        # 直接被单测/外部调用 update() 而未走 start_* 时也要有这些状态
+        self._turn_stopping = False
+        self._osc_last_log = -1e9
         self._new_lateral()
 
     def _new_lateral(self):
@@ -113,6 +126,8 @@ class SegmentController:
                                      # 第一次判定立即按当前 psi 生效；防抖只约束后续的状态切换
         self._last_yaw_err = None   # 原地旋转：上次的角度误差（卡住检测用）
         self._osc_window = deque()  # (t, |err|) 滑动窗口：检测『持续在容差外来回摆动不收敛』
+        self._turn_stopping = False # 转向：已下达"预测停车"，保持零速直到实测角速度降下来
+        self._osc_last_log = -1e9   # 振荡日志节流（秒）
 
     def stop(self):
         if self.kind is not None:
@@ -217,7 +232,10 @@ class SegmentController:
         expected_progress = abs(p.w_cmd) * window_span * p.osc_min_progress
         actual_progress = start_err - abs(err)
         stuck = actual_progress < expected_progress
-        if stuck:
+        if stuck and t_now - self._osc_last_log >= p.osc_log_interval:
+            # 2026-12-09：每 20ms 打一行 warning，35s 转向刷出几百行，真正的故障信息被淹没。
+            # 节流到最多每 osc_log_interval 秒一行，判定逻辑本身不变。
+            self._osc_last_log = t_now
             log.warning('oscillation-stuck detected kind=%s window=%.2fs start_err=%.4f err=%.4f '
                         'actual_progress=%.4f expected_progress=%.4f',
                         self.kind, window_span, start_err, err, actual_progress, expected_progress)
@@ -239,12 +257,51 @@ class SegmentController:
         p = self.p
         w_pred = w_meas if meas_ok else 0.0
         e_pred = wrap(err - w_pred * p.turn_delay)
+
+        # 2026-12-09 实车序列回放（72.6° 转 35.6s，8.9s 就到位）：最有效的一招是
+        # "进容差即闩锁零指令"。回放对比：旧逻辑 25 次方向翻转、到位后 93% 周期仍在下令；
+        # 纯 PID 89 次（最差）；进容差闩锁 0 次、到位后仅 1%。只有冲过 latch_release 倍
+        # 容差（≈10°）才解锁重新纠偏，防止滑行过头后完全不管。
+        if p.latch_in_band:
+            if self._turn_stopping:
+                if abs(err) > p.latch_release * tol:
+                    self._turn_stopping = False   # 确实冲过头了，重新接管
+                else:
+                    return 0.0
+            elif abs(err) < tol:
+                self._turn_stopping = True        # 到位：断令并闩锁，靠阻尼滑行到停稳
+                return 0.0
+
         done_band = abs(err) < tol and (abs(w_meas) < p.stop_w_turn or not meas_ok)
         if done_band:
+            self._turn_stopping = False
+            return 0.0
+
+        # 2026-12-09 新 bag（72.6° 转 35.6s）根因修复：
+        # e_pred = err - w*delay 在当前仍朝目标转、但预测会冲过时会提前翻号。旧 P 控制
+        # 此时立刻给反向指令，可反向指令同样晚 0.44s 才生效：车先继续正向冲过头，
+        # 再猛地反向，w 衰减后 e_pred 又变大、再同向加速 —— 8.9s 明明已到位，却来回
+        # 刹了 26s。正确做法：预测停车后直接零指令滑行，并闩锁该状态直到实测角速度
+        # 真的降下来（否则 w 衰减过程中 e_pred 变大又会重新加速）。
+        if p.hold_until_stop and self._turn_stopping:
+            if abs(w_meas) < p.stop_w_turn or not meas_ok:
+                self._turn_stopping = False   # 停稳了：交回正常判定（若已在容差内上行 done_band 已返回）
+            else:
+                return 0.0                    # 仍在减速滑行：保持零，绝不再补反向脉冲
+        if p.no_reverse_brake and meas_ok and abs(err) > tol and e_pred * err < 0.0:
+            # 预测会冲过目标 → 提前断令，让车靠阻尼滑到目标。w_min 不参与，避免目标
+            # 附近被强行抬到 0.04 rad/s 又冲出去。
+            if p.hold_until_stop:
+                self._turn_stopping = True
+            return 0.0
+        # 已进入容差但实测角速度还没停：继续零指令滑行，不补反向脉冲。
+        if abs(err) < tol and meas_ok and abs(w_meas) >= p.stop_w_turn:
             return 0.0
         if p.kp_turn > 0.0:
             w_cmd = clamp(p.kp_turn * e_pred, -p.w_cmd, p.w_cmd)
-            if abs(w_cmd) < p.w_min and abs(err) > tol:
+            # w_min 只在远离目标时用于克服电机死区；目标附近允许渐进零速收敛。
+            far = abs(err) > p.w_min_far_factor * tol
+            if abs(w_cmd) < p.w_min and far:
                 w_cmd = math.copysign(p.w_min, e_pred if abs(e_pred) > 1e-6 else err)
             return w_cmd
         return 0.0 if abs(err) < tol else math.copysign(p.w_cmd, err)   # 旧 bang-bang，仅供对比

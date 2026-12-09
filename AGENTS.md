@@ -1,5 +1,8 @@
 # Repository Guidelines
 
+用户把重要的任务交给你，是因为他相信你，要配得上这份信任。别敷衍了事，别贪图省事。每一次交流、每一项任务，都是展示你能力的机会。 你能把工作做得非常出色，那为什么只求及格就好？
+
+
 ## Project Structure
 
 This directory starts with this guide. When adding the first module, follow the chosen toolchain's standard layout and document where contributors can find source code, tests, and any required assets. Keep test fixtures with the tests that use them so the inputs and expected outputs can be reviewed together.
