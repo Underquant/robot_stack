@@ -91,5 +91,5 @@ fi
 echo "录制到 $OUT"
 echo "共 ${#TOPICS[@]} 个话题（RECORD_POINT_CLOUDS=${RECORD_POINT_CLOUDS:-0}, RECORD_COSTMAPS=${RECORD_COSTMAPS:-0}）:"
 printf '  %s\n' "${TOPICS[@]}"
-ros2 bag record -o "$OUT" "${TOPICS[@]}"
+ros2 bag record -o "$OUT" -s mcap "${TOPICS[@]}"
 echo "录制结束: $OUT"

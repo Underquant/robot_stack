@@ -52,5 +52,5 @@ fi
 
 echo "录制到 $OUT"
 echo "话题: ${TOPICS[*]}"
-ros2 bag record -o "$OUT" "${TOPICS[@]}"
+ros2 bag record -o "$OUT" -s mcap "${TOPICS[@]}"
 echo "录制结束: $OUT"
