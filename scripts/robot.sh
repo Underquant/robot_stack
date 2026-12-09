@@ -36,7 +36,21 @@ source /opt/ros/humble/setup.bash
 source "$WS/install/setup.bash"
 set -u
 
-share() { ros2 pkg prefix "$1" 2>/dev/null | sed "s|\$|/share/$1|"; }
+# 提速：不再每次起一个 python 的 `ros2 pkg prefix`（每次约 0.5~1s），
+# 直接按 ament 索引在 AMENT_PREFIX_PATH 里查，结果与 ros2 pkg prefix 一致。
+declare -A _SHARE_CACHE=()
+share() {
+  local pkg=$1 p
+  if [ -n "${_SHARE_CACHE[$pkg]+x}" ]; then printf '%s\n' "${_SHARE_CACHE[$pkg]}"; return 0; fi
+  local IFS=:
+  for p in ${AMENT_PREFIX_PATH:-}; do
+    if [ -e "$p/share/ament_index/resource_index/packages/$pkg" ]; then
+      _SHARE_CACHE[$pkg]="$p/share/$pkg"; printf '%s\n' "$p/share/$pkg"; return 0
+    fi
+  done
+  # 兜底：索引里找不到时退回原来的做法
+  p=$(ros2 pkg prefix "$pkg" 2>/dev/null) && { _SHARE_CACHE[$pkg]="$p/share/$pkg"; printf '%s\n' "$p/share/$pkg"; }
+}
 
 # ------------------------------------------------------------------ 地图解析
 # 地图库约定（与 rs_app_bridge/map_store.py 一致）：
@@ -199,7 +213,7 @@ ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-fil
 EOF
 ;;
     bridge) cat <<EOF
-env WS=$(printf '%q' "$WS") RS_SIMULATION=false RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host $(printf '%q' "${APP_BRIDGE_HOST:-192.168.1.6}") --port ${APP_BRIDGE_PORT:-8000}
+env WS=$(printf '%q' "$WS") RS_SIMULATION=false RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host $(printf '%q' "${APP_BRIDGE_HOST:-192.168.1.4}") --port ${APP_BRIDGE_PORT:-8000}
 EOF
 ;;
     rviz) cat <<EOF
@@ -245,9 +259,25 @@ module_running_in_nodes() {
   [ -n "$found" ]
 }
 
+# 提速：`ros2 node list --no-daemon --spin-time 1` 每次要 2~3s（python 启动 + 1s 发现），
+# 原来每个模块最多调 3 次，全栈 9 个模块光这一项就要几十秒。
+# 现在一次 start_seq 只查一次 ROS 图并缓存：各模块的节点名互不重叠，本轮新起的节点
+# 不会影响其它模块的判断，所以用启动前的快照判断"残留/外部已在跑"结果不变。
+ROS_NODES_CACHE='' ROS_NODES_CACHED=0 ROS_NODES_OK=0
+invalidate_nodes_cache() { ROS_NODES_CACHED=0; }
+ros_nodes() {   # 输出节点列表；ros2 调不通时返回 1（与原来 `|| return 1` 语义一致）
+  if [ "$ROS_NODES_CACHED" != 1 ]; then
+    if ROS_NODES_CACHE=$(timeout 12 ros2 node list --no-daemon --spin-time 1 2>/dev/null); then ROS_NODES_OK=1
+    else ROS_NODES_OK=0; ROS_NODES_CACHE=''; fi
+    ROS_NODES_CACHED=1
+  fi
+  [ "$ROS_NODES_OK" = 1 ] || return 1
+  printf '%s\n' "$ROS_NODES_CACHE"
+}
+
 external_module_running() {
   local nodes
-  nodes=$(timeout 12 ros2 node list --no-daemon --spin-time 1 2>/dev/null) || return 1
+  nodes=$(ros_nodes) || return 1
   module_running_in_nodes "$1" "$nodes"
 }
 
@@ -259,7 +289,7 @@ _is_stale_pid() {
   local m=$1 pattern=$2
   [ -z "$pattern" ] && return 1              # 无法核验：保守地不认为是残留
   local nodes
-  nodes=$(timeout 12 ros2 node list --no-daemon --spin-time 1 2>/dev/null) || return 1
+  nodes=$(ros_nodes) || return 1
   if printf '%s\n' "$nodes" | grep -qE "^/($pattern)$"; then
     return 1                                 # 节点确实存在：真的在运行，不是残留
   fi
@@ -298,6 +328,7 @@ start_mod() {
       local stale_pg; stale_pg=$(cat "$(pidfile "$m")" 2>/dev/null)
       kill -TERM -- "-$stale_pg" 2>/dev/null
       rm -f "$(pidfile "$m")"
+      invalidate_nodes_cache
     else
       c_warn "[$m] 已在运行"; return 0
     fi
@@ -331,7 +362,7 @@ start_mod() {
   local cmds; cmds=$(mod_cmds "$m") || return 1
   [ -z "$cmds" ] && { c_warn "[$m] 跳过（未启用）"; return 0; }
   if [ -n "$pattern" ]; then
-    nodes=$(timeout 12 ros2 node list --no-daemon --spin-time 1 2>/dev/null) || {
+    nodes=$(ros_nodes) || {
       c_err "[$m] 无法检查 ROS 节点"
       return 1
     }
@@ -361,7 +392,9 @@ start_mod() {
     wait
   ' _ "$cmds" >> "$log" 2>&1 < /dev/null 9>&- &
   echo $! > "$(pidfile "$m")"
-  sleep 1
+  # 提速：固定 sleep 1 改为最多 1s 的短轮询——进程立刻崩溃仍能发现，正常时只等 0.4s。
+  for _ in 1 2; do sleep 0.2; is_running "$m" || break; done
+  is_running "$m" && sleep 0.2
   # 端口冲突这类"起来 2s 才死"的失败，要再等一会儿才看得出来；
   # 同时 bridge 真正可用是 uvicorn 绑定端口 + FastAPI lifespan（含 rclpy 节点
   # 创建/ROS 发现）跑完之后，不是进程只要存活就代表能接请求——这就是 App
@@ -372,7 +405,7 @@ start_mod() {
     bport="${APP_BRIDGE_PORT:-8000}"
     for _ in $(seq 1 20); do
       is_running "$m" || break
-      curl -fsS -m 1 "http://192.168.1.6:$bport/health/live" > /dev/null 2>&1 && break
+      curl -fsS -m 1 "http://192.168.1.4:$bport/health/live" > /dev/null 2>&1 && break
       sleep 0.3
     done
   fi
@@ -408,12 +441,12 @@ wait_topic() {
   printf '  等待 %s (%s) ...' "$what" "$t"
   while :; do
     # 能成功 echo 到一条就立即算就绪（说明既有 publisher 又有数据）
-    if timeout 3 ros2 topic echo --once --qos-reliability best_effort "$t" > /dev/null 2>&1; then
+    if timeout 5 ros2 topic echo --once --qos-reliability best_effort "$t" > /dev/null 2>&1; then
       c_ok " OK"; return 0
     fi
     now=$(date +%s)
     [ "$now" -ge "$deadline" ] && break
-    sleep 1
+    sleep 0.3
   done
   c_err " 超时 ${to}s"; return 1
 }
@@ -537,6 +570,7 @@ clean_all() {
 
 start_seq() {
   local m code was_running x loc_active=0
+  invalidate_nodes_cache   # 每轮启动只查一次 ROS 图
   # 每次启栈打一行环境，出问题时第一眼就能确认跑在哪张图上（domain 不对是"看不见彼此"的头号原因）。
   # 本轮是否带定位：决定 lio_bridge 要不要让出 map->odom / global_pose / map。
   for x in "$@"; do [ "$x" = loc ] && loc_active=1; done

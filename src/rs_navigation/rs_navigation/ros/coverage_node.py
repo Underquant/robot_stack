@@ -342,6 +342,21 @@ class CoverageNode(Node):
         start = min(corners, key=lambda c: math.hypot(c[0] - robot_xy[0], c[1] - robot_xy[1]))
         return tuple(points), start
 
+    def _clear_pending_job_state(self):
+        """清掉"下一次 start 才消费"的暂态意图，避免跨作业残留。
+
+        断点 step/_resume_pending 和 /job_seg_range 都是暂存后由 cmd_start 一次性消费的；
+        换区域或 clear_region 时必须一起清掉，否则会出现"已经重新规划了，start 却仍从
+        上一次的 step/区间起步"。断点文件本身由 ckpt.clear() 单独负责。
+        """
+        self._pending_seg_range = None
+        self._resume_pending = False
+        self._restore_region = None
+        self._restore_plan_sig = None
+        self._restore_idx = 0
+        self._restore_idx_to = -1
+        self._region_params_sig = None
+
     def cmd_set_region_points(self, points):
         """接收 App 框选的带朝向矩形（4 个顶点，世界坐标，米）并立即规划。
 
@@ -418,6 +433,11 @@ class CoverageNode(Node):
         box = [max(bounds[0], box[0]), max(bounds[1], box[1]), min(bounds[2], box[2]), min(bounds[3], box[3])]
         if box[2] - box[0] < 0.5 or box[3] - box[1] < 0.5:
             return False, f'区域超出地图边界或太小（地图范围 {bounds}，机器人位置 {(rx, ry)}）'
+        # 明确切换到"以当前位姿画的新框"：清掉 App 框选遗留的带朝向区域，否则 cmd_plan()
+        # 会优先用旧的 oriented_region_points，CLI 的 plan-pose 实际仍按 App 老区域规划。
+        # 断点/段范围意图也一并清掉，避免下一次 start 偷偷套用上一作业的 step/区间。
+        self.oriented_region_points = None
+        self._clear_pending_job_state()
         self.box.box = box
         self.box.start_corner = 0           # corners(box)[0] == (x0, y0) == 机器人起点
         self.box.draw((rx, ry))
@@ -551,6 +571,7 @@ class CoverageNode(Node):
         self.runner = None
         self._set_state(PLANNED if self.plan is not None else IDLE)
         self.ckpt.clear()               # 彻底停止=放弃现场，与 segment_planner._reset_job 语义一致
+        self._clear_pending_job_state() # 现场都放弃了，对应的续作/段范围意图也要一起失效
         self.get_logger().info('cmd_stop: stopped, checkpoint cleared')
         return True, 'stopped'
 
@@ -558,6 +579,15 @@ class CoverageNode(Node):
         if self.state in (RUNNING, PAUSED):
             return False, 'busy'
         self.plan = self.runner = self.region = None
+        # App 框选的带朝向区域是 cmd_plan() 的第一优先级来源，不清的话下一次
+        # confirm_region/plan 又会拿旧区域重新规划，"清除区域"名不副实。
+        self.oriented_region_points = None
+        self._clear_pending_job_state()
+        # 控制环外推锚点与告警节流也属于上一次作业的现场，一并归零。
+        self._dr_anchor = None
+        self._dr_anchor_v = 0.0
+        self._dr_stale_warned = False
+        self._log_throttle.clear()
         self.path_pub.publish(Path(header=self._header()))
         self._set_state(IDLE)
         self.ckpt.clear()
