@@ -1,0 +1,77 @@
+ros2 launch rs_bringup mapping.launch.py rviz:=true
+[INFO] [launch]: All log files can be found below /home/wen/.ros/log/2026-12-08-15-29-10-443230-wen-Dell-G15-5510-10763
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [livox_ros_driver2_node-1]: process started with pid [10774]
+[INFO] [static_transform_publisher-2]: process started with pid [10776]
+[INFO] [static_transform_publisher-3]: process started with pid [10778]
+[INFO] [fastlio_mapping-4]: process started with pid [10780]
+[INFO] [lio_bridge-5]: process started with pid [10785]
+[INFO] [rviz2-6]: process started with pid [10811]
+[livox_ros_driver2_node-1] [INFO] [1796714950.630181603] [livox_lidar_publisher]: Livox Ros Driver2 Version: 1.2.8
+[livox_ros_driver2_node-1] [INFO] [1796714950.631431519] [livox_lidar_publisher]: Data Source is raw lidar.
+[livox_ros_driver2_node-1] [INFO] [1796714950.632073688] [livox_lidar_publisher]: Config file : /home/wen/robot_stack/install/rs_bringup/share/rs_bringup/config/mid360s_config.json
+[static_transform_publisher-2] [INFO] [1796714950.632342129] [base_to_mid360]: Spinning until stopped - publishing transform
+[static_transform_publisher-2] translation: ('-0.349244', '0.000226', '0.278934')
+[static_transform_publisher-2] rotation: ('0.003662', '0.009399', '0.004484', '0.999939')
+[static_transform_publisher-2] from 'base_footprint' to 'livox_frame'
+[static_transform_publisher-3] [INFO] [1796714950.632375207] [mid360_to_imu]: Spinning until stopped - publishing transform
+[static_transform_publisher-3] translation: ('0.011000', '0.023290', '-0.044120')
+[static_transform_publisher-3] rotation: ('0.000000', '0.000000', '0.000000', '1.000000')
+[static_transform_publisher-3] from 'livox_frame' to 'imu_link'
+[livox_ros_driver2_node-1] LdsLidar *GetInstance
+[livox_ros_driver2_node-1] config lidar type: 8
+[livox_ros_driver2_node-1] successfully parse base config, counts: 1
+[livox_ros_driver2_node-1] bind failed
+[livox_ros_driver2_node-1] Failed to init livox lidar sdk.
+[livox_ros_driver2_node-1] [ERROR] [1796714950.635080984] [livox_lidar_publisher]: Init lds lidar fail!
+[fastlio_mapping-4] [INFO] [1796714950.776508210] [laser_mapping]: p_pre->lidar_type 1
+[fastlio_mapping-4] Multi thread started 
+[fastlio_mapping-4] ~~~~/home/wen/robot_stack/src/third_party/FAST_LIO/ file opened
+[fastlio_mapping-4] [INFO] [1796714950.784358353] [laser_mapping]: Node init finished.
+[rviz2-6] [INFO] [1796714951.174936962] [rviz2]: Stereo is NOT SUPPORTED
+[rviz2-6] [INFO] [1796714951.175006395] [rviz2]: OpenGl version: 4.6 (GLSL 4.6)
+[rviz2-6] [INFO] [1796714951.197814311] [rviz2]: Stereo is NOT SUPPORTED
+[rviz2-6] [INFO] [1796714951.310407438] [rviz]: Connected on namespace: /coverage_ui
+[lio_bridge-5] [WARN] [1796714951.311829800] [lio_bridge]: New subscription discovered on topic '/registered_scan', requesting incompatible QoS. No messages will be sent to it. Last incompatible policy: RELIABILITY_QOS_POLICY
+[fastlio_mapping-4] [WARN] [1796714955.903734780] [laser_mapping]: No point, skip this scan!
+[fastlio_mapping-4] 
+[fastlio_mapping-4] [WARN] [1796714955.913736687] [laser_mapping]: No point, skip this scan!
+[fastlio_mapping-4] 
+[fastlio_mapping-4] IMU Initial Done
+[fastlio_mapping-4] [WARN] [1796714955.923796462] [laser_mapping]: No point, skip this scan!
+[fastlio_mapping-4] 
+[fastlio_mapping-4] [INFO] [1796714955.987155898] [laser_mapping]: Initialize the map kdtree
+[lio_bridge-5] [INFO] [1796714956.094197410] [lio_bridge]: odom origin: first base pose
+[fastlio_mapping-4] [INFO] [1796714957.635670883] [laser_mapping]: ground prior armed: up=(0.016 -0.007 1.000) h0=-0.001
+[rviz2-6] [INFO] [1796714960.882057752] [rviz2]: Trying to create a map of size 2942 x 2635 using 1 swatches
+[rviz2-6] [ERROR] [1796714960.918635088] [rviz2]: Vertex Program:rviz/glsl120/indexed_8bit_image.vert Fragment Program:rviz/glsl120/indexed_8bit_image.frag GLSL link result : 
+[rviz2-6] active samplers with a different type refer to the same texture image unit
+[rviz2-6] [INFO] [1796714965.905698468] [rviz2]: Trying to create a map of size 2942 x 2644 using 1 swatches
+[rviz2-6] [INFO] [1796714970.900427140] [rviz2]: Trying to create a map of size 2942 x 2855 using 1 swatches
+[rviz2-6] [INFO] [1796714975.923835422] [rviz2]: Trying to create a map of size 3463 x 2886 using 1 swatches
+[rviz2-6] [INFO] [1796714990.930182277] [rviz2]: Trying to create a map of size 3463 x 2915 using 1 swatches
+[rviz2-6] [INFO] [1796714995.921975353] [rviz2]: Trying to create a map of size 3476 x 2915 using 1 swatches
+[rviz2-6] [INFO] [1796715000.947469344] [rviz2]: Trying to create a map of size 3476 x 2925 using 1 swatches
+[rviz2-6] [INFO] [1796715015.922454922] [rviz2]: Trying to create a map of size 3476 x 2927 using 1 swatches
+[rviz2-6] [INFO] [1796715030.929079916] [rviz2]: Trying to create a map of size 3476 x 2929 using 1 swatches
+[rviz2-6] [INFO] [1796715045.938626431] [rviz2]: Trying to create a map of size 3477 x 2929 using 1 swatches
+[rviz2-6] [INFO] [1796715060.948841646] [rviz2]: Trying to create a map of size 3477 x 3395 using 1 swatches
+[rviz2-6] [INFO] [1796715065.973012627] [rviz2]: Trying to create a map of size 3477 x 3397 using 1 swatches
+[rviz2-6] [INFO] [1796715070.964578578] [rviz2]: Trying to create a map of size 3477 x 3471 using 1 swatches
+[lio_bridge-5] [INFO] [1796716036.161750507] [map_io]: Received a 4473 X 3815 map @ 0.05 m/pix
+[lio_bridge-5] [INFO] [1796716040.799077782] [map_io]: Writing map occupancy data to /home/wen/robot_stack/maps/.map_20261208_154716_084137/map_20261208_154716_084137.pgm
+[lio_bridge-5] [INFO] [1796716040.848199092] [map_io]: Writing map metadata to /home/wen/robot_stack/maps/.map_20261208_154716_084137/map_20261208_154716_084137.yaml
+[lio_bridge-5] [INFO] [1796716040.848332786] [map_io]: Map saved
+[lio_bridge-5] [INFO] [1796716341.201355481] [map_io]: Received a 4473 X 3815 map @ 0.05 m/pix
+[lio_bridge-5] [INFO] [1796716345.891532659] [map_io]: Writing map occupancy data to /home/wen/robot_stack/maps/.map_20261208_155221_131424/map_20261208_155221_131424.pgm
+[lio_bridge-5] [INFO] [1796716345.944948209] [map_io]: Writing map metadata to /home/wen/robot_stack/maps/.map_20261208_155221_131424/map_20261208_155221_131424.yaml
+[lio_bridge-5] [INFO] [1796716345.945048514] [map_io]: Map saved
+[lio_bridge-5] [INFO] [1796716479.118973281] [map_io]: Received a 4473 X 3815 map @ 0.05 m/pix
+[lio_bridge-5] [INFO] [1796716484.836299597] [map_io]: Writing map occupancy data to /home/wen/robot_stack/maps/.map_20261208_155439_021515/map_20261208_155439_021515.pgm
+[lio_bridge-5] [INFO] [1796716484.883274125] [map_io]: Writing map metadata to /home/wen/robot_stack/maps/.map_20261208_155439_021515/map_20261208_155439_021515.yaml
+[lio_bridge-5] [INFO] [1796716484.883360326] [map_io]: Map saved
+[lio_bridge-5] [INFO] [1796716915.139681695] [map_io]: Received a 4473 X 3815 map @ 0.05 m/pix
+[lio_bridge-5] [INFO] [1796716921.276522059] [map_io]: Writing map occupancy data to /home/wen/robot_stack/maps/.map_20261208_160155_062045/map_20261208_160155_062045.pgm
+[lio_bridge-5] [INFO] [1796716921.345133048] [map_io]: Writing map metadata to /home/wen/robot_stack/maps/.map_20261208_160155_062045/map_20261208_160155_062045.yaml
+[lio_bridge-5] [INFO] [1796716921.345291190] [map_io]: Map saved
+[ERROR] [rviz2-6]: process has died [pid 10811, exit code -11, cmd '/opt/ros/humble/lib/rviz2/rviz2 -d /home/wen/robot_stack/install/rs_bringup/share/rs_bringup/rviz/slam.rviz --ros-args --params-file /tmp/launch_params_v175tyda'].

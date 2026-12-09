@@ -7,7 +7,7 @@ sudo apt install -y python3-rosdep python3-colcon-common-extensions git cmake bu
   libpcl-dev libpython3-dev libeigen3-dev libflann-dev liblz4-dev libtbb-dev libyaml-cpp-dev python3-numpy python3-yaml \
   ros-humble-pcl-ros ros-humble-pcl-conversions ros-humble-tf2-eigen \
   ros-humble-navigation2 ros-humble-nav2-bringup ros-humble-pointcloud-to-laserscan \
-  ros-humble-twist-mux ros-humble-xacro ros-humble-ros-gz ignition-fortress python3-serial
+  ros-humble-twist-mux ros-humble-xacro ros-humble-ros-gz ignition-fortress python3-serial ros-humble-rosbag2-storage-mcap
 # App 接口服务 rs_app_bridge（FastAPI；Ubuntu 22.04 的 apt 版本过旧，用 pip）
 sudo apt install -y python3-pip python3-pil
 pip3 install --user 'fastapi>=0.100' 'uvicorn[standard]>=0.23'

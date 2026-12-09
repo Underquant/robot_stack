@@ -9,7 +9,7 @@ fi
 #   tools/record_motion.sh turn_test
 #   RECORD_POINT_CLOUDS=1 tools/record_motion.sh lio_delay
 #   Ctrl+C 停止录制（ros2 bag record 会自动写完当前文件再退出，不用等）。
-# 存放位置：~/robot_logs/bags/<标签_时间戳>/   —— 和日志同在 robot_logs 下，
+# 存放位置：/robot_logs/bags/<标签_时间戳>/   —— 和日志同在 robot_logs 下，
 #   方便 tools/collect_logs.sh 统一打包拉回去（它现在也会带上 bags/ 子目录）。
 set -e
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,7 +18,7 @@ set +u; source /opt/ros/humble/setup.bash 2>/dev/null
 set -u
 
 LABEL="${1:-motion}"
-BAG_ROOT="${LOG_ROOT:-$HOME/robot_logs}/bags"
+BAG_ROOT="${LOG_ROOT:-$HOME/robot_stack/robot_logs}/bags"
 OUT="$BAG_ROOT/${LABEL}_$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$BAG_ROOT"
 
