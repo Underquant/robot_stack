@@ -9,3 +9,4 @@ rosbag2*
 robot_logs/
 bags/
 collected_logs/
+.workbuddy/

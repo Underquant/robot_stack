@@ -30,9 +30,9 @@ from ..response import err_result, ok_result
 
 router = APIRouter(prefix='/api/v1/system')
 
-NAV_MODULES = ['tf', 'sim', 'chassis', 'lidar', 'lio', 'loc', 'safety', 'nav', 'app']
-MAP_MODULES = ['tf', 'sim', 'chassis', 'lidar', 'lio_map', 'safety']
-KNOWN = {'tf', 'sim', 'chassis', 'lidar', 'lio', 'lio_map', 'loc', 'nav', 'safety', 'app', 'rviz'}
+NAV_MODULES = ['tf', 'chassis', 'lidar', 'lio', 'loc', 'safety', 'nav', 'app']
+MAP_MODULES = ['tf', 'chassis', 'lidar', 'lio_map', 'safety']
+KNOWN = {'tf', 'chassis', 'lidar', 'lio', 'lio_map', 'loc', 'nav', 'safety', 'app', 'rviz'}
 _lock = asyncio.Lock()
 
 

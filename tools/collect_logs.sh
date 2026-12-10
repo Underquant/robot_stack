@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 REMOTE_USER="${REMOTE_USER:-linaro}"
-REMOTE_HOST="${REMOTE_HOST:-192.168.1.4}"
+REMOTE_HOST="${REMOTE_HOST:-192.168.1.5}"
 REMOTE_BASE="${REMOTE_BASE:-/home/linaro/robot_stack}"
 REMOTE_LOG_DIR="${REMOTE_BASE}/robot_logs/current"
 

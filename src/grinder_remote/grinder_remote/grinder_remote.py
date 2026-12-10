@@ -84,6 +84,20 @@ def pack_frame(addr: int, func: int, reg: int, val: int = 0, count: int = 1) -> 
     return data + struct.pack('<H', crc16(data))
 
 
+def pack_write_multi(addr: int, reg: int, values) -> bytes:
+    """构建 0x10 批量写保持寄存器帧：一条写多个连续寄存器。
+
+    0x4010(左轮)/0x4011(右轮) 地址相邻，用一条 0x10 写两轮，可以把
+    `_set_wheels` 的 2 帧(≈40ms) 压到 1 帧(≈20ms)。设备若不支持 0x10
+    会回异常帧，调用方 `_write_wheels_batch` 检测后自动回退两条 0x06。
+    帧结构: addr,0x10,reg_hi,reg_lo,qty_hi,qty_lo,bytecount,data...,crc
+    """
+    vals = [int(v) & 0xFFFF for v in values]
+    body = struct.pack('>BBHHB', addr, 0x10, reg, len(vals), 2 * len(vals))
+    body += struct.pack('>' + 'H' * len(vals), *vals)
+    return body + struct.pack('<H', crc16(body))
+
+
 # ============================================================
 #  寄存器地址
 # ============================================================
@@ -160,6 +174,15 @@ class GrinderRemote(Node):
         self.declare_parameter('max_rpm', 3000)           # 轮速上限 RPM
         self.declare_parameter('cmd_timeout', 1.0)        # 超时停车 s
         self.declare_parameter('write_rate', 20.0)        # 轮速写串口频率 Hz（每次写左右轮约 30 ms）
+        # ---- 串口预算优化（2026-12-10）----
+        # 诊断量(电压/电流/母线/研磨转速，共7帧)是纯 App 看板，不参与控制/安全，
+        # 原本跟随轮速轮询、约 2Hz 读一次，一轮 9 帧≈180ms，每秒吃掉 360ms 串口预算，
+        # 把轮速反馈从名义 poll_rate 饿死到实测 ~4.6Hz。拆成独立低频读。
+        self.declare_parameter('diag_rate', 0.5)          # 展示用诊断量读取频率 Hz（默认 0.5，原约 2Hz）
+        self.declare_parameter('fault_rate', 2.0)         # 故障码读取频率 Hz（安全相关，保持 2Hz）
+        # 0x4010/0x4011 相邻，用一条 0x10 批量写替代两条 0x06，把每次写 40ms→20ms。
+        # 设备不支持时自动回退两条 0x06（见 _write_wheels_batch），故默认开启。
+        self.declare_parameter('batch_write', True)
         # ---- 轮式里程计 (2026-10-24: 供定位退化时做 DR 兜底) ----
         self.declare_parameter('odom_frame', 'odom')      # 轮式里程计父坐标系
         self.declare_parameter('base_frame', 'base_footprint') # 轮式里程计子坐标系
@@ -192,6 +215,9 @@ class GrinderRemote(Node):
         self._fault_mask = int(self.get_parameter('fault_mask').value) & 0xFFFF
         self._max_rpm = self.get_parameter('max_rpm').value
         self._cmd_timeout = self.get_parameter('cmd_timeout').value
+        self._diag_rate = max(0.1, float(self.get_parameter('diag_rate').value))
+        self._fault_rate = max(0.1, float(self.get_parameter('fault_rate').value))
+        self._batch_write = bool(self.get_parameter('batch_write').value)
         self._odom_frame = self.get_parameter('odom_frame').value
         self._base_frame = self.get_parameter('base_frame').value
         self._odom_linear_deadband = abs(
@@ -218,6 +244,7 @@ class GrinderRemote(Node):
         self._lock = threading.RLock()
         self.get_logger().info(f"遥控器串口: {self._port} {self._baud}bps ID={self._slave}")
         self._batch_read_ok = True  # 先假设设备支持一帧多寄存器读，读失败一次后自动回退
+        self._batch_write_ok = self._batch_write  # 0x10 批量写: 设备不支持时回退两条 0x06
 
         # ---- 订阅 ----
         # 速度指令只订阅安全层的统一输出。depth=1 只保留最新一条，避免串口
@@ -263,7 +290,10 @@ class GrinderRemote(Node):
         # ---- 状态 ----
         self._last_cmd_time = None
         self._wheels_active = False
-        self._diag_counter = 0       # 诊断数据降频读计数器
+        self._diag_counter = 0       # 展示用诊断量降频读计数器（独立于轮速轮询）
+        self._fault_counter = 0      # 故障码降频读计数器（独立于展示诊断量）
+        self._diag_t = 0.0           # 上次读展示诊断量的单调时刻
+        self._fault_t = 0.0          # 上次读故障码的单调时刻
         self._timeout_warned = False # cmd_vel 超时告警边沿触发标志
         self._poll_err_warned = False # 串口轮询异常告警边沿触发标志
         self._write_requested = threading.Event()  # 写命令优先标志
@@ -427,6 +457,34 @@ class GrinderRemote(Node):
         """
         return time.monotonic()
 
+    def _write_wheels_batch(self, rpmL: int, rpmR: int):
+        """一条 0x10 写左右两轮(0x4010/0x4011)。返回 None=设备不支持需回退。
+
+        0x10 正常应答是回显 addr/func/起始寄存器/数量(共 6 字节)+CRC2=8 字节。
+        设备不支持该功能的标准应答是 addr/0x90/异常码/CRC=5 字节；此时
+        置 _batch_write_ok=False 永久回退，避免每周期浪费 20ms 探测。
+        """
+        req = pack_write_multi(self._slave, REG_LWHEEL, [rpmL, rpmR])
+        self._write_requested.set()
+        deadline = time.time() + 0.03
+        while self._rx_active and time.time() < deadline:
+            time.sleep(0.0005)
+        try:
+            resp = self._transaction(req, 8)
+        finally:
+            self._write_requested.clear()
+        # 应答 8B = addr/func/reg_hi/reg_lo/qty_hi/qty_lo + CRC2。
+        # 注意 CRC 要对「应答的前 6 字节」算，不能拿请求里同位置的数据字节比。
+        if (len(resp) >= 8 and resp[0:6] == req[0:6]
+                and crc16(resp[0:6]) == struct.unpack('<H', resp[6:8])[0]):
+            return True
+        if len(resp) >= 2 and resp[1] == (0x10 | 0x80):
+            self._batch_write_ok = False
+            self.get_logger().warn(
+                '设备不支持 0x10 批量写(回 0x90 异常)，轮速写入回退为两条 0x06(2×20ms)')
+            return None
+        return None  # 超时/CRC 不符: 也回退，本轮用两条 0x06 保证可靠
+
     def _set_wheels(self, rpmL, rpmR) -> bool:
         # 最后一道闸：无论上游是否已夹过，这里再保证一次有限整数再落到串口。
         if not (math.isfinite(rpmL) and math.isfinite(rpmR)):
@@ -435,6 +493,9 @@ class GrinderRemote(Node):
             rpmL = rpmR = 0
         rpmL = self._clamp_rpm(rpmL)
         rpmR = self._clamp_rpm(rpmR)
+        if self._batch_write_ok:
+            if self._write_wheels_batch(rpmL, rpmR):
+                return True
         ok1 = self._write_reg(REG_LWHEEL, rpmL)
         ok2 = self._write_reg(REG_RWHEEL, rpmR)
         if ok1 and ok2:
@@ -695,19 +756,26 @@ class GrinderRemote(Node):
         # self._serial_exc，不会被 _poll_loop 的 try/except 捕获，会直接杀死轮询线程，
         # 现场表现为 "/wheel/vel 频率卡住不动"（线程已死，ros2 topic hz 只是在统计它
         # 死前残留的最后几条消息）。
+        # 故障码和展示诊断量必须与轮速反馈解耦、各走各的时间节流：
+        # 原实现把两者绑在同一轮 poll 里约 2Hz 读，一轮 9 帧≈180ms，
+        # 每秒 360ms 串口预算被看板数据吃掉，poll_rate=8Hz 实测只有 ~4.6Hz。
+        # 现在故障码(安全相关)独立按 fault_rate=2Hz，展示量按 diag_rate=0.5Hz。
         lv = rv = lc = rc = bv = vc = dr = Lflt = Rflt = None
-        self._diag_counter += 1
-        if self._diag_counter >= max(1, round(self._rate / 2.0)):   # 约 2Hz 读一次故障码+诊断量
-            self._diag_counter = 0
+        t_now = self._now()
+
+        if t_now - self._fault_t >= 1.0 / self._fault_rate:
+            self._fault_t = t_now
             Lflt = self._read_uint16(REG_L_FAULT)
             Rflt = self._read_uint16(REG_R_FAULT) if Lflt is not None else None
             if Lflt is not None and Rflt is not None:
                 self._lfault_pub.publish(Int16(data=self._to_int16(Lflt)))
                 self._rfault_pub.publish(Int16(data=self._to_int16(Rflt)))
                 self._publish_chassis_state(Lflt, Rflt)
+
+        if t_now - self._diag_t >= 1.0 / self._diag_rate:
+            self._diag_t = t_now
             # 电压 0x401D/0x401E 原始值是 0.1V 单位(2400 => 240.0V), 电流 0x401F/0x4020
-            # 现场实测无需换算 —— 系数走参数页「底盘运动参数」的 volt_scale / current_scale,
-            # 换驱动器批次后现场自己调, 不必改代码。Int16 话题只能发整数, 换算后四舍五入。
+            # 现场实测无需换算 —— 系数走参数页「底盘运动参数」的 volt_scale / current_scale。
             lv = self._scale_int(self._read_int16(REG_L_VOLT), self._volt_scale)
             rv = self._scale_int(self._read_int16(REG_R_VOLT), self._volt_scale)
             lc = self._scale_int(self._read_int16(REG_L_CUR), self._current_scale)
@@ -715,8 +783,8 @@ class GrinderRemote(Node):
             bv = self._read_int16(REG_BUS_VOLT)
             vc = self._read_int16(REG_VFD_CUR)
             dr = self._read_int16(REG_DISC_RPM)
-            # 注: 故障码+诊断量合计仍有 2(故障)+7(诊断)=9 帧，约 180ms(实测20ms/帧)，
-            # 在 2Hz(500ms 周期)内完成即可，不与轮速反馈(poll_rate)抢占。
+            # 注: 7 帧≈140ms，按 diag_rate=0.5Hz(2s 周期)读一次，仅占 70ms/s，
+            # 不再与轮速反馈抢占串口预算。
             for pub, v in ((self._lvolt_pub, lv), (self._rvolt_pub, rv),
                            (self._lcur_pub, lc), (self._rcur_pub, rc),
                            (self._busvolt_pub, bv), (self._vfdcur_pub, vc),

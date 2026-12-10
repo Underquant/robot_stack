@@ -40,6 +40,15 @@ def clamp(x, lo, hi):
 class MotionParams:
     # ---- 直行：恒定纵向速度（电机自带 PID，瞬间到位，不做加减速规划）----
     v_cmd: float = 0.10         # 直行恒定线速度 m/s（正=前进）；被 /speed/current 覆盖
+    # 2026-12-10 1210 bag 实测：remain 到 goal_tol(0.03m) 才断 v=0，但车还要滑行
+    # 0.032~0.049m（coast/实测速度 = 0.32~0.49s，与 lag_s=0.42s 一致），于是每段
+    # 末端都过冲 1~2cm；车还在滑行时 coverage 20ms 后就下发转向，前 0.42s 的
+    # "转向"其实是带速度画圆弧 —— 这正是轨迹上转角单侧凸出的直接原因。
+    # 提前停车距离 = v_cmd * stop_delay（0.42s 链路延迟 + ~0.08s 执行器一阶滞后）。
+    # 用名义速度而非实测速度算，且一旦进入制动就闩锁，避免减速过程中 v_meas 变小
+    # 导致 stop_dist 缩水、反复重新给油。
+    stop_delay: float = 0.50    # 断令提前量 s；设为 0 可退回旧的"到点才停"行为
+
     # ---- 原地旋转：恒定角速度 + 简单 P(I) 收敛判定 ----
     w_cmd: float = 0.20         # 旋转恒定角速度 rad/s（方向按误差符号自动取反）
     kp_turn: float = 1.2        # 旋转 P 增益（1/s）。0 = 旧的恒速 bang-bang（实车 0.3~0.5s 执行延迟下必然极限环，已弃用）
@@ -122,6 +131,8 @@ class SegmentController:
         self._last_s = 0.0          # 直行：上次测得的已走距离（卡住检测用）
         self._line_t = 0.0          # 直行：本段已运行时间（起步宽限用）
         self._aligned = False       # 直行：航向是否已对准（迟滞）
+        self._braking = False       # 直行：已进入提前制动（闩锁，防止减速中反复重新给油）
+        self._move_t = 0.0          # 距上次发非零线速度指令的时间 s（用于替代恒为 0 的 v_meas）
         self._align_hold = self.p.align_min_hold  # 直行：段刚开始视为"已过冷却期"，
                                      # 第一次判定立即按当前 psi 生效；防抖只约束后续的状态切换
         self._last_yaw_err = None   # 原地旋转：上次的角度误差（卡住检测用）
@@ -156,6 +167,13 @@ class SegmentController:
         else:
             v_cmd, w_cmd, err, lag = self._turn_step(pose, dt, w_meas, meas_ok)
 
+        # 2026-12-10：PoseFusion.velocity 的线速度恒为 0（架构调整后不再用轮速做闭环），
+        # 旧完成判定里的 |v_meas|<stop_v 因此永远成立 —— 断令后 0.25s 就判 DONE，
+        # 而底盘还要滑行 ~0.42s；coverage 20ms 后下发转向，车的最后 0.42s 是带速画弧。
+        # 这里改用"距最后一次非零线速度指令的时间"作为停车依据：只有断令满 stop_delay
+        # 才认为纵向真的停了。转向段 v_cmd 恒为 0，沿用原判据，避免拖慢短转向。
+        self._move_t = 0.0 if abs(v_cmd) > 0.0 else self._move_t + dt
+
         if lag:
             was_frozen = self.frozen
             self.frozen += dt
@@ -172,12 +190,20 @@ class SegmentController:
             self.frozen = 0.0
 
         tol = self.p.goal_tol if self.kind == 'line' else self.p.yaw_tol
-        if abs(err) < tol:
+        # 直行段：提前制动后即便理想被控对象没有滑行、remain 停在 stop_dist 上，
+        # 只要已断令足够久且确实静止，也算到位（旧测试里的理想电机就是这种情况）。
+        at_goal = abs(err) < tol or (self.kind == 'line' and self._braking
+                                     and self._move_t >= self.p.stop_delay)
+        if at_goal:
             if self.t_after == 0.0:
                 log.debug('segment within tolerance kind=%s err=%.4f tol=%.4f', self.kind, err, tol)
             self.t_after += dt
-            still = (abs(v_meas) < self.p.stop_v and abs(w_meas) < self.p.stop_w) if meas_ok \
-                else (v_cmd == 0.0 and w_cmd == 0.0)
+            if self.kind == 'line':
+                still = (self._move_t >= self.p.stop_delay and abs(w_meas) < self.p.stop_w) if meas_ok \
+                    else (v_cmd == 0.0 and w_cmd == 0.0)
+            else:
+                still = (abs(v_meas) < self.p.stop_v and abs(w_meas) < self.p.stop_w) if meas_ok \
+                    else (v_cmd == 0.0 and w_cmd == 0.0)
             self.still = self.still + dt if still else 0.0
             if self.still >= self.p.settle_time:
                 log.info('segment DONE (settled) kind=%s err=%.4f settle=%.2fs seg_t=%.2fs',
@@ -343,7 +369,15 @@ class SegmentController:
                 self._align_hold = 0.0
                 log.info('line heading align: ALIGNING -> DRIVE psi=%.1fdeg (align_release=%.1fdeg) seg_t=%.2fs',
                          math.degrees(psi), math.degrees(p.align_release), self._seg_t)
-        drive = self._aligned and remain > p.goal_tol
+        # ---- 提前制动（延迟补偿）----
+        # 断 v=0 后车仍会滑 v*(链路延迟+执行器滞后)≈0.05m；所以在 remain 还剩这么多时
+        # 就断令，滑行结束刚好到点。用名义 v_cmd 并在进入制动后闩锁，避免减速过程中
+        # v_meas 下降让 stop_dist 缩水而重新给油（会在终点前反复启停）。
+        # 没有 IMU/速度测量时无法知道滑行量，退回旧的"到点才停"（单测的理想电机即此情形）。
+        stop_dist = p.v_cmd * p.stop_delay if meas_ok else 0.0
+        if remain <= stop_dist:
+            self._braking = True
+        drive = self._aligned and not self._braking and remain > p.goal_tol
         v_cmd = math.copysign(p.v_cmd, p.v_cmd) if drive else 0.0
         v_for_lateral = p.v_cmd
         w_corr = self._lat.update(e, psi, v_for_lateral, dt)
