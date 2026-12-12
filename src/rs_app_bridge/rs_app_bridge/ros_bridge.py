@@ -17,6 +17,7 @@ grinder_remote 等），不依赖 lk_Ros2grinder 的 sbRosPackage/robot_actions 
     不在 FastAPI 的 asyncio loop 里直接跑 rclpy 阻塞调用）。
 """
 import json
+import os
 import threading
 import time
 from concurrent.futures import Future
@@ -43,6 +44,16 @@ from .msg_convert import path_to_points
 
 _LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                       reliability=ReliabilityPolicy.RELIABLE)
+
+# 必须与 coverage_node.TOPIC_SELECTED_REGION_POINTS 一致，且用绝对路径。
+# 之前两侧都是相对名，任一侧带命名空间就会变成两个不同话题，
+# 表现是 App 报 "subscriber not available"。
+TOPIC_SELECTED_REGION_POINTS = '/selected_region_points'
+# 与 coverage_node.TOPIC_JOB_STATE / TOPIC_SEGMENT_PROGRESS / TOPIC_JOB_SEG_RANGE 一致，
+# 同样用绝对路径：任一侧被 launch 放进命名空间，相对名都会变成两个不同话题。
+TOPIC_JOB_STATE = '/job_state'
+TOPIC_SEGMENT_PROGRESS = '/segment_progress'
+TOPIC_JOB_SEG_RANGE = '/job_seg_range'
 
 
 class AppBridgeNode(Node):
@@ -73,8 +84,8 @@ class AppBridgeNode(Node):
             # —— segment_planner 对齐的分段执行协议（coverage_node 新增，见 ros/coverage_node.py）——
             # /segment_progress 不是 latched（低频、无需给新订阅者补发历史值，拿不到就是"还没跑过"）；
             # /job_state 是 latched，节点重启后新连的订阅者也能立刻拿到当前值。
-            (String, 'segment_progress', 10),
-            (String, 'job_state', _LATCHED),
+            (String, TOPIC_SEGMENT_PROGRESS, 10),
+            (String, TOPIC_JOB_STATE, _LATCHED),
             (String, 'localization/state', _LATCHED),
             (Bool, 'localization/ready', _LATCHED),
             (LocalizationStatus, 'localization/status', _LATCHED),
@@ -107,7 +118,7 @@ class AppBridgeNode(Node):
         # 发那里会跳过急停/限速保护。
         self.cmd_vel_manual_pub = self.create_publisher(Twist, 'cmd_vel_joy', 10)
         self.initialpose_pub = self.create_publisher(PoseWithCovarianceStamped, 'initialpose', 10)
-        self.selected_region_pub = self.create_publisher(String, 'selected_region_points', 10)
+        self.selected_region_pub = self.create_publisher(String, TOPIC_SELECTED_REGION_POINTS, 10)
         self.coverage_empty_pubs = {
             name: self.create_publisher(Empty, f'coverage/{name}', 1)
             for name in ('start', 'pause', 'stop')
@@ -119,6 +130,9 @@ class AppBridgeNode(Node):
         self.disc_lift_pub = self.create_publisher(Int16, 'grinder/disc_lift', 10)
         self.light_pub = self.create_publisher(Int16, 'grinder/light', 10)
         self.grinder_reset_pub = self.create_publisher(Int16, 'grinder/reset', 10)
+        # App「开始作业」确认框指定的起止段：coverage_node 订阅绝对话题 /job_seg_range，
+        # 在下一次 coverage/start 时一次性消费（见 coverage_node._on_seg_range / cmd_start）。
+        self.job_seg_range_pub = self.create_publisher(String, TOPIC_JOB_SEG_RANGE, 10)
 
         # ---- 服务客户端 ----
         self._trigger_clients: dict[str, Any] = {'save_map': self.create_client(Trigger, 'save_map')}
@@ -184,10 +198,28 @@ class AppBridgeNode(Node):
         return True
 
     def publish_selected_region(self, points, timeout: float = 5.0) -> tuple[bool, str]:
+        """发布 App 框选区域；只有 coverage_node 真的订阅了才返回成功。
+
+        旧版本只返回一句 "subscriber not available"，分不清是 coverage 没启动、
+        还是话题被命名空间/remap 改掉、或是根本没重建安装，排查成本很高。
+        这里在超时后补上这几个可核查信号。
+        """
         deadline = time.monotonic() + timeout
         while self.selected_region_pub.get_subscription_count() == 0:
             if time.monotonic() >= deadline:
-                return False, 'coverage/selected_region_points subscriber not available'
+                cov = self.get_latest('coverage/state', max_age=5.0)
+                namespace = self.get_namespace() or '/'
+                env = (f"ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID', '<unset>')}, "
+                       f"RMW_IMPLEMENTATION={os.environ.get('RMW_IMPLEMENTATION', '<unset>')}")
+                if cov is None:
+                    hint = ('coverage_node 未运行，或 /coverage/state 已超过 5s 未更新；'
+                            '先在车上查 coverage 进程，必要时重启 app 模块')
+                else:
+                    hint = (f'coverage 在线（state={cov[0].data}）但没有订阅 '
+                            f'{TOPIC_SELECTED_REGION_POINTS}；检查是否重建/重启过 coverage_node、'
+                            'launch 是否传了 start_coverage:=false，以及两侧 namespace/remap 是否一致')
+                return False, (f'{TOPIC_SELECTED_REGION_POINTS} subscriber not available: {hint} '
+                               f'(bridge namespace={namespace}; {env})')
             time.sleep(0.05)
         self.selected_region_pub.publish(String(data=json.dumps({'points': points}, ensure_ascii=False)))
         return True, 'region accepted'
@@ -208,6 +240,11 @@ class AppBridgeNode(Node):
     def publish_motor_reset(self, side: int):
         """side: 1=左电机复位, 2=右电机复位（见 grinder_remote.py 的 /grinder/reset 约定）。"""
         self.grinder_reset_pub.publish(Int16(data=int(side)))
+
+    def publish_job_seg_range(self, seg_from: int, seg_to: int = -1):
+        """下发 App 选定的作业段范围；coverage_node 在下一次 coverage/start 时消费。"""
+        self.job_seg_range_pub.publish(
+            String(data=json.dumps({'from': int(seg_from), 'to': int(seg_to)})))
 
     # ------------------------------------------------------------------ services
     def _trigger_client(self, service_name: str):

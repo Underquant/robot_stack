@@ -220,3 +220,35 @@ def test_turn_and_line_align_share_delay_compensation():
     w_align = c._delayed_turn_p(0.3, 0.0, True, mp.align_release)
     assert w_turn > 0 and w_align > 0, '相同误差下两处应该是同一套函数、同一个方向'
     assert abs(w_turn - w_align) < 1e-9, '相同输入下 turn 和 align 的延迟补偿计算应完全一致'
+
+
+def test_transit_expands_to_own_turn_line_no_nav2():
+    """回归测试：transit 段必须直接展开成自有 turn+line，不再发 plan 动作请求 Nav2。
+
+    12-11 实测 Nav2 把 goal(1.594,0.42) 量化到 (1.619,0.445)，造成 3.5cm 端点断点，
+    且首行 rms 被抬高到 0.0152（后三行仅 0.003~0.005）。直接走规划折线点后，
+    末段终点必须严格等于下一段 sweep 起点。"""
+    from rs_navigation.coverage.runner import CoverageRunner
+    from rs_navigation.coverage.boustrophedon import Step
+
+    # 初始 transit：机器人 (1.793,0.099) → 首行起点 (1.594,0.42)，末段故意放一个 2cm 短段
+    pts = np.array([[1.793, 0.099], [1.700, 0.300], [1.594, 0.420]])
+    runner = CoverageRunner([Step('transit', pts, 0.0)], lambda a, b: None)
+    acts = runner._expand(runner.steps[0])
+    assert all(a[0] != 'plan' for a in acts), 'transit 不应再请求 Nav2 全局规划'
+    assert sum(1 for a in acts if a[0] == 'line') == 2, '折线应展开成两段直线'
+    assert acts[0][0] == 'turn' and acts[2][0] == 'turn', '每段直线前应先原地对正'
+    last_line = [a for a in acts if a[0] == 'line'][-1]
+    np.testing.assert_allclose(last_line[2], pts[-1], atol=1e-9,
+                               err_msg='末段终点必须严格等于下一段 sweep 起点（短段不可被过滤）')
+
+
+def test_path_actions_keeps_short_last_segment():
+    """_path_actions 的中间短段可丢弃，但末段连着下一段起点，任何长度都必须保留。"""
+    from rs_navigation.coverage.runner import CoverageRunner
+
+    pts = np.array([[0.0, 0.0], [0.01, 0.0], [1.0, 0.0]])  # 中间段仅 1cm
+    acts = CoverageRunner([], lambda a, b: None)._path_actions(pts, 0.0)
+    lines = [a for a in acts if a[0] == 'line']
+    assert len(lines) == 1, '中间 1cm 短段应被丢弃'
+    np.testing.assert_allclose(lines[0][2], pts[-1], atol=1e-9, err_msg='末段终点不可丢失')

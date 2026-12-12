@@ -80,6 +80,8 @@ scripts/robot.sh system
 - **建图与导航互斥**：一边在跑时启动另一边会返回 409，先 `system/stop`。
 - 换地图：先 `map/select`，再 `system/stop` + `system/start`，已运行的栈不会热切换。
 - `/api/v1/status` 提供 `localization_ready` 和 `localization_message`。导航目标、区域规划和作业起步会在定位未进入 `TRACKING` 或位姿过期时返回定位未就绪。
+- `/region/start` 可选 `{seg_from, seg_to, timeout}`：段范围先写 `/job_seg_range` 再由 `coverage/start` 一次性消费；本栈没有作业超时参数，`timeout` 只回显不生效。
+- 作业状态：`/job_state`、`/coverage/state` 是 latched 且只在跳变时发布，WS/HTTP 均按缓存读（不做 5s 过期），否则 App 会在作业跑起来后误判「没有进行中的作业」而无法点「结束」。
 - 定位模块启动后异步收敛，`system/start` 不等待 180 秒。用 `/api/v1/status` 观察状态，并从 `/api/v1/system/log?module=loc` 查看定位日志。
 - `system/stop` 不带模块会在返回确认后关闭全部受管模块与 App Bridge。需要恢复服务时由 systemd 或 `robot.sh system` 启动。
 - `/api/v1/move` 收到非零速度后会锁存并按 20 Hz 续发 `cmd_vel_joy`，直到 `/api/v1/stop` 或 1 s 无新指令自动停车；WS 的 `move`/`stop` 走同一套锁存。这样 HTTP 帧间隔偶尔超过安全层 0.25 s 看门狗也不会被清零造成顿挫。
@@ -104,7 +106,9 @@ scripts/robot.sh system
 | `PUT /slam/map/rename` `{name,new_name}` | 改名（同步目录/文件/yaml） |
 | `DELETE /slam/map?name=` | 删除；当前选中的地图被运行中的栈占用时，若还有别的地图会自动切到最新一张再删（运行中栈需重启才用上新地图）；只有这一张图时才 409 |
 | `POST /slam/map/generate-all-thumbnails` | 校验所有栅格可读 |
-| `auto-gen` `add-start-end` `erase` `boundary`、`/map/landmarks` `/map/areas` | **501 未实现**：robot_stack 没有这层数据 |
+| `POST /slam/map/erase` | 手动改图：`{name, shapes, paint_rects, erase_unknown}`，世界坐标；擦除障碍/补障写回 PGM，自动备份，清栅格缓存；建图/导航中拒绝 |
+| `GET|POST|PUT|DELETE /map/areas` | 分区数据（`<map_dir>/map_areas.json`，车机热重载） |
+| `auto-gen` `add-start-end` `boundary`、`/map/landmarks` | **501 未实现**：robot_stack 没有这层数据 |
 
 ### 进程管理（`routes/system.py`，包装 `scripts/robot.sh`）
 `GET /system/status`、`POST /system/start|stop|restart`、`GET /system/log?module=&lines=`。

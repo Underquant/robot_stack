@@ -134,6 +134,22 @@ FEEDBACK_MOTOR_RPM_SCALE = 1.0
 # 反馈符号仍然是反的 → 改为 +1。判据：前进时 /wheel/vel.linear.x 必须为正。
 FEEDBACK_MOTOR_RPM_SIGN = 1.0
 
+# ── 磨盘转速 0x4012 的口径（2026-12-12 现场修复）─────────────────────────────
+# 与 lk_Ros2grinder 同一款变频器/主控：寄存器 0x4012 收的是"额定转速百分比"
+# (0~100, 100 = VFD_RPM_FULL rpm)，**不是 rpm**。App / HTTP / 话题 / 状态回显
+# 一律用 rpm，只有写寄存器这一刻折算成百分比（对齐参考项目 sbkit 的
+# vfd_hw.vfd_speed_to_pct）。此前把 App 的 350 原值写进 0x4012，变频器当成
+# 350% 饱和，现场表现为"声音和显示转速明显不成比例"。
+VFD_RPM_FULL = 1800.0
+
+
+def rpm_to_vfd_pct(rpm: float, full: float = VFD_RPM_FULL) -> int:
+    """目标转速 rpm -> 0x4012 百分比整数(0~100)。换算只此一处。"""
+    if full <= 0:
+        return 0
+    pct = int(round(float(rpm) / full * 100.0))
+    return max(0, min(100, pct))
+
 
 class GrinderRemote(Node):
     def __init__(self):
@@ -180,6 +196,9 @@ class GrinderRemote(Node):
         # 把轮速反馈从名义 poll_rate 饿死到实测 ~4.6Hz。拆成独立低频读。
         self.declare_parameter('diag_rate', 0.5)          # 展示用诊断量读取频率 Hz（默认 0.5，原约 2Hz）
         self.declare_parameter('fault_rate', 2.0)         # 故障码读取频率 Hz（安全相关，保持 2Hz）
+        # 磨盘变频器满刻度 rpm：0x4012 收到的是百分比(100=满刻度)，App 话题仍是 rpm。
+        # 现场若铭牌额定转速不是 1800，只改这个参数即可，不用改代码。
+        self.declare_parameter('disc_rpm_full', VFD_RPM_FULL)
         # 0x4010/0x4011 相邻，用一条 0x10 批量写替代两条 0x06，把每次写 40ms→20ms。
         # 设备不支持时自动回退两条 0x06（见 _write_wheels_batch），故默认开启。
         self.declare_parameter('batch_write', True)
@@ -217,6 +236,7 @@ class GrinderRemote(Node):
         self._cmd_timeout = self.get_parameter('cmd_timeout').value
         self._diag_rate = max(0.1, float(self.get_parameter('diag_rate').value))
         self._fault_rate = max(0.1, float(self.get_parameter('fault_rate').value))
+        self._disc_rpm_full = float(self.get_parameter('disc_rpm_full').value)
         self._batch_write = bool(self.get_parameter('batch_write').value)
         self._odom_frame = self.get_parameter('odom_frame').value
         self._base_frame = self.get_parameter('base_frame').value
@@ -602,7 +622,10 @@ class GrinderRemote(Node):
     #  磨盘 / 开关等回调
     # ------------------------------------------------------------
     def _disc_speed_cb(self, msg: Int16):
-        self._write_reg(REG_DISC_SPD, msg.data)
+        # App 话题是 rpm；0x4012 要的是额定转速百分比(100=满刻度)。
+        # 缺了这步换算时 350rpm 被当成 350% 写进去 → 变频器饱和、声音与显示转速不符。
+        pct = rpm_to_vfd_pct(msg.data, self._disc_rpm_full)
+        self._write_reg(REG_DISC_SPD, pct)
 
     def _disc_switch_cb(self, msg: Int16):
         self._write_reg(REG_DISC_SW, msg.data)

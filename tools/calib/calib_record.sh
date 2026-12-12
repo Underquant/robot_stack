@@ -11,7 +11,7 @@ for t in /Odometry /livox/imu /cloud_registered; do
   timeout 8 ros2 topic echo --once --qos-reliability best_effort "$t" >/dev/null 2>&1 || { echo "✘ $t 无数据，先启动 lidar + lio"; exit 1; }
 done
 echo "录包到 $OUT"
-ros2 bag record -o "$OUT" \
+ros2 bag record -s mcap -o "$OUT" \
   /Odometry /cloud_registered /livox/imu /calib/phase \
   /wheel/odom /wheel/vel /wheel_rpm /grinder/left_speed /grinder/right_speed \
   /cmd_vel_joy /cmd_vel_out /tf_static &

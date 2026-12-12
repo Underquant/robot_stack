@@ -5,6 +5,8 @@ lidar_frame: livox_frame
 #   等价：雷达在 base_footprint 中位置 [-0.349, 0.000, 0.279]（雷达在驱动轴后方 0.35 m）
 # 旧值（手填）：base_in_lidar [-0.3769, 0.0315, 0.0]，rpy [0, 0, 0] —— 轴心前后方向填反
 # Base origin expressed in LiDAR coordinates, in meters.
-base_in_lidar: [0.3544, -0.0054, -0.2723]
+# base_in_lidar: [0.3544, -0.0054, -0.2723]
+base_in_lidar: [0.3509, 0.0049, -0.2824]
 # Base axes expressed in LiDAR coordinates, in radians.
-base_rpy_in_lidar: [-0.00724, -0.01883, -0.00890]
+# base_rpy_in_lidar: [-0.00724, -0.01883, -0.00890]
+base_rpy_in_lidar: [-0.00724, -0.01883, 0.01169]

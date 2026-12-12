@@ -26,9 +26,13 @@
     指的是别的升降硬件，robot_stack 目前没有对应话题，不支持；
   - aux/control：只接"灯光"（/grinder/light），water/fan 这两个设备
     robot_stack 没有对应话题，不支持；grind_lift 接 /grinder/disc_lift。
+    响应按 App 协议（api-usage.md §5.1）返回 aux 四开关全量状态，并把同一份状态
+    写入 WS ws_status 的 aux 字段供按钮回显；灯光/升降/磨盘指令都是单向写寄存器，
+    没有硬件回读话题，因此状态以"最近一次下发成功"为准，进程重启后回到安全默认值。
 """
 import asyncio
 import math
+import threading
 import time
 
 from fastapi import APIRouter
@@ -39,6 +43,50 @@ from ..response import err_result, ok_result
 from ..ros_bridge import ros_bridge
 
 router = APIRouter(prefix='/api/v1')
+
+# ───────────────────────── App 状态回显 ─────────────────────────
+# api-usage.md §5.1/§13.4：App 的灯光/磨盘按钮状态以 ws_status 帧为准，
+# 而 /grinder/light、/grinder/disc_switch、/grinder/disc_speed 都是单向写寄存器，
+# grinder_remote 没有把这些指令镜像回可读话题（只有 disc_rpm 有反馈）。
+# 因此在这里记录"最近一次由 App 下发且已成功发布"的目标状态，供 HTTP 响应和
+# WS 状态帧共用，保证两个通道看到的值一致；进程重启后回退到全关/停止的安全值。
+# water/fan 这版硬件没有对应话题，状态恒为 false（App 侧字段缺失也按 false 处理）。
+_STATE_LOCK = threading.Lock()
+_AUX_STATE = {'grind_lift': False, 'water': False, 'light': False, 'fan': False}
+_VFD_STATE = {'cmd': 'stop', 'target_rpm': 0}
+
+_VFD_RPM_MAX = 1800  # api-usage.md §4.1：App 侧约定的磨盘转速上限
+
+
+def get_aux_state() -> dict:
+    """返回辅助开关全量状态快照（键名与 api-usage.md 的 aux.* 一致）。"""
+    with _STATE_LOCK:
+        return dict(_AUX_STATE)
+
+
+def set_aux_state(device: str, on: bool) -> dict:
+    with _STATE_LOCK:
+        if device in _AUX_STATE:
+            _AUX_STATE[device] = bool(on)
+        return dict(_AUX_STATE)
+
+
+def get_vfd_state() -> dict:
+    with _STATE_LOCK:
+        return dict(_VFD_STATE)
+
+
+def set_vfd_cmd(cmd: str) -> dict:
+    with _STATE_LOCK:
+        _VFD_STATE['cmd'] = cmd
+        return dict(_VFD_STATE)
+
+
+def set_vfd_target_rpm(rpm: int) -> dict:
+    with _STATE_LOCK:
+        _VFD_STATE['target_rpm'] = int(rpm)
+        return dict(_VFD_STATE)
+
 
 _SPEED_LIMIT_LINEAR = 0.6   # 跟 rs_safety/config/safety.yaml 的 max_v 对齐，仅做入口粗校验
 _SPEED_LIMIT_ANGULAR = 0.6
@@ -157,7 +205,10 @@ async def vfd_cmd(data: dict):
     if cmd not in ('fwd', 'stop'):
         return err_result("cmd 必须是 'fwd'（启动）或 'stop'（停止）")
     ros_bridge.node.publish_disc_switch(cmd == 'fwd')
-    return ok_result({'cmd': cmd}, message='已发布 /grinder/disc_switch')
+    set_vfd_cmd(cmd)
+    # status 与 WS vfd.status 同口径：App 按这个字段刷新磨盘启停按钮。
+    return ok_result({'cmd': cmd, 'status': 'running' if cmd == 'fwd' else 'stopped'},
+                     message='已发布 /grinder/disc_switch')
 
 
 @router.post('/vfd/speed')
@@ -166,10 +217,13 @@ async def vfd_speed(data: dict):
         speed = float(data['speed'])
     except (KeyError, TypeError, ValueError):
         return err_result('需要 speed（RPM，数值）')
-    if not math.isfinite(speed) or not 0 <= speed <= 32767:
-        return err_result('磨盘转速需要在 0–32767 RPM 之间')
-    ros_bridge.node.publish_disc_speed(int(speed))
-    return ok_result({'speed_rpm': speed}, message='已发布 /grinder/disc_speed')
+    # 上限按 App 协议约定收紧到 1800（Int16 本身能装到 32767，但那不是协议范围）。
+    if not math.isfinite(speed) or not 0 <= speed <= _VFD_RPM_MAX:
+        return err_result(f'磨盘转速需要在 0–{_VFD_RPM_MAX} RPM 之间')
+    rpm = int(round(speed))
+    ros_bridge.node.publish_disc_speed(rpm)
+    set_vfd_target_rpm(rpm)
+    return ok_result({'speed': rpm, 'speed_rpm': rpm}, message='已发布 /grinder/disc_speed')
 
 
 @router.post('/vfd/freq')
@@ -218,10 +272,12 @@ async def aux_control(data: dict):
         return err_result('on 必须是布尔值 true/false')
     if device == 'light':
         ros_bridge.node.publish_light(on)
-        return ok_result({'device': device, 'on': on}, message='已发布 /grinder/light')
+        aux = set_aux_state('light', on)
+        return ok_result({'device': device, 'on': on, 'aux': aux}, message='已发布 /grinder/light')
     if device == 'grind_lift':
         ros_bridge.node.publish_disc_lift(1 if on else 0)
-        return ok_result({'device': device, 'on': on}, message='已发布 /grinder/disc_lift')
+        aux = set_aux_state('grind_lift', on)
+        return ok_result({'device': device, 'on': on, 'aux': aux}, message='已发布 /grinder/disc_lift')
     return err_result(
         f"device={device!r} 不支持：robot_stack 只有 'light'（/grinder/light）和 "
         f"'grind_lift'（/grinder/disc_lift）两个可控设备；'water'/'fan' 在这版硬件上"
@@ -233,7 +289,9 @@ async def aux_status():
     node = ros_bridge.node
     disc_rpm = node.get_latest('grinder/disc_rpm', max_age=5.0)
     return ok_result({
+        # api-usage.md §5.1：与 /aux/control 响应、WS aux 帧同口径的四开关全量状态。
+        'aux': get_aux_state(),
         'note': "robot_stack 没有灯光/升降的回读状态话题（均为单向指令，无反馈）；"
-               "disc_rpm 可间接反映磨盘是否在转。",
+               "这里返回最近一次下发成功的指令状态，disc_rpm 可间接反映磨盘是否在转。",
         'disc_rpm': disc_rpm[0].data if disc_rpm else None,
     })

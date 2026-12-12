@@ -28,7 +28,8 @@ async def get_status():
     loc = node.get_latest('localization/status', max_age=5.0)
     data['localization'] = localization_status_to_dict(loc[0]) if loc else None
     data['localization_ready'], data['localization_message'] = node.localization_readiness()
-    cov = node.get_latest('coverage/state', max_age=5.0)
+    # coverage/state 是 latched 且只在状态跳变时发布，长作业期间按 5s 时效读会误报空闲
+    cov = node.get_latest('coverage/state', max_age=None)
     data['coverage_state'] = cov[0].data if cov else None
     nav = node.get_latest('system/navigation_state', max_age=10.0)
     data['navigation_stack_state'] = nav[0].data if nav else None
@@ -46,7 +47,8 @@ async def get_mode():
     from . import mapping
 
     node = ros_bridge.node
-    cov = node.get_latest('coverage/state', max_age=5.0)
+    # coverage/state 是 latched 且只在状态跳变时发布，长作业期间按 5s 时效读会误报空闲
+    cov = node.get_latest('coverage/state', max_age=None)
     nav_state = node.get_latest('system/navigation_state', max_age=10.0)
     if mapping.is_mapping():
         mode = 'mapping'

@@ -30,6 +30,7 @@ from ..ros_bridge import ros_bridge
 from . import mapping
 from .chassis import (  # 与 HTTP /move 同一限速、同一续发锁存
     _SPEED_LIMIT_ANGULAR, _SPEED_LIMIT_LINEAR, arm_manual_velocity, clear_manual_velocity,
+    get_aux_state, get_vfd_state,
 )
 
 router = APIRouter()
@@ -59,6 +60,44 @@ _LOC_STATE = {'TRACKING': 'healthy', 'INITIALIZING': 'initializing', 'LOST': 'lo
 _LOC_STATUS = {'TRACKING': 2, 'INITIALIZING': 1, 'LOST': 4}
 
 
+def _job_snapshot():
+    """返回 (job_state, segment_progress)。
+
+    /coverage/state 和 /job_state 都是 latched，且 coverage_node 只在**状态跳变时**
+    发布一次：RUNNING 期间长时间没有新报文。早先这里用 max_age=5.0 读，作业跑过
+    5 秒就被判成无状态→idle，App 的「结束作业」按钮按 WS 顶层 job_state 判定，
+    于是提示"当前没有进行中的作业"。这两个话题必须按 latched 语义读缓存。
+    """
+    node = ros_bridge.node
+    try:
+        js = node.get_latest('job_state', max_age=None)
+    except Exception:
+        js = None
+    try:
+        cov = node.get_latest('coverage/state', max_age=None)
+    except Exception:
+        cov = None
+    try:
+        prog = node.get_latest('segment_progress', max_age=None)
+    except Exception:
+        prog = None
+
+    raw = (getattr(js[0], 'data', '') if js else '') or ''
+    raw = str(raw).strip().lower()
+    if not raw:
+        raw = (getattr(cov[0], 'data', '') if cov else '') or ''
+    state = _JOB_STATE.get(str(raw).upper(), raw or 'idle')
+    if state not in ('idle', 'ready', 'running', 'paused'):
+        state = 'idle'
+
+    text = (getattr(prog[0], 'data', '') if prog else '') or ''
+    # /segment_progress 不是 latched：新一轮刚起步时话题里可能还留着上一轮的 100%，
+    # 其到达时间早于本次 job_state 跳变就丢掉，避免 App 误判"作业已完成"。
+    if js and prog and prog[1] > js[1] and '100%' in text:
+        text = ''
+    return state, text
+
+
 def _build_status() -> dict:
     pose_msg = _latest('global_pose', 2.0)
     pose = pose_stamped_to_dict(pose_msg) if pose_msg is not None else None
@@ -66,9 +105,13 @@ def _build_status() -> dict:
     loc = localization_status_to_dict(loc_msg) if loc_msg is not None else {}
     loc_state = loc.get('state') or getattr(_latest('localization/state'), 'data', '') or ''
     conf = float(loc.get('confidence', 0.0) or 0.0)
-    cov = getattr(_latest('coverage/state'), 'data', '') or ''
-    job_state = _JOB_STATE.get(cov.upper(), 'idle')
+    job_state, segment_progress = _job_snapshot()
+    cov = getattr(_latest('coverage/state', max_age=None), 'data', '') or ''
     mode = getattr(_latest('robot_mode'), 'data', '') or ''
+    # 与参考实现 robot_state.begin_job() 同口径：作业期间顶层模式进 JOB，
+    # App 状态栏不再显示"空闲"，手动/建图入口的门禁也跟着收紧。
+    if job_state == 'running' and mode in ('', 'idle'):
+        mode = 'job'
     nav_state = getattr(_latest('system/navigation_state'), 'data', '') or ''
     ch = _latest('chassis/state')
 
@@ -86,6 +129,13 @@ def _build_status() -> dict:
     sel = ms.selected() or ''
     estop = bool(getattr(ch, 'estop_pressed', False)) if ch is not None else False
     loc_ok = loc_state.upper() == 'TRACKING'
+
+    # 灯光/磨盘是单向写寄存器，grinder_remote 没有回读指令值的话题；
+    # App 的按钮回显只看 ws_status（api-usage.md §5.3/§13.4），所以这里取
+    # HTTP 接口记录的同一次下发状态，保证 HTTP 与 WS 两个通道不打架。
+    vfd_state = get_vfd_state()
+    disc_rpm = _num('grinder/disc_rpm')
+    vfd_running = vfd_state['cmd'] == 'fwd' or disc_rpm > 0
 
     # 作业规划路径 / 作业选区：从 ROS 桥接的真实状态读取。
     # 这两项原先在下面被硬编码为 []：coverage_node 规划好的 coverage/path 没被订阅，
@@ -140,17 +190,17 @@ def _build_status() -> dict:
         'estop_active': estop,
         'map_view_yaw_deg': 0.0,
         'vfd': {
-            'disc_rpm': _num('grinder/disc_rpm'), 'run_speed_rpm': _num('grinder/disc_rpm'),
-            'target_speed_rpm': 0, 'current_a': _num('grinder/vfd_current'),
+            'disc_rpm': disc_rpm, 'run_speed_rpm': disc_rpm,
+            'target_speed_rpm': vfd_state['target_rpm'], 'current_a': _num('grinder/vfd_current'),
             'bus_voltage_v': _num('grinder/bus_voltage'),
             'left_voltage_v': _num('grinder/left_voltage'), 'right_voltage_v': _num('grinder/right_voltage'),
             'left_current_a': _num('grinder/left_current'), 'right_current_a': _num('grinder/right_current'),
             'left_fault': _num('grinder/left_fault'), 'right_fault': _num('grinder/right_fault'),
-            'cmd': '', 'status': 'running' if _num('grinder/disc_rpm') else 'stopped',
+            'cmd': vfd_state['cmd'], 'status': 'running' if vfd_running else 'stopped',
         },
         'wheel_rpm': [float(_num('grinder/left_speed')), float(_num('grinder/right_speed'))],
         'path_variant': 1,
-        'segment_progress': '',
+        'segment_progress': segment_progress,
         'job_state': job_state,
         'resume_pending': False,
         'localization': {'state': _LOC_STATE.get(loc_state.upper(), 'unknown'),
@@ -161,7 +211,7 @@ def _build_status() -> dict:
         'grinder': {
             'path_variant': 1, 'edge_sweep': False, 'working_width': 2.0, 'robot_width': 2.5,
             'work_speed': 0.0, 'turn_speed': 0.0, 'obstacle_mode': 'stop', 'servo_mode': 'manual',
-            'segment_progress': '', 'job_state': job_state, 'resume_pending': False,
+            'segment_progress': segment_progress, 'job_state': job_state, 'resume_pending': False,
             'ndt_confidence_raw': round(conf, 3), 'ndt_confidence_percent': round(conf, 1),
             'start_navigation_allowed': loc_ok,
             'full_path_pts': full_path_pts, 'full_path_variant': 1, 'segment_labels': [],
@@ -169,7 +219,8 @@ def _build_status() -> dict:
             'vfd_status': '', 'head_lift_state': 0, 'grinder_runtime_min': 0.0,
             'grinder_wear_pct': 0.0, 'pressure_level': 0, 'current_pressure': 0.0,
         },
-        'aux': {}, 'io': {}, 'region_stats': {},
+        # api-usage.md §13.4：灯光状态在 aux.light，缺字段 App 会按 false 显示。
+        'aux': get_aux_state(), 'io': {}, 'region_stats': {},
         'params_rev': 0,
         'safety_state': getattr(_latest('safety/state'), 'data', '') or '',
         'coverage_state': cov,

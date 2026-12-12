@@ -50,6 +50,10 @@ IDLE, PLANNED, RUNNING, PAUSED, DONE_S, FAILED = 'IDLE', 'PLANNED', 'RUNNING', '
 TOPIC_SEGMENT_PROGRESS = '/segment_progress'
 TOPIC_JOB_STATE = '/job_state'
 TOPIC_JOB_SEG_RANGE = '/job_seg_range'
+# App 框选的带朝向矩形（4 顶点 JSON）。必须用绝对路径：bridge 发布端也是
+# /selected_region_points，若某一侧被 launch 放进命名空间，相对名会变成两个
+# 不同话题，表现就是 App 报 "subscriber not available"。
+TOPIC_SELECTED_REGION_POINTS = '/selected_region_points'
 _JOB_STATE_MAP = {IDLE: 'idle', PLANNED: 'ready', RUNNING: 'running', PAUSED: 'paused',
                   DONE_S: 'idle', FAILED: 'idle'}
 
@@ -170,7 +174,7 @@ class CoverageNode(Node):
         # App 框选的带朝向矩形区域（4 顶点，JSON：{"points": [[x,y],[x,y],[x,y],[x,y]]}）——
         # 不用 geometry_msgs/PolygonStamped，避免给这条小改动引入新的消息依赖；JSON String
         # 足够表达 4 个点，和 TOPIC_JOB_SEG_RANGE 等已有的 JSON over String 风格一致。
-        self.create_subscription(String, 'selected_region_points', self._on_region_points, 10)
+        self.create_subscription(String, TOPIC_SELECTED_REGION_POINTS, self._on_region_points, 10)
         self.planner = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
         self.box = RegionBox(self, self._header, self._on_box)
 

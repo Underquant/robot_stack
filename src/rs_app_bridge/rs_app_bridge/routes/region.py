@@ -5,7 +5,7 @@
   POST   /api/v1/region/selected      设置区域：/nav_cmd_group 0x1501        -> set_region
   DELETE /api/v1/region/selected      清除区域：0x1501（空点列表）            -> clear_region
   GET    /api/v1/region/current       当前区域：App 本地数据                  -> current_region
-  POST   /api/v1/region/start         开始打磨：0x1503                       -> region_start
+  POST   /api/v1/region/start         开始/继续：0x1503，带 seg_from/seg_to  -> region_start
   POST   /api/v1/region/stop          停止打磨：0x1506                       -> region_stop
   POST   /api/v1/region/abort         终止并清除区域：0x1509                  -> region_abort
   POST   /api/v1/region/obstacle-mode 避障模式：0x1508（当前只记录）          -> obstacle_mode
@@ -21,6 +21,7 @@ Trigger 服务驱动），没有旧架构的 nav_cmd_group/0x15xx 协议，也�
   - set_region：空请求调用 plan_from_pose。坐标框选仍通过 RViz 提供。
   - region/start、stop：接 coverage/start、coverage/pause（Trigger）；
     "stop"在旧协议里是暂停语义（可续打），coverage_node 对应的是 pause；
+    start 的 seg_from/seg_to 先发 /job_seg_range 再由 coverage/start 一次性消费；
   - region/abort：调用 coverage/stop 后清除区域；
   - obstacle-mode：coverage_node 没有运行时可切换的避障模式话题（避障本身由启动参数
     enable_collision_monitor 控制，不是运行时话题），这里如实记录、
@@ -39,11 +40,16 @@ _try_restore_checkpoint / cmd_resume），以下两条补充这部分：
   - region/resume：直接调 coverage/resume 触发重规划，成功后停在 PLANNED，还需要再调一次
     region/start 才真正开始执行（与 coverage_node.cmd_resume 的设计一致：规划完不自动
     起步，留给用户/App 一个确认机会）。
+
+作业状态读取注意：/coverage/state、/job_state 都是 latched 且只在状态跳变时发布，
+RUNNING 期间长时间无新报文。按 5s 时效读会误判成 idle，App 的「结束作业」按钮
+（AutoFragment.resolveJobUi）据此提示"当前没有进行中的作业"。所以下面所有作业
+状态读取都不设 max_age，与 WS 状态帧保持同一口径。
 """
 import asyncio
 import math
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Body
 
 from ..response import err_result, ok_result
 from ..ros_bridge import ros_bridge
@@ -97,28 +103,86 @@ async def clear_region():
     return err_result(message)
 
 
+_JOB_STATES = {'idle', 'ready', 'running', 'paused'}
+
+
+def _current_job_state(node):
+    """latched 作业状态；coverage/state 的 PLANNED/DONE 归一化成 ready/idle。"""
+    entry = node.get_latest('job_state', max_age=None)
+    raw = (getattr(entry[0], 'data', '') if entry else '') or ''
+    raw = str(raw).strip().lower()
+    if raw not in _JOB_STATES:
+        raw = {'planned': 'ready', 'done': 'idle', 'failed': 'idle'}.get(raw, '')
+    if not raw:
+        state = node.get_latest('coverage/state', max_age=None)
+        raw = (getattr(state[0], 'data', '') if state else '') or ''
+        raw = str(raw).strip().lower()
+        raw = {'planned': 'ready', 'done': 'idle', 'failed': 'idle'}.get(raw, raw)
+    return raw or None
+
+
 @router.get('/region/current')
 async def current_region():
     node = ros_bridge.node
-    state = node.get_latest('coverage/state', max_age=5.0)
-    active = node.get_latest('coverage/active', max_age=5.0)
-    job_state = node.get_latest('job_state', max_age=5.0)
+    state = node.get_latest('coverage/state', max_age=None)
+    active = node.get_latest('coverage/active', max_age=None)
+    progress = node.get_latest('segment_progress', max_age=None)
     return ok_result({
         'state': state[0].data if state else None,
         'active': bool(active[0].data) if active else False,
         # job_state: idle/ready/running/paused —— segment_planner 对齐的作业状态，见本文件顶部说明
-        'job_state': job_state[0].data if job_state else None,
+        'job_state': _current_job_state(node),
+        'segment_progress': (getattr(progress[0], 'data', '') if progress else '') or '',
     })
 
 
 @router.post('/region/start')
-async def region_start():
-    ready, message = ros_bridge.node.localization_readiness()
+async def region_start(data: dict = Body(default={})):
+    """开始/继续作业（协议 §11.4）。
+
+    seg_from/seg_to 先写 /job_seg_range，coverage_node 在下一次 coverage/start 时
+    一次性消费；timeout 旧协议由 region_server 执行，本栈的 coverage_node 没有
+    作业超时参数，收下并回显 timeout_applied=false，不假装生效。
+    """
+    node = ros_bridge.node
+    ready, message = node.localization_readiness()
     if not ready:
         return err_result(message)
-    ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/start')
+
+    seg_from = data.get('seg_from')
+    seg_to = data.get('seg_to', -1)
+    timeout = data.get('timeout')
+    if seg_from is not None:
+        try:
+            seg_from = int(seg_from)
+            seg_to = int(seg_to) if seg_to is not None else -1
+        except (TypeError, ValueError):
+            return err_result('seg_from/seg_to 必须是整数（seg_to=-1 表示到末尾）')
+        if seg_from < 0 or seg_to < -1:
+            return err_result('seg_from 必须 >= 0，seg_to 必须 >= -1')
+        if seg_to >= 0 and seg_to < seg_from:
+            return err_result('seg_to 不能小于 seg_from')
+    if timeout is not None:
+        try:
+            timeout = float(timeout)
+        except (TypeError, ValueError):
+            return err_result('timeout 必须是秒数（数值）')
+        if not math.isfinite(timeout) or timeout <= 0:
+            return err_result('timeout 必须是正数秒数')
+
+    if seg_from is not None:
+        # 先让 /job_seg_range 的订阅回调落地，再调 start 服务——两者是不同话题，
+        # DDS 不保证跨话题顺序，留一小段间隔避免 start 时还没消费到段范围。
+        node.publish_job_seg_range(seg_from, seg_to)
+        await asyncio.sleep(0.15)
+    ok, message = await asyncio.to_thread(node.call_trigger, 'coverage/start')
     if ok:
-        return ok_result({}, message=message)
+        return ok_result({
+            'seg_from': seg_from,
+            'seg_to': seg_to if seg_from is not None else None,
+            'timeout': timeout,
+            'timeout_applied': False,
+        }, message=message)
     return err_result(message)
 
 
@@ -170,12 +234,13 @@ async def path_variants():
 async def segment_progress():
     """分段进度：读 coverage_node 新增的 /segment_progress（对齐 segment_planner
     的 "N/M 已完成X%" 格式字符串）。该话题不是 latched，节点重启/尚未开始过作业时
-    读不到历史值，state 字段用于区分"还没跑过"与"读超时"。"""
+    读不到历史值；coverage/state 是 latched，不设 max_age，否则长作业中会被误判空闲。"""
     node = ros_bridge.node
-    progress = node.get_latest('segment_progress', max_age=5.0)
-    state = node.get_latest('coverage/state', max_age=5.0)
+    progress = node.get_latest('segment_progress', max_age=None)
+    state = node.get_latest('coverage/state', max_age=None)
     return ok_result({
         'state': state[0].data if state else None,
+        'job_state': _current_job_state(node),
         'progress': progress[0].data if progress else None,
     })
 

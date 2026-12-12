@@ -8,8 +8,11 @@
 策略
   清扫行、横移：先原地对正，再直线；行被挡（BLOCKED）→ 在行上找障碍后方的回归点，
                规划一条绕行路线过去，对正后继续本行剩余部分。
-  转移（去起点、区域之间）：请求全局规划 → 拉直成若干直线 → 逐段“对正 + 直线”；
-               某段被挡 → 从当前位置重新规划同一目标。
+  转移（去起点、区域之间）：直接用规划器算好的避障折线点（A*+shortcut，见
+               boustrophedon.add_transit），逐段“对正 + 直线”，全程走自有 SegmentController；
+               不再请求 Nav2 全局规划——它会把 goal 吸附到 5cm 代价地图栅格，
+               使转移终点偏离下一段起点（12-11 实测 3.5cm 断点）。
+               某段被挡（BLOCKED）→ 才回退到 Nav2 重新规划同一目标（异常兜底，不改正常口径）。
   失败：同一步重试 max_retries 次后跳过；连续跳过 max_skips 次 → FAILED。
 """
 import logging
@@ -143,7 +146,11 @@ class CoverageRunner:
             return [('turn', step.heading)]
         if step.kind in ('sweep', 'lateral'):
             return [('turn', step.heading), ('line', step.points[0], step.points[-1], step.kind)]
-        return [('plan', step.points[-1], self._heading_after(self.idx), 'transit')]
+        # transit：直接用规划折线点展开成「对正 + 直线」，全部走自有 SegmentController。
+        # 不再发 plan 动作请求 Nav2 —— 后者把 goal 量化到代价地图栅格，使终点偏离
+        # 下一段起点（12-11 实测 goal(1.594,0.42) → (1.619,0.445)，3.5cm 断点）。
+        # 折线末点严格等于下一段 sweep 的起点，断点从根上消除。
+        return self._path_actions(step.points, self._heading_after(self.idx))
 
     def _heading_after(self, i):
         for s in self.steps[i + 1:]:
@@ -160,8 +167,10 @@ class CoverageRunner:
     def _path_actions(self, path, final_heading):
         acts = []
         pts = np.asarray(path, float)
-        for a, b in zip(pts[:-1], pts[1:]):
-            if np.linalg.norm(b - a) < 0.05:
+        segs = list(zip(pts[:-1], pts[1:]))
+        for k, (a, b) in enumerate(segs):
+            # 末段连着下一段起点，短段也必须保留，否则会重新引入端点断点
+            if k < len(segs) - 1 and np.linalg.norm(b - a) < 0.05:
                 continue
             acts += [('turn', math.atan2(b[1] - a[1], b[0] - a[0])), ('line', a, b, 'transit')]
         if final_heading is not None:

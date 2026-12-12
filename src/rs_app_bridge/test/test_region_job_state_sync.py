@@ -1,0 +1,173 @@
+"""回归测试：作业状态同步 App + /region/start|stop|abort 协议对齐（api-usage §11.4~11.6）。
+
+覆盖的现场 bug：/coverage/state 与 /job_state 是 latched 且只在状态跳变时发布，
+运行一段时间后 WS 用 5s 时效读成 idle，App 点「结束」提示"当前没有进行中的作业"。
+"""
+import importlib
+import sys
+import types
+
+import pytest
+
+pytest.importorskip('fastapi')
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+
+def _msg(data):
+    return types.SimpleNamespace(data=data)
+
+
+def _fake_latest(values):
+    """values: key -> (msg, age)；按 get_latest 的 max_age 语义返回 None。"""
+    def get_latest(key, max_age=None):
+        entry = values.get(key)
+        if entry is None:
+            return None
+        if max_age is not None and entry[1] > max_age:
+            return None
+        return entry
+    return get_latest
+
+
+@pytest.fixture()
+def ws_module(monkeypatch):
+    values = {
+        'job_state': (_msg('running'), 30.0),      # latched，30s 前跳变后一直没重发
+        'coverage/state': (_msg('RUNNING'), 30.0),
+        'segment_progress': (_msg('3/8 已完成37%'), 1.0),
+    }
+    node = types.SimpleNamespace(
+        get_latest=_fake_latest(values),
+        nav_status=lambda: {},
+        mapping_online=lambda: False,
+        full_path_points=lambda: [],
+        selected_region=lambda: [],
+    )
+    monkeypatch.setitem(sys.modules, 'rs_app_bridge.ros_bridge',
+                        types.SimpleNamespace(ros_bridge=types.SimpleNamespace(node=node)))
+    mapping_mod = types.ModuleType('rs_app_bridge.routes.mapping')
+    mapping_mod.is_mapping = lambda: False
+    monkeypatch.setitem(sys.modules, 'rs_app_bridge.routes.mapping', mapping_mod)
+    chassis_mod = types.ModuleType('rs_app_bridge.routes.chassis')
+    chassis_mod._SPEED_LIMIT_LINEAR = 0.6
+    chassis_mod._SPEED_LIMIT_ANGULAR = 0.6
+    chassis_mod.arm_manual_velocity = lambda *a, **k: None
+    chassis_mod.clear_manual_velocity = lambda: None
+    chassis_mod.get_aux_state = lambda: {}
+    chassis_mod.get_vfd_state = lambda: {'cmd': 'stop', 'target_rpm': 0}
+    monkeypatch.setitem(sys.modules, 'rs_app_bridge.routes.chassis', chassis_mod)
+
+    import rs_app_bridge.routes as routes_pkg
+    sys.modules.pop('rs_app_bridge.routes.ws', None)
+    monkeypatch.delattr(routes_pkg, 'ws', raising=False)
+    ws = importlib.import_module('rs_app_bridge.routes.ws')
+    return ws, values
+
+
+def test_ws_keeps_running_when_latched_state_is_old(ws_module):
+    ws, _values = ws_module
+    status = ws._build_status()
+    # App AutoFragment.resolveJobUi 只看顶层 job_state；running 时结束按钮才放行
+    assert status['job_state'] == 'running'
+    assert status['grinder']['job_state'] == 'running'
+    assert status['robot_mode'] == 'job'
+    assert status['motion_state'] == 'moving'
+    assert status['segment_progress'] == '3/8 已完成37%'
+
+
+def test_ws_drops_stale_full_progress_on_new_run(ws_module):
+    ws, values = ws_module
+    values['job_state'] = (_msg('running'), 0.1)
+    values['segment_progress'] = (_msg('8/8 已完成100%'), 20.0)
+    assert ws._build_status()['segment_progress'] == ''
+    values['segment_progress'] = (_msg('0/8 已完成0%'), 0.05)
+    assert ws._build_status()['segment_progress'] == '0/8 已完成0%'
+
+
+def test_ws_idle_without_job(ws_module):
+    ws, values = ws_module
+    values.clear()
+    status = ws._build_status()
+    assert status['job_state'] == 'idle'
+    assert status['robot_mode'] != 'job'
+    assert status['motion_state'] == 'stopped'
+
+
+@pytest.fixture()
+def region_client(monkeypatch):
+    calls = []
+    values = {}
+
+    def call_trigger(name):
+        calls.append(('trigger', name))
+        return True, 'ok'
+
+    node = types.SimpleNamespace(
+        localization_readiness=lambda: (True, 'ready'),
+        call_trigger=call_trigger,
+        publish_job_seg_range=lambda f, t: calls.append(('seg', f, t)),
+        set_selected_region=lambda pts: None,
+        clear_selected_region=lambda: calls.append(('clear_sel',)),
+        get_latest=_fake_latest(values),
+    )
+    monkeypatch.setitem(sys.modules, 'rs_app_bridge.ros_bridge',
+                        types.SimpleNamespace(ros_bridge=types.SimpleNamespace(node=node)))
+
+    import rs_app_bridge.routes as routes_pkg
+    sys.modules.pop('rs_app_bridge.routes.region', None)
+    monkeypatch.delattr(routes_pkg, 'region', raising=False)
+    region = importlib.import_module('rs_app_bridge.routes.region')
+    app = FastAPI()
+    app.include_router(region.router)
+    with TestClient(app) as client:
+        yield client, calls, values
+
+
+def test_region_start_publishes_segment_range(region_client):
+    client, calls, _values = region_client
+    r = client.post('/api/v1/region/start',
+                    json={'seg_from': 2, 'seg_to': 5, 'timeout': 60})
+    assert r.status_code == 200 and r.json()['status'] == 'success'
+    assert calls[:2] == [('seg', 2, 5), ('trigger', 'coverage/start')]
+    data = r.json()['data']
+    assert data['seg_from'] == 2 and data['seg_to'] == 5
+    assert data['timeout'] == 60 and data['timeout_applied'] is False
+
+
+def test_region_start_without_body_runs_whole_path(region_client):
+    client, calls, _values = region_client
+    r = client.post('/api/v1/region/start')
+    assert r.status_code == 200 and r.json()['status'] == 'success'
+    assert calls == [('trigger', 'coverage/start')]
+
+
+def test_region_start_rejects_bad_segment_before_publishing(region_client):
+    client, calls, _values = region_client
+    for body in ({'seg_from': -1}, {'seg_from': 3, 'seg_to': 1}, {'timeout': 0}):
+        r = client.post('/api/v1/region/start', json=body)
+        assert r.status_code == 200 and r.json()['status'] == 'error'
+    assert calls == []
+
+
+def test_region_stop_is_pause_and_abort_clears_region(region_client):
+    client, calls, _values = region_client
+    r = client.post('/api/v1/region/stop')
+    assert r.json()['status'] == 'success'
+    assert calls == [('trigger', 'coverage/pause')]
+
+    calls.clear()
+    r = client.post('/api/v1/region/abort')
+    assert r.json()['status'] == 'success'
+    assert calls == [('trigger', 'coverage/stop'),
+                     ('trigger', 'coverage/clear_region'), ('clear_sel',)]
+
+
+def test_region_current_keeps_running_when_latched_state_is_old(region_client):
+    client, _calls, values = region_client
+    values['job_state'] = (_msg('running'), 30.0)
+    values['coverage/state'] = (_msg('RUNNING'), 30.0)
+    values['segment_progress'] = (_msg('5/8 已完成62%'), 30.0)
+    data = client.get('/api/v1/region/current').json()['data']
+    assert data['job_state'] == 'running'
+    assert data['segment_progress'] == '5/8 已完成62%'

@@ -12,16 +12,18 @@
   POST   /api/v1/slam/map/generate-all-thumbnails  逐张校验栅格可读
 
 接口清单里 select 写的是 GET，这里 GET/POST 都收，哪种 App 都能调。
-auto-gen / add-start-end / erase（地图编辑）与标记点、区域（landmarks/areas）
-robot_stack 里没有这层数据，返回明确的 501，不装作成功。
+map/erase（手动改图）已按 api-usage.md §9.8 对接：世界坐标形状/补障矩形写到
+地图 PGM，写盘前备份；auto-gen / add-start-end / boundary 与 landmarks
+robot_stack 没有对应数据层，仍返回明确的 501，不装作成功。
 """
 import asyncio
 import os
+import subprocess
 
 from fastapi import APIRouter, Body
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from .. import map_store as ms
+from .. import map_erase, map_store as ms
 from ..response import err_result, ok_result
 
 router = APIRouter(prefix='/api/v1')
@@ -202,8 +204,49 @@ async def add_start_end():
 
 
 @router.post('/slam/map/erase')
-async def erase():
-    return _na('地图擦除')
+async def erase(data: dict | None = Body(default=None)):
+    """擦除障碍 / 反向补障（api-usage.md §9.8，坐标单位：世界坐标 m）。"""
+    payload = data or {}
+    name = payload.get('name') or payload.get('map_name') or ms.selected()
+    if not name:
+        return _err('未指定地图，请先选择地图')
+    bad = _need(name)
+    if bad:
+        return bad
+
+    shapes = payload.get('shapes') or []
+    paint_rects = payload.get('paint_rects') or []
+    if not isinstance(shapes, list) or not isinstance(paint_rects, list):
+        return _err('shapes / paint_rects 必须是列表')
+    if not shapes and not paint_rects:
+        return _err('缺少擦除或涂障区域')
+    erase_unknown = bool(payload.get('erase_unknown', False))
+
+    # 建图/导航中禁止改文件：会和保存/加载冲突（参考实现同样禁止）。
+    # 模块状态读不到时不阻断编辑——调用方本来就可能是在 bridge 刚起来时改图。
+    try:
+        from . import mapping
+        from .system import running_modules
+
+        mods = await asyncio.to_thread(running_modules)
+        if mapping.is_mapping() or 'nav' in mods:
+            return _err('机器人建图/导航中，请先停止后再编辑地图')
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    try:
+        result = await asyncio.to_thread(
+            map_erase.erase_map, name, shapes, paint_rects, erase_unknown)
+    except (ValueError, OSError) as error:
+        return _err(f'改图失败: {error}')
+
+    parts = []
+    if result['erased']:
+        parts.append(f"擦除 {result['erased']} 个像素")
+    if result['painted']:
+        parts.append(f"补障 {result['painted']} 个像素")
+    summary = '、'.join(parts) if parts else '地图已更新（无实际变化）'
+    return ok_result({**result, 'name': name}, summary)
 
 
 @router.get('/slam/map/boundary')

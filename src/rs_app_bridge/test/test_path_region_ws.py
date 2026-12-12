@@ -72,6 +72,10 @@ def ws_fixture(monkeypatch):
     chassis_mod._SPEED_LIMIT_ANGULAR = 0.6
     chassis_mod.arm_manual_velocity = lambda *a, **k: None
     chassis_mod.clear_manual_velocity = lambda: None
+    # ws 状态帧新增了 aux / vfd 回显，桩模块也要提供对应取值函数
+    chassis_mod.get_aux_state = lambda: {
+        'grind_lift': False, 'water': False, 'light': False, 'fan': False}
+    chassis_mod.get_vfd_state = lambda: {'cmd': 'stop', 'target_rpm': 0}
     monkeypatch.setitem(sys.modules, 'rs_app_bridge.routes.chassis', chassis_mod)
 
     import rs_app_bridge.routes as routes_pkg

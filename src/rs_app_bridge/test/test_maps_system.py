@@ -281,7 +281,9 @@ def test_every_registered_http_operation(client, monkeypatch):
         ('POST', '/api/v1/slam/map/generate-all-thumbnails', 200),
         ('POST', '/api/v1/slam/map/auto-gen', 501),
         ('POST', '/api/v1/slam/map/add-start-end', 501),
-        ('POST', '/api/v1/slam/map/erase', 501),
+        ('POST', '/api/v1/slam/map/erase', 200,
+         {'name': 'map_b', 'shapes': [
+             {'type': 'rect', 'x0': 0, 'y0': 0, 'x1': 0.05, 'y1': 0.05}]}),
         ('GET', '/api/v1/slam/map/boundary', 501),
         ('POST', '/api/v1/slam/origin', 200, {'x': 1, 'y': 2, 'theta': 0}),
         ('POST', '/api/v1/slam/origin/auto', 200),
