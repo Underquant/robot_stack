@@ -17,17 +17,6 @@ def share(pkg):
     return Path(get_package_share_directory(pkg))
 
 
-def speed_params(speed):
-    if speed == 'auto':
-        speed = 'normal'
-    p = {'hard_limit_linear': 0.6, 'hard_limit_angular': 0.6}
-    if speed in ('slow', 'normal', 'fast'):
-        p['level'] = speed
-    else:
-        p['max_linear'] = float(speed)
-    return p
-
-
 def setup(context):
     get = lambda k: LaunchConfiguration(k).perform(context)  # noqa: E731
     st = {'use_sim_time': False}
@@ -72,20 +61,18 @@ def setup(context):
                  parameters=[str(share('rs_safety') / 'config' / 'twist_mux.yaml'), st],
                  remappings=[('cmd_vel_out', 'cmd_vel_mux')]),
             Node(package='rs_safety', executable='goal_hold', output='screen', parameters=[st]),
-            Node(package='rs_safety', executable='speed_manager', output='screen',
-                 parameters=[st, speed_params(get('speed'))]),
             Node(package='rs_safety', executable='safety_guard', output='screen',
                  parameters=[str(share('rs_safety') / 'config' / 'safety.yaml'), st]),
         ]
     else:
-        # 2026-11-29 临时架构调整：完全跳过安全层（twist_mux/goal_hold/speed_manager/
-        # safety_guard 均不启动），只看控制器输出本身，先调参数。coverage_node 的
-        # cmd_topic 在 coverage.yaml 里已改为直接发 cmd_vel_out（跳过整条安全链路）。
-        # 没有急停/限速/定位门控/碰撞停车，任何保护都不剩。重新上车清扫作业前必须
+        # 2026-11-29 临时架构调整：完全跳过安全层（twist_mux/goal_hold/safety_guard
+        # 均不启动），只看控制器输出本身，先调参数。coverage_node 的 cmd_topic
+        # 在 coverage.yaml 里已改为直接发 cmd_vel_out（跳过整条安全链路）。
+        # 没有急停/定位门控/碰撞停车，任何保护都不剩。重新上车清扫作业前必须
         # 显式传 enable_safety:=true，并把 coverage.yaml 的 cmd_topic 改回
         # cmd_vel_smoothed，恢复经 collision_monitor→定位门控→twist_mux→safety_guard
         # 的完整链路——不能让这个临时配置被当作正式运行状态。
-        actions.append(LogInfo(msg='[enable_safety:=false] 安全层未启动（用户显式传了 false）：无急停/限速/避障保护，仅用于参数调试'))
+        actions.append(LogInfo(msg='[enable_safety:=false] 安全层未启动（用户显式传了 false）：无急停/避障保护，仅用于参数调试'))
     actions.append(Node(package='rs_mission', executable='mission_manager', output='screen', parameters=[st]))
     if get('start_coverage') == 'true':
         actions.append(Node(package='rs_navigation', executable='coverage_node', name='coverage', output='screen',
@@ -120,13 +107,13 @@ def generate_launch_description():
         DeclareLaunchArgument('platform', default_value='pc', choices=['pc', 'rk3588'],
                               description='rk3588：FAST-LIO 用 mid360_rk3588.yaml（低占用）'),
         DeclareLaunchArgument('enable_safety', default_value='true', choices=['true', 'false'],
-                              description='2026-12-01 默认打开：twist_mux/goal_hold/speed_manager/'
-                                          'safety_guard 生效，急停/限速/定位门控默认'
-                                          '保护。coverage.yaml 的 cmd_topic 已同步改回 '
-                                          'cmd_vel_smoothed。避障（enable_collision_monitor）仍默认'
-                                          '关闭，待调试。'),
+                              description='2026-12-14 默认打开：twist_mux/goal_hold/safety_guard 生效，'
+                                          '急停/看门狗/定位门控默认保护；不再有调速/限速模块。'
+                                          'coverage.yaml 的 cmd_topic 保持 cmd_vel_smoothed。'
+                                          '避障（enable_collision_monitor）仍默认关闭，待调试。'),
         DeclareLaunchArgument('speed', default_value='auto',
-                              description='auto（= normal）| slow | normal | fast | 线速度 m/s'),
+                              description='兼容保留，已不生效；速度只由 App /working/params 或 '
+                                          'coverage.yaml 的 v_cmd/w_cmd 决定'),
         DeclareLaunchArgument('sweep_angle', default_value='auto', description='清扫方向（度）或 auto'),
         DeclareLaunchArgument('clean_width', default_value='', description='清扫宽度 m，空=用 coverage.yaml'),
         DeclareLaunchArgument('app_bridge_port', default_value='8000',

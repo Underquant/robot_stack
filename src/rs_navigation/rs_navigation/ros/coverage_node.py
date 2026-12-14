@@ -27,7 +27,7 @@ from rcl_interfaces.msg import SetParametersResult
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import Bool, Empty, Header, String
+from std_msgs.msg import Bool, Empty, Float32, Header, String
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import MarkerArray
 
@@ -107,7 +107,12 @@ class CoverageNode(Node):
         g = self._g
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
 
-        self.speed = None                     # 必须在 _motion_params() 之前初始化
+        # 速度只由本控制模块决定（2026-12-14）：
+        #   App 经 /working/params 发的 /work_speed、/work_turn_speed（Float32）> coverage.yaml 默认值。
+        # 两个 App 话题各自独立覆盖：只发了线速度就只改 v_cmd，角速度仍走 yaml 默认值。
+        # speed_manager / /speed/current 回退已删除，避免任何外部限速模块改写控制指令。
+        self.app_v = None                     # App 直行速度 m/s（/work_speed）
+        self.app_w = None                     # App 旋转角速度 rad/s（/work_turn_speed）
         self.fusion = PoseFusion(global_weight=self.get_parameter('fusion_global_weight').value)
         self.ctrl = SegmentController(self._motion_params())
         self.map = self.costmap = None
@@ -149,7 +154,10 @@ class CoverageNode(Node):
         # 执行，轮速反馈这条支路让不出更多串口带宽）；改用 IMU 角速度高频积分航向。
         self.create_subscription(Imu, g('imu_topic'), self._on_imu, 50)
         self.create_subscription(Bool, 'localization/ready', lambda m: setattr(self, 'ready', m.data), latched)
-        self.create_subscription(String, 'speed/current', self._on_speed, latched)
+        # App 作业速度：权威来源，两个话题独立生效。
+        # 必须 latched：节点晚启动时也要拿到 App 已下发的速度，而不是回退到 yaml 默认值。
+        self.create_subscription(Float32, '/work_speed', self._on_app_speed, latched)
+        self.create_subscription(Float32, '/work_turn_speed', self._on_app_turn_speed, latched)
         for name, fn in (('start', self.cmd_start), ('pause', self.cmd_pause), ('stop', self.cmd_stop)):
             self.create_subscription(Empty, f'coverage/{name}', lambda _m, fn=fn: self._log(*fn()), 1)
         for name, fn in (('confirm_region', self.cmd_plan), ('start', self.cmd_start), ('pause', self.cmd_pause),
@@ -214,9 +222,12 @@ class CoverageNode(Node):
     def _motion_params(self):
         lat = LateralParams(**{k: self._g('motion.lateral.' + k) for k in LATERAL_KEYS})
         mp = MotionParams(**{k: self._g('motion.' + k) for k in MOTION_KEYS}, lateral=lat)
-        if self.speed:                                            # 调速模块（/speed/current）覆盖恒定速度
-            mp.v_cmd, mp.w_cmd = self.speed
-            lat.v_ref = abs(mp.v_cmd) or lat.v_ref
+        # 速度优先级：App 话题 > yaml 默认。不再接受 /speed/current 等外部限速镜像。
+        if self.app_v is not None:                                # App /work_speed
+            mp.v_cmd = self.app_v
+        if self.app_w is not None:                                # App /work_turn_speed
+            mp.w_cmd = self.app_w
+        lat.v_ref = abs(mp.v_cmd) or lat.v_ref
         return mp
 
     def _on_params(self, params):
@@ -299,17 +310,36 @@ class CoverageNode(Node):
     def _on_global(self, m):
         self.fusion.add_global(stamp_sec(m.header), m.pose.position.x, m.pose.position.y, yaw_of(m.pose.orientation))
         self.pose_wall = time.monotonic()
+        # 段末停稳门控只认真实 global_pose：控制环 pose 在定位空档期是已发 v 外推的，
+        # 断令后外推值恒等于锚点，会误判成"车已停"（默认关闭，无额外开销）。
+        self.ctrl.observe_pose(m.pose.position.x, m.pose.position.y)
 
     def _on_imu(self, m):
         self.fusion.add_imu(stamp_sec(m.header), m.angular_velocity.z)
         self.imu_wall = time.monotonic()
 
-    def _on_speed(self, m):
-        try:
-            d = json.loads(m.data)
-            self.speed = (float(d['linear']), float(d['angular']))
-        except (ValueError, KeyError):
-            pass
+    def _on_app_speed(self, m):
+        """App 直行速度 /work_speed（m/s）。非法值忽略，保留上次有效值。
+
+        立刻生效：同时改写当前活动段的 p.v_cmd（否则要等下一段派发才生效）。"""
+        v = float(m.data)
+        if math.isfinite(v) and 0.0 < v <= 0.5:
+            self.app_v = v
+            self.ctrl.p.v_cmd = v
+            self.ctrl.p.lateral.v_ref = abs(v) or self.ctrl.p.lateral.v_ref
+            self.get_logger().info(f'app work speed -> {v:.3f} m/s (active segment applied)')
+        else:
+            self.get_logger().warn(f'ignore invalid /work_speed={m.data} (expect 0<v<=0.5 m/s)')
+
+    def _on_app_turn_speed(self, m):
+        """App 旋转角速度 /work_turn_speed（rad/s）。非法值忽略。"""
+        w = float(m.data)
+        if math.isfinite(w) and 0.0 < w <= 1.0:
+            self.app_w = w
+            self.ctrl.p.w_cmd = w
+            self.get_logger().info(f'app turn speed -> {w:.3f} rad/s (active segment applied)')
+        else:
+            self.get_logger().warn(f'ignore invalid /work_turn_speed={m.data} (expect 0<w<=1.0 rad/s)')
 
     def _on_box(self, final):
         if final and self.state in (PLANNED, DONE_S, FAILED):

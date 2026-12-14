@@ -51,6 +51,7 @@ import math
 
 from fastapi import APIRouter, Body
 
+from .. import job_control
 from ..response import err_result, ok_result
 from ..ros_bridge import ros_bridge
 
@@ -171,13 +172,19 @@ async def region_start(data: dict = Body(default={})):
             return err_result('timeout 必须是正数秒数')
 
     if seg_from is not None:
-        # 先让 /job_seg_range 的订阅回调落地，再调 start 服务——两者是不同话题，
-        # DDS 不保证跨话题顺序，留一小段间隔避免 start 时还没消费到段范围。
+        # 先让 /job_seg_range 的订阅回调落地——它与覆盖作业启动走不同通道，
+        # DDS 不保证跨话题顺序，留一小段间隔避免移动开始时还没消费到段范围。
         node.publish_job_seg_range(seg_from, seg_to)
         await asyncio.sleep(0.15)
-    ok, message = await asyncio.to_thread(node.call_trigger, 'coverage/start')
+
+    # 开始作业编排：自动读取设定的磨盘转速/直行速度 → 启磨盘 → 延时 → 移动。
+    # 延时后真正触发 coverage/start 由 job_control 负责（见 job_control.py）；
+    # 暂停/停止会作废这次挂起的启动并立刻停磨盘。
+    ok, message, applied = await job_control.start_job(node, seg_from=seg_from, seg_to=seg_to)
     if ok:
+        # 协议回显字段由本层组装，不依赖编排模块，避免两者耦合。
         return ok_result({
+            **applied,
             'seg_from': seg_from,
             'seg_to': seg_to if seg_from is not None else None,
             'timeout': timeout,
@@ -190,19 +197,30 @@ async def region_start(data: dict = Body(default={})):
 async def region_stop():
     """接口清单语义是"停止打磨（可续打）"，对应 coverage_node 的 pause
     （coverage/stop 在 coverage_node 里实际是彻底终止+回到 IDLE/PLANNED，
-    语义更接近接口清单的 /region/abort，所以这里用 pause 更准确）。"""
+    语义更接近接口清单的 /region/abort，所以这里用 pause 更准确）。
+
+    无论 coverage 当前是否已经在移动，都先立刻停磨盘、作废预热期内挂起的启动，
+    再调 coverage/pause——即使是在启磨盘后的 5s 延时窗口里点暂停也不能让车随后动起来。
+    """
+    await job_control.stop_job(ros_bridge.node)
     ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/pause')
     if ok:
-        return ok_result({}, message=message)
+        return ok_result({'grinder_stopped': True}, message=message)
     return err_result(message)
 
 
 @router.post('/region/abort')
 async def region_abort():
+    await job_control.stop_job(ros_bridge.node)
     ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/stop')
     if not ok:
         return err_result(message)
-    return await clear_region()
+    # clear_region() 负责真正的清区（coverage/clear_region + 清 WS 选区），
+    # 这里只在其成功回包上补一个"磨盘已停"标记。
+    result = await clear_region()
+    if result.get('status') == 'success':
+        result.setdefault('data', {})['grinder_stopped'] = True
+    return result
 
 
 @router.post('/region/obstacle-mode')

@@ -1,5 +1,10 @@
 """Bridge the ROS occupancy grid and save service to the Android SLAM API.
 
+lio_map 只是 lio 的历史别名：robot.sh 的 canon_mod() 让二者共用同一份 pid/日志，
+本模块与 system.py 统一用规范名 lio 启停。不要再按别名去找进程——否则建图/导航
+切换会被 robot.sh 的"同一模块"保护跳过，lio 无法按导航配置重启，表现为
+"启动建图提示同一模块 / 建图完成切不回导航"。
+
 建图是一次"会话"，不是常驻状态：
   lio 一直以 mapping:=true 跑（建图能力常驻），但它的 FAST-LIO 体素地图、lio_bridge 的
   八叉树和轨迹全在进程内存里，只要不重启就会一直往上叠——上一轮建图/上一张图留下
@@ -132,6 +137,7 @@ async def begin():
     mods = await _running()
     prev = [m for m in ('nav', 'loc') if m in mods]
     map_before = ms.selected() or ''
+    lio_was_running = 'lio' in mods
     try:
         if prev:
             # 先停 loc/nav：relocalization 的 PCD、map_server 的 YAML、Nav2 的静态图都是旧的
@@ -139,15 +145,11 @@ async def begin():
         missing = [m for m in system.MAP_MODULES if m not in mods]
         if missing:
             await _op('start', missing, 600)          # 冷启动：缺的模块补起来（含 lio 时是全新进程）
-        # lio 有个兼容别名 lio_map（同一套常驻 LIO，只是启动时用的名字不同，见 robot.sh
-        # mod_cmds 的 lio|lio_map 分支）；如果当前是用 lio_map 这个名字在跑，必须按这个
-        # 名字去 restart，否则 robot.sh 的 start_mod 会因为"看到 lio_map 已经在跑"而把
-        # 对 lio 的 restart 当成空操作，点云根本没有被清零（见 start_mod 里 lio/lio_map
-        # 互相跳过的那两段）。
-        running_lio_alias = next((m for m in ('lio', 'lio_map') if m in mods), None)
-        if running_lio_alias:
-            # 常驻 lio（或其别名）必须重启才会丢掉累积的点云；只有它本来就在跑时才需要这一步。
-            await _op('restart', [running_lio_alias], 600)
+        # 常驻 lio 必须重启才会丢掉累积的点云。导航切建图时 lio 本来就在跑 → restart；
+        # 冷启动时 missing 里已含 lio，start 出来就是全新进程，不必再重启一次。
+        # 统一用规范名 lio（robot.sh 里 lio/lio_map 共用 pid），不再去找历史别名。
+        if lio_was_running:
+            await _op('restart', ['lio'], 600)
     except RuntimeError as error:
         return system._err(f'建图启动失败: {error}', 500)
     clear_grid()
@@ -165,11 +167,15 @@ async def _to_navigation():
     不依赖"建图前 nav 是否在跑"）。返回 (是否成功, 警告信息)。
     """
     have_map = bool(ms.selected())
-    target = ['lio', 'loc'] if have_map else ['lio']
     try:
-        # loc 不在跑时 system._change 会先重启 lio，让它按"有定位"的配置启动
-        # （让出 /map 与 global_pose，交给 map_server/relocalization）。
-        await _op('start', target, 600)
+        if have_map:
+            # 有图：_change 会先 stop 建图态的 lio，再按"带 loc"启动，让 lio 让出
+            # /map 与 global_pose，交给 map_server/relocalization，随后再拉起 nav。
+            await _op('start', ['lio', 'loc'], 600)
+        else:
+            # 没图（例如取消一轮尚未保存的建图）：也要重启 lio 丢掉本轮点云；
+            # loc 会因无先验图被 robot.sh 跳过，直接 restart 即可。
+            await _op('restart', ['lio'], 600)
     except RuntimeError as error:
         return False, str(error)
     finally:

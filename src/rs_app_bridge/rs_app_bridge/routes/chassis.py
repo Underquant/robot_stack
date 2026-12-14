@@ -88,9 +88,6 @@ def set_vfd_target_rpm(rpm: int) -> dict:
         return dict(_VFD_STATE)
 
 
-_SPEED_LIMIT_LINEAR = 0.6   # 跟 rs_safety/config/safety.yaml 的 max_v 对齐，仅做入口粗校验
-_SPEED_LIMIT_ANGULAR = 0.6
-
 # HTTP /move 在 api-usage.md 里定位为"WS 未连接时补首帧"的兜底：它本来不是
 # 连续控制通道。但 safety_guard 的 cmd_timeout 只有 0.25s、twist_mux 的
 # joystick timeout 0.5s，HTTP 帧间隔偶尔超过 0.25s 就会被下游清零，表现为
@@ -165,10 +162,8 @@ async def move(data: dict):
         return err_result('linear_x/angular_z 必须是数字')
     if not all(math.isfinite(v) for v in (linear_x, angular_z)):
         return err_result('速度必须是有限数值')
-    if abs(linear_x) > _SPEED_LIMIT_LINEAR or abs(angular_z) > _SPEED_LIMIT_ANGULAR:
-        return err_result(f'速度超出安全层硬限速（线速度 ±{_SPEED_LIMIT_LINEAR} m/s，'
-                          f'角速度 ±{_SPEED_LIMIT_ANGULAR} rad/s），已拒绝下发；'
-                          f'真正的硬限速仍由 safety_guard 兜底，这里只是提前拦截明显超范围的输入。')
+    # 2026-12-14：删除入口硬限速。速度只由控制模块决定，中间层不做限幅/换算；
+    # 唯一的例外是急停（safety_guard 的 ESTOP 立即置零）。
     try:
         arm_manual_velocity(linear_x, angular_z)
     except Exception as e:

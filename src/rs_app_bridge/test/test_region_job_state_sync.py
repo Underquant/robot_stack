@@ -114,6 +114,26 @@ def region_client(monkeypatch):
     monkeypatch.setitem(sys.modules, 'rs_app_bridge.ros_bridge',
                         types.SimpleNamespace(ros_bridge=types.SimpleNamespace(node=node)))
 
+    # 作业启停已下沉到 job_control 编排：region 只负责定位校验、段范围与编排调用。
+    # 这里用桩替代，专注验证 region 层职责；编排本身由 test_job_control.py 覆盖。
+    jc = types.ModuleType('rs_app_bridge.job_control')
+
+    async def _start_job(_node, seg_from=None, seg_to=-1):
+        calls.append(('start_job', seg_from, seg_to))
+        return True, '磨盘已启动', {'disc_rpm': 1200, 'work_speed': 0.03, 'delay': 5.0}
+
+    async def _stop_job(_node):
+        calls.append(('stop_job',))
+        return True, '磨盘已停止'
+
+    jc.start_job = _start_job
+    jc.stop_job = _stop_job
+    monkeypatch.setitem(sys.modules, 'rs_app_bridge.job_control', jc)
+    # `from .. import job_control` 走的是包属性，可能已被别的测试绑定成真实模块，
+    # 必须一并替换包属性，桩才生效。
+    import rs_app_bridge
+    monkeypatch.setattr(rs_app_bridge, 'job_control', jc, raising=False)
+
     import rs_app_bridge.routes as routes_pkg
     sys.modules.pop('rs_app_bridge.routes.region', None)
     monkeypatch.delattr(routes_pkg, 'region', raising=False)
@@ -129,17 +149,19 @@ def test_region_start_publishes_segment_range(region_client):
     r = client.post('/api/v1/region/start',
                     json={'seg_from': 2, 'seg_to': 5, 'timeout': 60})
     assert r.status_code == 200 and r.json()['status'] == 'success'
-    assert calls[:2] == [('seg', 2, 5), ('trigger', 'coverage/start')]
+    # 段范围先落地，再交给 job_control 编排启磨盘→延时→移动
+    assert calls[:2] == [('seg', 2, 5), ('start_job', 2, 5)]
     data = r.json()['data']
     assert data['seg_from'] == 2 and data['seg_to'] == 5
     assert data['timeout'] == 60 and data['timeout_applied'] is False
+    assert data['disc_rpm'] == 1200  # 编排回带的设定值
 
 
 def test_region_start_without_body_runs_whole_path(region_client):
     client, calls, _values = region_client
     r = client.post('/api/v1/region/start')
     assert r.status_code == 200 and r.json()['status'] == 'success'
-    assert calls == [('trigger', 'coverage/start')]
+    assert calls == [('start_job', None, -1)]
 
 
 def test_region_start_rejects_bad_segment_before_publishing(region_client):
@@ -154,13 +176,16 @@ def test_region_stop_is_pause_and_abort_clears_region(region_client):
     client, calls, _values = region_client
     r = client.post('/api/v1/region/stop')
     assert r.json()['status'] == 'success'
-    assert calls == [('trigger', 'coverage/pause')]
+    # 先停磨盘（编排），再暂停底层覆盖作业
+    assert calls == [('stop_job',), ('trigger', 'coverage/pause')]
+    assert r.json()['data']['grinder_stopped'] is True
 
     calls.clear()
     r = client.post('/api/v1/region/abort')
     assert r.json()['status'] == 'success'
-    assert calls == [('trigger', 'coverage/stop'),
+    assert calls == [('stop_job',), ('trigger', 'coverage/stop'),
                      ('trigger', 'coverage/clear_region'), ('clear_sel',)]
+    assert r.json()['data']['grinder_stopped'] is True
 
 
 def test_region_current_keeps_running_when_latched_state_is_old(region_client):

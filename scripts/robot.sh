@@ -12,7 +12,8 @@
 #   scripts/robot.sh mapping             建图：停掉 nav/loc 并重启 lio（点云清零），只起 lio 发 /map
 #
 # 模块：tf chassis lidar lio(含建图) loc nav safety app(mission+coverage) bridge(App接口服务) rviz
-#       lio_map 为 lio 的兼容别名，不再需要单独启动
+#       lio_map 是 lio 的兼容别名：二者共用同一 pid/日志/进程（canon_mod 归一），
+#       建图与导航统一按 lio 启停，避免别名分裂导致"同一模块"互跳、切不回导航。
 # 配置：scripts/robot.env（可用环境变量覆盖，例如 PCD=... scripts/robot.sh start）
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,7 +29,10 @@ WS="${WS:-$(dirname "$HERE")}"
 # 留着这个恒为 false 的开关能让那段逻辑在实车上永远走"需要先验地图"的正确分支，
 # 不用再改 rs_app_bridge 。
 export RS_SIMULATION=false
-: "${SPEED:=normal}" "${CONTROLLER:=rpp}" "${PCD:=}" "${MAP_YAML:=}"
+# 2026-12-14：删除调速/限速模块 speed_manager，速度只由控制模块决定（App /working/params
+# 或 coverage.yaml 的 v_cmd/w_cmd），整条安全链不再做任何限速/换算，急停除外。
+# SPEED 保留为兼容环境变量，仅作 App 未下发时的 coverage 直行默认值（m/s）。
+: "${SPEED:=0.03}" "${CONTROLLER:=rpp}" "${PCD:=}" "${MAP_YAML:=}"
 : "${LOG_ROOT:=$HOME/robot_logs}" "${LIDAR_IFACE:=eth0}" "${RS_MAPS_DIR:=$WS/maps}"
 
 set +u
@@ -199,11 +203,11 @@ EOF
       # 会被当成命令去执行，报 "command not found"。跳过时必须直接返回空字符串，
       # 由 start_mod 已有的空字符串分支统一打印"跳过（未启用）"。
       [ "${ENABLE_SAFETY:-true}" != "true" ] && return 0
-      if [[ "$SPEED" =~ ^(slow|normal|fast)$ ]]; then SP="-p level:=$SPEED"; else SP="-p max_linear:=$SPEED"; fi
+      # 2026-12-14：不再启动 speed_manager（限速/换算模块）。速度只由控制模块决定，
+      # 安全链只保留急停、看门狗、定位门控，不做任何限速或比例换算。
       cat <<EOF
 ros2 run twist_mux twist_mux --ros-args --params-file $S_SAFETY/config/twist_mux.yaml -r cmd_vel_out:=cmd_vel_mux
 ros2 run rs_safety goal_hold
-ros2 run rs_safety speed_manager --ros-args $SP -p hard_limit_linear:=0.6 -p hard_limit_angular:=0.6
 ros2 run rs_safety safety_guard --ros-args --params-file $S_SAFETY/config/safety.yaml
 EOF
 ;;
@@ -213,7 +217,7 @@ ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-fil
 EOF
 ;;
     bridge) cat <<EOF
-env WS=$(printf '%q' "$WS") RS_SIMULATION=false RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host $(printf '%q' "${APP_BRIDGE_HOST:-192.168.1.4}") --port ${APP_BRIDGE_PORT:-8000}
+env WS=$(printf '%q' "$WS") RS_SIMULATION=false RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host $(printf '%q' "${APP_BRIDGE_HOST:-10.38.70.122}") --port ${APP_BRIDGE_PORT:-8000}
 EOF
 ;;
     rviz) cat <<EOF
@@ -235,8 +239,14 @@ SYSTEM_MODULES=(tf chassis app bridge)
 KNOWN=(bridge tf chassis lidar lio lio_map loc nav safety app rviz)
 SYSTEM_STARTUP=false
 
-pidfile() { echo "$RUN_DIR/$1.pid"; }
-logfile() { echo "$RUN_DIR/$1.log"; }
+# lio 与 lio_map 是同一套常驻 LIO（都是 mapping:=true 的 FAST-LIO + lio_bridge），
+# 历史上出现过两个名字，但底层进程完全一样。统一归一到 lio：pid/日志/启停共用一份。
+# 否则建图按 lio_map 起、导航按 lio 起时，两份 pid 各自为政：切回导航时 stop lio
+# 停不掉建图的 lio_map，start lio 又被"同一模块"保护跳过，lio 无法按"有定位"配置
+# 重启 —— 这正是"建图完成切不回导航 / 启动建图提示同一模块"的根因。
+canon_mod() { case "$1" in lio_map) printf 'lio' ;; *) printf '%s' "$1" ;; esac; }
+pidfile() { echo "$RUN_DIR/$(canon_mod "$1").pid"; }
+logfile() { echo "$RUN_DIR/$(canon_mod "$1").log"; }
 
 is_running() {
   local pf; pf=$(pidfile "$1")
@@ -317,7 +327,7 @@ start_mod() {
     lio|lio_map) pattern='laser_mapping|lio_bridge' ;;
     loc) pattern='relocalization|ground_truth_localizer|map_server|lifecycle_manager_localization' ;;
     nav) pattern='controller_server|planner_server|bt_navigator|lifecycle_manager_navigation' ;;
-    safety) pattern='twist_mux|safety_guard|goal_hold|speed_manager' ;;
+    safety) pattern='twist_mux|safety_guard|goal_hold' ;;
     app) pattern='mission_manager|coverage' ;;
     bridge) pattern='app_bridge' ;;
     *) pattern='' ;;
@@ -337,16 +347,8 @@ start_mod() {
     c_warn "[$m] 常驻 ROS 节点已运行，跳过启动"
     return 0
   fi
-  # lio 与 lio_map 现在是同一套常驻 LIO（mapping:=true），保留别名兼容旧接口，
-  # 但不允许同时跑两份，否则会起两个 laser_mapping/sim_lio 抢点云与 TF。
-  if [ "$m" = lio_map ] && is_running lio; then
-    c_warn "[lio_map] 与 lio 是同一模块，已由 lio 提供建图能力，跳过"
-    return 0
-  fi
-  if [ "$m" = lio ] && is_running lio_map; then
-    c_warn "[lio] 与 lio_map 是同一模块，已由 lio_map 提供定位/建图能力，跳过"
-    return 0
-  fi
+  # lio/lio_map 已通过 canon_mod 归一为同一 pid，重复启动会走上面的
+  # "[$m] 已在运行"分支；stop_mod/restart 也能停到同一份进程，不再需要别名互跳。
   # bridge 的失败方式很隐蔽：进程能起来，1~2s 后日志里才报 EADDRINUSE 退出，
   # 而 start_mod 的 1s 存活检查已经打印过"已启动"，结果 App 连不上、脚本却显示正常。
   # 先查端口，把"上次的 app_bridge 没退干净"这种情况直接说清楚。
@@ -405,7 +407,7 @@ start_mod() {
     bport="${APP_BRIDGE_PORT:-8000}"
     for _ in $(seq 1 20); do
       is_running "$m" || break
-      curl -fsS -m 1 "http://192.168.1.4:$bport/health/live" > /dev/null 2>&1 && break
+      curl -fsS -m 1 "http://10.38.70.122:$bport/health/live" > /dev/null 2>&1 && break
       sleep 0.3
     done
   fi
@@ -487,6 +489,7 @@ status() {
   ros_nodes=$(timeout 12 ros2 node list --no-daemon --spin-time 1 2>/dev/null || true)
   if [ "${1:-}" = --plain ]; then
     for m in "${KNOWN[@]}"; do
+      [ "$m" = lio_map ] && continue    # 别名只报规范名 lio，避免状态里出现两行
       if is_running "$m" || { [[ "$m" =~ ^(tf|chassis|lidar)$ ]] && module_running_in_nodes "$m" "$ros_nodes"; }; then
         printf '%s\n' "$m"
       fi
@@ -495,6 +498,7 @@ status() {
   fi
   printf '%-9s %-8s %s\n' 模块 状态 日志
   for m in "${KNOWN[@]}"; do
+    [ "$m" = lio_map ] && continue      # 别名只报规范名 lio
     if is_running "$m" || { [[ "$m" =~ ^(tf|chassis|lidar)$ ]] && module_running_in_nodes "$m" "$ros_nodes"; }; then
       if is_running "$m"; then
         printf '%-9s \033[32m%-8s\033[0m %s\n' "$m" running "$(logfile "$m")"
@@ -523,7 +527,7 @@ module_procs() {
     lio|lio_map) echo 'fastlio_mapping|lio_bridge' ;;
     loc)     echo 'relocalization|ground_truth_localizer|map_server|lifecycle_manager' ;;
     nav)     echo 'controller_server|planner_server|bt_navigator|behavior_server|waypoint_follower|velocity_smoother|collision_monitor|nav2' ;;
-    safety)  echo 'twist_mux|goal_hold|speed_manager|safety_guard' ;;
+    safety)  echo 'twist_mux|goal_hold|safety_guard' ;;
     app)     echo 'mission_manager|coverage_node' ;;
     rviz)    echo 'rviz2' ;;
   esac
@@ -612,8 +616,20 @@ case "$cmd" in
 esac
 case "$cmd" in
   # 带 loc 的启动（含 App 传的模块列表）都打一行"用哪张图"，便于从接口回显里定位问题
-  start)   if [ $# -eq 0 ]; then print_map; rotate_logs; start_seq "${ALL_NAV[@]}"
-           else case " $* " in *" loc "*) print_map ;; esac; start_seq "$@"; fi ;;
+  start)
+    # 起 loc = 离开建图态：清掉会话标记（与 system._change() 里 start loc 一致），
+    # 避免 CLI 手动切回导航后 App 仍误报"建图中"。仅在这轮启动成功时清。
+    _loc_requested=0; [ $# -eq 0 ] && _loc_requested=1
+    case " $* " in *" loc "*) _loc_requested=1 ;; esac
+    [ "$_loc_requested" = 1 ] && print_map
+    if [ $# -eq 0 ]; then rotate_logs; start_seq "${ALL_NAV[@]}"
+    else start_seq "$@"; fi
+    _start_rc=$?
+    if [ "$_start_rc" -eq 0 ] && [ "$_loc_requested" = 1 ]; then
+      rm -f "$LOG_ROOT/mapping.session"
+    fi
+    exit "$_start_rc"   # 保留原有退出码语义（成功 0、失败非 0）
+    ;;
   system)  rotate_logs; SYSTEM_STARTUP=true; start_seq "${SYSTEM_MODULES[@]}" ;;
   mapping)
     # 建图必须从空点云开始：FAST-LIO 的体素地图、lio_bridge 的八叉树和轨迹都在进程内存里，

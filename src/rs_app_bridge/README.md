@@ -1,10 +1,10 @@
 # rs_app_bridge —— App 接口服务（登录 / 地图库 / 进程管理 / 机器人控制）
 
-部署新机器人后初始化 FastAPI（rs_app_bridge）管理员账户的步骤如下。
+部署新机器人后，FastAPI（rs_app_bridge）会**自动创建管理员账户 `admin / admin123`**，无需手工初始化。
 
 ## 背景说明
 
-账户存在 SQLite 数据库里（`~/.rs_app_bridge/users.db`，可用环境变量 `RS_APP_BRIDGE_DB` 改路径）。系统**首次启动且没有任何管理员时，会自动创建默认管理员 admin / admin**。所以初始化思路是：先让它自动建 admin，再把密码改成 admin123。
+账户存在 SQLite 数据库里（`~/.rs_app_bridge/users.db`，可用环境变量 `RS_APP_BRIDGE_DB` 改路径）。系统**首次启动且没有任何管理员时，自动创建默认管理员 admin / admin123**，可直接登录。出于安全考虑，正式交付前请尽快改密。旧版本遗留的 `admin / admin` 会在下次启动时自动升级为 `admin123`；若管理员已自行改过密码，则不会被覆盖。
 
 ## 步骤
 
@@ -18,12 +18,12 @@ source install/setup.zsh   # 注意 shell 是 zsh，用 setup.zsh；bash 则是 
 
 **2. 启动服务（触发自动建管理员）**
 
-按项目正常方式启动（如 `scripts/robot.sh`）。启动后如果库里没有管理员，会自动创建 `admin / admin`。
+按项目正常方式启动（如 `scripts/robot.sh`）。启动后如果库里没有管理员，会自动创建 `admin / admin123`；直接登录即可，无需再手工改密。
 
-**3. 把默认密码改成 admin123**
+**3. 正式交付前修改默认密码**
 
 ```bash
-ros2 run rs_app_bridge user_admin passwd admin admin123
+ros2 run rs_app_bridge user_admin passwd admin <你的新密码>
 ```
 
 **4. 验证**
@@ -40,13 +40,12 @@ curl -s -X POST http://127.0.0.1:<端口>/auth/login \
 
 ## 补充
 
-- 如果想跳过"默认 admin/admin"直接建号，也可以先手动加：
+- 如需添加其他账号，命令行直接建：
   ```bash
-  ros2 run rs_app_bridge user_admin add admin admin123 --role 1 --nickname 管理员
+  ros2 run rs_app_bridge user_admin add <用户名> <密码> --role 1 --nickname 管理员
   ```
-  注意：`add` 要求用户不存在，所以要在首次启动自动建 admin **之前**执行（或先 `del admin` 再 add）。
 - 密码存储是 PBKDF2-SHA256 加盐，命令行传明文即可，不需要自己算 MD5。
-- 其他常用命令：`user_admin list` / `role admin 1` / `del admin`（不允许删除最后一个管理员）。
+- 其他常用命令：`user_admin list` / `role <用户名> 1` / `del <用户名>`（不允许删除最后一个管理员）。
 
 
 FastAPI（HTTP + WebSocket）+ rclpy，常驻进程，通过 `robot.sh` 启动时默认监听 `192.168.1.219:8000`。
@@ -66,7 +65,7 @@ scripts/robot.sh system
 
 | 步骤 | 接口 | 说明 |
 |---|---|---|
-| 1 登录 | `POST /api/v1/auth/login` `{username,password}` | 默认账号 `admin/admin`，首次登录后改密 |
+| 1 登录 | `POST /api/v1/auth/login` `{username,password}` | 默认账号 `admin/admin123`，首次登录后改密 |
 | 2 看地图 | `GET /api/v1/slam/maps` | 地图列表 + 当前选中 |
 | 3a 建图 | `POST /api/v1/slam/start`（清空上一轮点云、停旧图定位）→ 遥控走一圈（`/move`）→ `POST /api/v1/slam/stop?save=true` 保存并切回导航；`POST /api/v1/slam/cancel` 丢弃 | 新图自动出现在列表里并被选中 |
 | 3b 导航 | `GET /api/v1/slam/map/select?name=<图>` → `POST /api/v1/system/start` `{"mode":"navigation"}` | 拉起 tf/chassis/lio/loc/safety/nav/app；lidar 先手动 `scripts/robot.sh start lidar` |
@@ -81,6 +80,8 @@ scripts/robot.sh system
 - 换地图：先 `map/select`，再 `system/stop` + `system/start`，已运行的栈不会热切换。
 - `/api/v1/status` 提供 `localization_ready` 和 `localization_message`。导航目标、区域规划和作业起步会在定位未进入 `TRACKING` 或位姿过期时返回定位未就绪。
 - `/region/start` 可选 `{seg_from, seg_to, timeout}`：段范围先写 `/job_seg_range` 再由 `coverage/start` 一次性消费；本栈没有作业超时参数，`timeout` 只回显不生效。
+- **开始作业 = 启磨盘 → 预热 → 移动**（`job_control.py` 编排）：`/region/start` 自动读取设定的磨盘转速（`/vfd/speed` 的 target_rpm）和直行/转向速度（`/working/params`），先下发转速并开磨盘，延时 `disc_start_delay`（默认 5s）后再触发 `coverage/start` 让车移动；回包 data 带回本次采用的 `disc_rpm/work_speed/turn_speed/preheat_delay_s`。预热延时期间点 `/region/stop`、`/region/abort` 会作废那次挂起的移动并**立刻停磨盘**（磨盘停了车绝不会在 5s 后自己动起来）；从 PAUSED 恢复会重新走「启磨盘 + 预热」。
+- **控制参数实时修改 + 记录**：磨盘转速 `POST /vfd/speed`、直行/转向速度 `POST /working/params`、预热延时 `POST /working/params` 的 `disc_start_delay`（0~60s，0=不延时），三者都即时生效；每次修改的入参与返回值由 `api_log` 请求日志写入 `bridge.log`（见 `api_log.py`）。
 - 作业状态：`/job_state`、`/coverage/state` 是 latched 且只在跳变时发布，WS/HTTP 均按缓存读（不做 5s 过期），否则 App 会在作业跑起来后误判「没有进行中的作业」而无法点「结束」。
 - 定位模块启动后异步收敛，`system/start` 不等待 180 秒。用 `/api/v1/status` 观察状态，并从 `/api/v1/system/log?module=loc` 查看定位日志。
 - `system/stop` 不带模块会在返回确认后关闭全部受管模块与 App Bridge。需要恢复服务时由 systemd 或 `robot.sh system` 启动。

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Ubuntu 22.04 + ROS 2 Humble 依赖安装（一次性）
+source <(wget -qO- https://fishros.com/install)
 set -e
 cd "$(dirname "$0")/.."
 sudo apt update
@@ -13,7 +14,7 @@ sudo apt install -y python3-pip python3-pil
 pip3 install --user 'fastapi>=0.100' 'uvicorn[standard]>=0.23'
 # Livox-SDK2（livox_ros_driver2 依赖，安装到 /usr/local）
 if [ ! -f /usr/local/lib/liblivox_lidar_sdk_shared.so ]; then
-  rm -rf /tmp/Livox-SDK2 && mv ../src/third_party/Livox-SDK2 /tmp/
+  rm -rf /tmp/Livox-SDK2 &&  git clone https://gitcode.com/gh_mirrors/li/Livox-SDK2.git /tmp/Livox-SDK2
   cmake -S /tmp/Livox-SDK2 -B /tmp/Livox-SDK2/build -DCMAKE_BUILD_TYPE=Release
   sudo cmake --build /tmp/Livox-SDK2/build -j"$(nproc)" --target install
   sudo ldconfig
@@ -22,3 +23,10 @@ fi
 rosdep update
 rosdep install --from-paths src --ignore-src -r -y
 echo "done. next: colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release"
+
+sudo apt-get install zsh -y
+wget https://gitee.com/mirrors/oh-my-zsh/raw/master/tools/install.sh -O - | sh
+chsh -s /usr/bin/zsh
+git clone https://gitcode.com/gh_mirrors/zs/zsh-autosuggestions.git $ZSH_CUSTOM/plugins/zsh-autosuggestions
+git clone https://gitcode.com/gh_mirrors/zs/zsh-syntax-highlighting.git ${ZSH_CUSTOM:-~/.oh-my-zsh/custom}/plugins/
+sudo apt-get install autojump -y

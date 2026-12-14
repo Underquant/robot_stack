@@ -16,6 +16,8 @@ from PIL import Image  # noqa: E402
 
 FAKE_ROBOT = """#!/usr/bin/env bash
 STATE=${FAKE_STATE:?}
+# 记录每次 robot.sh 调用，便于断言建图/导航切换确实按规范名 lio 启停（而不是别名 lio_map）
+[ -n "${FAKE_CMDS:-}" ] && echo "$*" >> "$FAKE_CMDS"
 case "$1" in
   status) [ -f "$STATE" ] && cat "$STATE"; exit 0;;
   start|restart) shift; for m in "$@"; do grep -qx "$m" "$STATE" 2>/dev/null || echo "$m" >> "$STATE"; done; echo "PCD=$PCD"; exit 0;;
@@ -39,6 +41,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv('RS_MAPS_DIR', str(maps))
     monkeypatch.setenv('RS_ROBOT_SH', str(sh))
     monkeypatch.setenv('FAKE_STATE', str(tmp_path / 'state'))
+    monkeypatch.setenv('FAKE_CMDS', str(tmp_path / 'cmds'))
     monkeypatch.setenv('RS_LOG_ROOT', str(tmp_path / 'logs'))
     monkeypatch.setenv('RS_APP_BRIDGE_DB', str(tmp_path / 'u.db'))
     from rs_app_bridge import auth_store
@@ -186,8 +189,15 @@ def test_repeat_start_and_invalid_module_lists(client):
     for _ in range(2):
         assert client.post(url + '/start', json={'modules': ['tf', 'tf']}).status_code == 200
     assert client.get(url + '/status').json()['data']['running'] == ['tf']
-    # lio_map 现在只是 lio 的别名，同时传两个不再判"建图/导航互斥"（robot.sh 会跳过重复的那份）
+    # lio_map 是 lio 的历史别名：归一去重后只按规范名 lio 起一次，不再出现"同一模块"互跳。
+    cmds = Path(os.environ['FAKE_CMDS'])
+    cmds.write_text('')
     assert client.post(url + '/start', json={'modules': ['lio_map', 'lio']}).status_code == 200
+    history = cmds.read_text().splitlines()
+    assert 'start lio' in history, history
+    assert not any('lio_map' in line for line in history), history
+    running = client.get(url + '/status').json()['data']['running']
+    assert running.count('lio') == 1 and 'lio_map' not in running
     for fields in (['unknown'], [{'module': 'tf'}], 'tf', []):
         assert client.post(url + '/start', json={'modules': fields}).status_code in (400, 409)
 
@@ -239,6 +249,58 @@ def test_end_mapping_saves_map_then_returns_to_navigation(client, monkeypatch):
     assert client.get('/api/v1/slam/status').json()['data']['is_mapping'] is False
     running = client.get('/api/v1/system/status').json()['data']['running']
     assert {'lio', 'loc', 'nav'} <= set(running)
+
+
+def test_mapping_switches_modules_by_canonical_lio(client, monkeypatch):
+    """建图/导航切换全程用规范名 lio：建图 restart 清点云，结束自动切回导航。"""
+    import time
+
+    from rs_app_bridge.ros_bridge import ros_bridge
+
+    maps = Path(os.environ['RS_MAPS_DIR'])
+    node = ros_bridge.node
+    monkeypatch.setattr(node, 'mapping_online', lambda: True)
+
+    def fake_save(_request, _timeout=5.0):
+        name = 'map_switch_001'
+        directory = maps / name
+        directory.mkdir(exist_ok=True)
+        (directory / f'{name}.pcd').write_bytes(b'PCD')
+        (directory / f'{name}.yaml').write_text('image: x.pgm\nresolution: 0.05\norigin: [0, 0, 0]\n')
+        return True, str(directory / f'{name}.yaml')
+
+    monkeypatch.setattr(node, 'call_trigger', fake_save)
+    cmds = Path(os.environ['FAKE_CMDS'])
+
+    client.get('/api/v1/slam/map/select', params={'name': 'map_a'})
+    assert client.post('/api/v1/system/start', json={'modules': ['lio', 'loc', 'nav']}).status_code == 200
+    cmds.write_text('')
+
+    # 导航 → 建图：停 loc/nav + 按规范名 lio 重启清点云
+    assert client.post('/api/v1/slam/start').json()['data']['is_mapping'] is True
+    history = cmds.read_text().splitlines()
+    assert any(line.startswith('stop ') and {'nav', 'loc'} <= set(line.split()[1:])
+               for line in history), history
+    assert 'restart lio' in history, history
+    assert not any('lio_map' in line for line in history), history
+
+    cmds.write_text('')
+    # 建图 → 导航：保存后先停 lio，按"带 loc"的配置重启，再自动拉起 nav
+    assert client.post('/api/v1/slam/stop?save=true').status_code == 200
+    for _ in range(100):                            # 保存是后台任务
+        status = client.get('/api/v1/slam/save/status').json()['data']
+        if status['saved'] or status['failed']:
+            break
+        time.sleep(0.1)
+    assert status['saved'] and not status['failed'], status
+    history = cmds.read_text().splitlines()
+    assert 'stop lio' in history, history
+    assert 'start lio loc' in history, history
+    assert 'start nav' in history, history
+    assert not any('lio_map' in line for line in history), history
+    final = client.get('/api/v1/system/status').json()['data']
+    assert final['mode'] == 'navigation'
+    assert {'lio', 'loc', 'nav'} <= set(final['running'])
 
 
 def test_every_registered_http_operation(client, monkeypatch):

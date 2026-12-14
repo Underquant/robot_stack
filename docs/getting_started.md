@@ -1,5 +1,6 @@
 # 上手
-
+建立管理员账户
+ros2 run rs_app_bridge user_admin passwd admin admin123 
 ## 编译
 ```bash
 ./scripts/setup_deps.sh

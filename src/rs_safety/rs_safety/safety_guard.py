@@ -1,7 +1,12 @@
-"""安全守护（定位状态来自 relocalization 的 /localization/ready）：twist_mux 输出 /cmd_vel_mux → 限速/限加速 → /cmd_vel_out → 底盘
+"""安全守护（定位状态来自 relocalization 的 /localization/ready）：twist_mux 输出 /cmd_vel_mux → /cmd_vel_out → 底盘
 - 指令看门狗：超时输出 0
 - 自主指令门控：定位非 TRACKING、雷达掉线、急停/故障时禁止
-- 硬限幅：与上层配置无关"""
+- 速度不做任何限幅/换算：指令原样透传，唯一例外是急停/故障立即置零。
+
+2026-12-14：删除原来的 max_v/max_w 硬限幅与 max_acc_v/max_acc_w 斜坡。
+此前 speed_manager 把 App 的 0.1 m/s 经 safety_margin=1.2 再写进 max_v，
+一旦写成默认值 0.03×1.2=0.036 就把真实指令钳到 0.036。速度只由控制模块
+（coverage_node 的 v_cmd/w_cmd 与 App /move 的线性指令）决定，这里只保留急停。"""
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy, qos_profile_sensor_data
@@ -9,26 +14,21 @@ from geometry_msgs.msg import Twist
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import Bool, String
 from rs_interfaces.msg import ChassisState
-from .guard_logic import Limits, limit, autonomy_allowed
+from .guard_logic import autonomy_allowed
 
 
 class SafetyGuard(Node):
     def __init__(self):
         super().__init__('safety_guard')
-        self.declare_parameters('', [('rate', 50.0), ('cmd_timeout', 0.25), ('lidar_timeout', 0.5),
-                                     ('max_v', 1.0), ('max_w', 1.5), ('max_acc_v', 1.0), ('max_acc_w', 2.0),
-                                     ('lost_speed_scale', 0.0)])
+        self.declare_parameters('', [('rate', 50.0), ('cmd_timeout', 0.25), ('lidar_timeout', 0.5)])
         g = lambda n: self.get_parameter(n).value  # noqa: E731
-        self.lim = Limits(g('max_v'), g('max_w'), g('max_acc_v'), g('max_acc_w'))
         self.cmd_timeout, self.lidar_timeout = g('cmd_timeout'), g('lidar_timeout')
-        self.add_on_set_parameters_callback(self.on_params)   # 调速模块在线修改 max_v / max_w
         self.cmd = Twist()
         self.t_cmd = self.t_lidar = None
         self.loc_ok = False
         self.estop = self.fault = self.soft_estop = False
         self.manual = False
         self.t_joy = None                 # 最近一次 cmd_vel_joy 时间：直接判定手动遥控
-        self.v = self.w = 0.0
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Twist, 'cmd_vel_mux', self.on_cmd, 10)
         # twist_mux 4.3.0 不发布 twist_mux/active，仅靠它识别手动会导致
@@ -51,15 +51,6 @@ class SafetyGuard(Node):
         self.dt = 1.0 / g('rate')
         self.create_timer(self.dt, self.loop)
         self._last_state = ''
-
-    def on_params(self, params):
-        from rcl_interfaces.msg import SetParametersResult
-        for p in params:
-            if p.name in ('max_v', 'max_w', 'max_acc_v', 'max_acc_w'):
-                if p.value <= 0:
-                    return SetParametersResult(successful=False, reason=f'{p.name} must be > 0')
-                setattr(self.lim, p.name, float(p.value))
-        return SetParametersResult(successful=True)
 
     def now(self):
         return self.get_clock().now().nanoseconds * 1e-9
@@ -92,12 +83,11 @@ class SafetyGuard(Node):
         manual = self.manual or joy_active
         allowed = autonomy_allowed(manual, self.loc_ok, lidar_ok, self.estop or self.soft_estop, self.fault)
         tv, tw = (self.cmd.linear.x, self.cmd.angular.z) if (fresh and allowed) else (0.0, 0.0)
+        # 唯一的例外：急停/故障立即置零；其余情况指令原样透传，不限幅、不换算、不斜坡。
         if self.estop or self.soft_estop:
-            self.v, self.w = 0.0, 0.0     # 急停：不做斜坡，立即为零
-        else:
-            self.v, self.w = limit(tv, tw, self.v, self.w, self.dt, self.lim)
+            tv, tw = 0.0, 0.0
         out = Twist()
-        out.linear.x, out.angular.z = self.v, self.w
+        out.linear.x, out.angular.z = float(tv), float(tw)
         self.pub.publish(out)
         state = 'ESTOP' if (self.estop or self.soft_estop) else 'FAULT' if self.fault else \
             'OK' if allowed else ('NO_LOCALIZATION' if not self.loc_ok else 'NO_LIDAR')

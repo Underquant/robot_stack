@@ -90,9 +90,10 @@ def test_zero_move_acts_as_stop(fixture):
     assert len(published) == 1
 
 
-def test_over_speed_rejected(fixture):
+def test_speed_passed_through_without_api_limit(fixture):
+    """2026-12-14：中间层不再限速/换算，App 下发多少就透传多少；急停由 safety_guard 处理。"""
     c, published = fixture
     published.clear()
     r = c.post('/api/v1/move', json={'linear_x': 1.0, 'angular_z': 0.0})
-    assert r.json()['status'] == 'error'
-    assert published == []
+    assert r.json()['status'] == 'success'
+    assert published == [(1.0, 0.0)]

@@ -7,10 +7,14 @@
   GET  /api/v1/system/log?module=&lines=    读模块日志尾部
 
 mode=navigation：导航全栈 NAV_MODULES（含 lio/loc/nav），loc 用当前选中地图的 PCD/YAML。
-                 lidar 不在默认列表里，由用户手动单独启动，避免与手动进程冲突。
-mode=mapping   ：建图会话，交给 routes/mapping.py 的 begin()：停 loc/nav → 重启 lio 清空
-                 上一轮点云 → 起 MAP_MODULES（不含 loc/nav/lidar，由 lio 直接发实时 /map）。
-                 结束/取消用 POST /slam/stop[?save=true] 或 /slam/cancel。
+                 lidar 也可单独启停；robot.sh 会按 ROS 节点名避免重复起第二份驱动。
+mode=mapping   ：建图会话，交给 routes/mapping.py 的 begin()：停 loc/nav → 按规范名 lio 重启
+                 清空上一轮点云 → 起 MAP_MODULES（tf/chassis/lidar/lio/safety，不含 loc/nav，
+                 由 lio 直接发实时 /map）。结束/取消用 POST /slam/stop[?save=true] 或
+                 /slam/cancel：有图时自动切回定位+导航（停 lio → 带 loc 重启 → 拉起 nav）。
+别名约定       ：lio_map 是 lio 的历史别名。robot.sh 的 canon_mod() 让二者共用 pid/日志，
+                 本模块用 canon()/canon_all() 在入口归一，上层只看到规范名 lio，
+                 避免"建图用别名、导航用规范名"导致同一模块被当成两份、切不回导航。
 
 停止接口不带 modules 时，会在 HTTP 响应发出后停止全部模块，包括本服务 bridge。
 robot.sh 的位置：环境变量 RS_ROBOT_SH，默认 <仓库根>/scripts/robot.sh。
@@ -31,9 +35,21 @@ from ..response import err_result, ok_result
 router = APIRouter(prefix='/api/v1/system')
 
 NAV_MODULES = ['tf', 'chassis', 'lidar', 'lio', 'loc', 'safety', 'nav', 'app']
-MAP_MODULES = ['tf', 'chassis', 'lidar', 'lio_map', 'safety']
+# 建图/导航统一用规范名 lio：robot.sh 里 lio 与 lio_map 共用同一 pid（canon_mod 归一），
+# 不能再让建图用 lio_map、导航用 lio，否则切回导航时 stop/start 认不到同一份进程。
+MAP_MODULES = ['tf', 'chassis', 'lidar', 'lio', 'safety']
 KNOWN = {'tf', 'chassis', 'lidar', 'lio', 'lio_map', 'loc', 'nav', 'safety', 'app', 'rviz'}
 _lock = asyncio.Lock()
+
+
+def canon(module: str) -> str:
+    """lio_map 是 lio 的历史别名，统一归一到规范名 lio。"""
+    return 'lio' if module == 'lio_map' else module
+
+
+def canon_all(modules):
+    """去重并把 lio_map 归一为 lio，保持顺序。"""
+    return list(dict.fromkeys(canon(m) for m in modules))
 
 
 def robot_sh() -> str:
@@ -62,7 +78,10 @@ def running_modules():
     code, out = _run(['status', '--plain'], timeout=15)
     if code:
         raise OSError(out)
-    return [module for module in out.splitlines() if module in KNOWN | {'bridge'}]
+    # robot.sh 只报规范名 lio，但兼容旧版/外部仍报 lio_map 的情况：归一后去重，
+    # 保证上层 begin()/_to_navigation() 只看到一份 lio。
+    return list(dict.fromkeys(
+        canon(module) for module in out.splitlines() if module in KNOWN | {'bridge'}))
 
 
 def _valid_modules(modules):
@@ -95,7 +114,7 @@ async def _change(command, modules, timeout):
             return _err(f'无法读取模块状态: {error}', 503)
         if modules is None:
             modules = [m for m in reversed(cur) if m != 'bridge']
-        modules = list(dict.fromkeys(modules))
+        modules = canon_all(modules)   # lio_map → lio，别把同一个 LIO 当两份启停
         if not modules:
             return ok_result({}, '没有需要停止的模块')
         if ({'lio', 'lio_map', 'lidar', 'tf'}.intersection(modules)

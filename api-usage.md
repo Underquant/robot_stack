@@ -956,6 +956,9 @@ Content-Type: application/json
 | `save` | boolean | 是 | `true` 保存地图（异步）；`false` 丢弃 |
 
 - 保存后需轮询 `/slam/save/status` 直到 `saved=true`
+- `save=true` 保存完成后车机会自动从建图切回定位+导航：重启 lio 让出 `/map` 与
+  `global_pose`、加载新图并拉起 Nav2；`save=false`（或 `/slam/cancel`）丢弃本次点云后
+  同样自动切回导航，无需再单独下发一次"启动导航"
 
 ### 8.3 POST `/slam/save` —— 建图中单独保存
 
@@ -1271,6 +1274,7 @@ Content-Type: application/json
 | `robot_width` | number | 车宽 |
 | `work_speed` | number | 作业速度 |
 | `turn_speed` | number | 转向速度 |
+| `disc_start_delay` | number | 磨盘预热延时（秒，0~60，默认 5；0=启磨盘后立即移动）。「开始作业」先启磨盘、延时这么久后才让车动 |
 
 ### 11.9 POST `/path/set-variant` —— 路径方案
 

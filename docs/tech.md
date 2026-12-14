@@ -845,7 +845,7 @@ small_gicp 整条定位链路，直接用 Gazebo 的 `/ground_truth/odom` 当
 独立 ROS2 包：FastAPI（HTTP + WebSocket）+ 内部 rclpy 节点常驻进程，参考
 `lk_Ros2grinder/robot-controller`，但对接 robot_stack 自己的话题/服务/action，不复用旧的
 `0x1301~0x1509` 协议。包含：
-- **登录**（`routes/auth.py`，SQLite 账户库，默认 admin/admin，命令行 `user_admin` 管理账号）；
+- **登录**（`routes/auth.py`，SQLite 账户库，默认 admin/admin123，命令行 `user_admin` 管理账号）；
 - **地图库**（`routes/maps.py`，读 `$WS/maps/<name>/<name>.{pcd,pgm,yaml}`：列表/详情/缩略图/选择/改名/删除）；
 - **进程管理**（`routes/system.py`，包装 `scripts/robot.sh`：一键启动建图/导航、停止、状态、日志；
   建图与导航互斥）；

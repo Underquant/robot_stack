@@ -28,13 +28,13 @@ coverage:
 
     # ======== 覆盖规划（弓字形）========
     plan:
-      clean_width: 0.50            # 有效清扫宽度 m
+      clean_width: 1.55            # 有效清扫宽度 m
       overlap: 0.10                # 最大行距 = clean_width·(1-overlap)
-      adaptive_spacing: true
+      adaptive_spacing: false
       sweep_angle: .nan            # 清扫方向（度）；.nan = 自动（转弯最少）
       angle_step: 5.0
       min_row_length: 0.30
-      footprint: [0.10, 0.195, 0.10, -0.195, -0.32, -0.195, -0.32, 0.195]
+      footprint: [1.0, 0.9, 1.0, -0.9, -1.0, -0.9, -1.0, 0.90]
       drive_margin: 0.15           # 行中心线离障碍 = 半宽 + drive_margin
       turn_margin: 0.12            # 原地旋转点离障碍 = 外接圆半径 + turn_margin
       start_clearance: 0.9         # 清扫起点离障碍 ≥
@@ -46,15 +46,33 @@ coverage:
 
     # ======== 运动控制（2026-11-29 重构：电机自带速度 PID，不再做纵向/底层闭环）========
     motion:
-      v_cmd: 0.10                  # 直行恒定线速度 m/s（阶跃给定；被 /speed/current 覆盖）
+      # 2026-12-14：删除整栈限速/换算模块，速度只由本控制模块决定，以 App 下发的
+      # /work_speed、/work_turn_speed 为准；下面 v_cmd/w_cmd 是 App 未下发时的默认值。
+      v_cmd: 0.03                  # 直行恒定线速度 m/s（阶跃给定；被 App /work_speed 覆盖）
       # 2026-12-10 1210 bag 实测：旧逻辑 remain<=goal_tol(0.03m) 才断 v=0，之后车还滑
       # 0.032~0.049m（coast/v=0.32~0.49s，与 lag_s=0.42s 一致），每段都过冲 1~2cm；
       # 车仍在滑行时 20ms 后下发转向，前 0.42s 是带速画弧 → 转角单侧凸出。
-      # 断令提前量 = v_cmd * stop_delay；设 0 退回旧行为。用名义速度且制动后闩锁。
-      stop_delay: 0.50             # s = 链路延迟0.42 + 执行器一阶滞后0.08
-      w_cmd: 0.20                  # 原地旋转恒定角速度 rad/s（方向按误差符号自动取反）
+      # 断令提前量 = v_cmd × eff_stop_delay，其中
+      #   eff_stop_delay = stop_delay × (v_cmd / v_ref_stop)
+      # 2026-12-13 起 delay 与速度联动：速度变时提前量按同比例缩放。设 0 退回旧行为。
+      stop_delay: 0.50             # 标定速度 v_ref_stop 下的提前量 s（链路0.42+执行器0.08）
+      v_ref_stop: 0.10             # stop_delay 的标定线速度 m/s（实测 0.10 下标定 0.50s）
+      # ---- 段末"真停稳"门控（2026-12-12，借鉴 robot-controller 的 TURN_ARM）----
+      # 用途：消掉"纵向多余"——段末断令后车还滑行 0.42s，旧逻辑计时满就判 DONE，
+      # 20ms 后下转向，这段滑行被画成转角圆弧/下一行入场偏差。开启后要求真实位姿
+      # 连续多帧几乎不动才 DONE，让滑行沿直线走完再转。默认关，横向 PID 不受影响。
+      # 注意：只认真实 /global_pose（回调喂入），不认控制环的航位推算外推位姿。
+      settle_by_pose: false        # 改 true 启用；可在线 ros2 param set
+      settle_pose_tol: 0.008       # 前后各5帧中位数的位移上限 m
+      settle_pose_frames: 5        # 每组窗口帧数（5帧≈0.17s@30Hz）
+      settle_pose_cnt: 3           # 连续满足次数
+      settle_pose_timeout: 1.0     # 定位抖动时最多等 s 就放行，防止永远不 DONE
+      w_cmd: 0.1                   # 原地旋转恒定角速度 rad/s（被 App /work_turn_speed 覆盖）
       kp_turn: 1.2                 # 旋转 P 增益。0 = 旧 bang-bang（实车 0.3~0.5s 执行延迟下会极限环"原地摇摆"）
-      turn_delay: 0.40             # 旋转执行延迟 s（bag 实测 0.3~0.5）：误差按 err - w_meas*turn_delay 预测
+      # 旋转延迟与速度联动：eff_turn_delay = turn_delay × (w_cmd / w_ref_turn)
+      # 预测误差 err - w_meas × eff_turn_delay，慢车角位移小则补偿按同比例缩短。
+      turn_delay: 0.40             # 标定速度 w_ref_turn 下的旋转执行延迟 s
+      w_ref_turn: 0.20             # turn_delay 的标定角速度 rad/s（实测 0.20 下标定 0.40s）
       w_min: 0.04                  # 旋转最小起转角速度 rad/s
       stop_w_turn: 0.03            # 判旋转完成要求 |实测角速度| 低于此值
       # 2026-12-09 新 bag：72.6° 转 35.6s（8.9s 就到位、后 26s 全是尾部反向刹车震荡）。
@@ -83,12 +101,12 @@ coverage:
 
       # ---- 横向控制器参数（motion.lateral.*，三组同时声明，按 lateral_kind 选用其中一组）----
       lateral:
-        w_max: 0.3                  # 横向修正角速度上限 rad/s（三种控制器共用）
-        v_ref: 0.10                 # 名义线速度（LQR/MPC 线性化用，等于 v_cmd 即可）
+        w_max: 0.1                  # 横向修正角速度上限 rad/s（三种控制器共用）
+        v_ref: 0.03                 # 名义线速度（LQR/MPC 线性化用，等于 v_cmd 即可）
         # PID
         kp_e: 2.5                   # 横向误差增益
         kp_psi: 1.8                 # 航向误差增益
-        ki_e: 0.0
+        ki_e: 0.15
         i_limit: 0.2
         kd_e: 0.0
         # LQR（代数 Riccati 解析解，定常增益）

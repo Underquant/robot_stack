@@ -155,6 +155,12 @@ async def delete(name: str):
     bad = _need(name)
     if bad:
         return bad
+    # 与 /slam/map/erase 同一保护：建图/保存期间删图会和写盘、栅格缓存冲突。
+    # 建图已结束（会话标记清除）后不拦，恢复导航常驻也不影响编辑地图。
+    from . import mapping
+
+    if mapping.is_mapping() or mapping.is_saving() or mapping.save_in_progress():
+        return _err('机器人建图/保存地图中，请先停止后再删除地图', 409)
     from .system import running_modules
     if ms.selected() == name and {'lio', 'loc', 'nav'}.intersection(await asyncio.to_thread(running_modules)):
         # 当前地图被运行中的定位/导航栈占用时，不再直接拒绝：若还有别的地图，
@@ -222,15 +228,16 @@ async def erase(data: dict | None = Body(default=None)):
         return _err('缺少擦除或涂障区域')
     erase_unknown = bool(payload.get('erase_unknown', False))
 
-    # 建图/导航中禁止改文件：会和保存/加载冲突（参考实现同样禁止）。
-    # 模块状态读不到时不阻断编辑——调用方本来就可能是在 bridge 刚起来时改图。
+    # 2026-12-14：只在「真正在建图」或「正在保存地图」时拒绝改文件——这两种情况
+    # 会和写盘/栅格缓存冲突。
+    # 此前用 'nav' in running_modules() 判断导航中，但建图结束（/slam/stop?save=true）
+    # 会自动拉起 nav 模块，导致建图完成后永远无法编辑地图（App 已结束建图仍被拒）。
+    # nav 模块常驻不等于正在执行导航任务，不再作为拒绝条件。
     try:
         from . import mapping
-        from .system import running_modules
 
-        mods = await asyncio.to_thread(running_modules)
-        if mapping.is_mapping() or 'nav' in mods:
-            return _err('机器人建图/导航中，请先停止后再编辑地图')
+        if mapping.is_mapping() or mapping.is_saving() or mapping.save_in_progress():
+            return _err('机器人建图/保存地图中，请先停止后再编辑地图')
     except (OSError, subprocess.TimeoutExpired):
         pass
 

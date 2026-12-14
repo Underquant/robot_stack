@@ -13,6 +13,7 @@
 每段仍是"静止 → 静止"的调用方式不变：Line(a→b) 或 Turn(→heading)，对上层
 （coverage_node / runner）接口保持兼容，只是内部不再做轨迹插值。
 """
+import copy
 import logging
 import math
 from collections import deque
@@ -39,20 +40,39 @@ def clamp(x, lo, hi):
 @dataclass
 class MotionParams:
     # ---- 直行：恒定纵向速度（电机自带 PID，瞬间到位，不做加减速规划）----
-    v_cmd: float = 0.10         # 直行恒定线速度 m/s（正=前进）；被 /speed/current 覆盖
+    v_cmd: float = 0.03         # 直行恒定线速度 m/s（正=前进）；被 App /work_speed 覆盖
     # 2026-12-10 1210 bag 实测：remain 到 goal_tol(0.03m) 才断 v=0，但车还要滑行
     # 0.032~0.049m（coast/实测速度 = 0.32~0.49s，与 lag_s=0.42s 一致），于是每段
     # 末端都过冲 1~2cm；车还在滑行时 coverage 20ms 后就下发转向，前 0.42s 的
     # "转向"其实是带速度画圆弧 —— 这正是轨迹上转角单侧凸出的直接原因。
-    # 提前停车距离 = v_cmd * stop_delay（0.42s 链路延迟 + ~0.08s 执行器一阶滞后）。
+    # 提前停车距离 = v_cmd * eff_stop_delay()。
+    # 2026-12-13：stop_delay 是"标定速度下的提前量"，实际提前量按速度比例缩放
+    #   eff_stop_delay = stop_delay × (当前 v_cmd / 标定速度 v_ref_stop)
+    # 这样 App 改速度时，断令提前量按同比例跟着变（慢车滑行短，提前量也短）。
     # 用名义速度而非实测速度算，且一旦进入制动就闩锁，避免减速过程中 v_meas 变小
     # 导致 stop_dist 缩水、反复重新给油。
-    stop_delay: float = 0.50    # 断令提前量 s；设为 0 可退回旧的"到点才停"行为
+    stop_delay: float = 0.50        # 标定速度 v_ref_stop 下的断令提前量 s；0=退回"到点才停"
+    v_ref_stop: float = 0.10        # stop_delay 的标定线速度 m/s（旧实测 v=0.10 下标定 0.50s）
+
+    # ---- 2026-12-12：段末"真停稳"门控（借鉴 robot-controller 的 TURN_ARM）----
+    # 计时判定 _move_t >= stop_delay 只是"假设"车停了；实际滑行量随地面/载荷变化。
+    # DONE 后 20ms 就 dispatch turn，残余滑行被画成转角圆弧（轨迹上单侧凸出），
+    # 这也是下一行入场横偏的来源。开启后 DONE 前额外要求真实位姿连续多帧几乎不动，
+    # 让滑行沿直线段方向走完再转向。默认关，保持现有行为；车上确认后再在线打开。
+    settle_by_pose: bool = False       # True=启用位姿停稳门控
+    settle_pose_tol: float = 0.008     # 两组窗口中位数位移上限 m（参考库 8mm/0.17s）
+    settle_pose_frames: int = 5        # 每组窗口帧数（参考库 5 帧 ≈ 0.17s @30Hz）
+    settle_pose_cnt: int = 3           # 连续满足次数（参考库 3 次）
+    settle_pose_timeout: float = 1.0   # 位姿抖动/跳变时最多等这么久就放行（s），防止永远不 DONE
 
     # ---- 原地旋转：恒定角速度 + 简单 P(I) 收敛判定 ----
-    w_cmd: float = 0.20         # 旋转恒定角速度 rad/s（方向按误差符号自动取反）
+    w_cmd: float = 0.10         # 旋转恒定角速度 rad/s（方向按误差符号自动取反）；被 App /work_turn_speed 覆盖
     kp_turn: float = 1.2        # 旋转 P 增益（1/s）。0 = 旧的恒速 bang-bang（实车 0.3~0.5s 执行延迟下必然极限环，已弃用）
-    turn_delay: float = 0.40    # 旋转执行延迟 s：误差按 err - w_meas*turn_delay 预测（2026-11-29 实车 bag 实测 0.3~0.5s）
+    # 2026-12-13：turn_delay 与 stop_delay 同理，也按速度比例缩放：
+    #   eff_turn_delay = turn_delay × (当前 w_cmd / 标定速度 w_ref_turn)
+    # 慢车角速度小、刹车角位移也小，延迟补偿按同比例缩短才不会预测过头。
+    turn_delay: float = 0.40    # 标定速度 w_ref_turn 下的旋转执行延迟 s
+    w_ref_turn: float = 0.20    # turn_delay 的标定角速度 rad/s（旧实测 w=0.20 下标定 0.40s）
     w_min: float = 0.04         # 旋转最小起转角速度 rad/s（低于它电机可能不动）
     stop_w_turn: float = 0.03   # 旋转判完成要求的实测角速度上限 rad/s（带着速度冲过去不算到位）
     # ---- 2026-12-09 新 bag：72.6° 转向 35.6s（8.9s 就到位，后 26s 全在尾部来回刹车）
@@ -82,6 +102,34 @@ class MotionParams:
     align_min_hold: float = 0.8 # align 状态切换后的最小保持时间 s（避免延迟导致的高频抖动反复切换 drive/不drive）
     osc_window: float = 2.5     # 振荡检测窗口 s：窗口内误差一直在容差外且净收敛不足 → 判定卡住
     osc_min_progress: float = 0.3  # 窗口内要求的最小净收敛比例（相对按 w_cmd 恒速应走完的绝对量），不足则判振荡卡住
+
+    # -------------------------------------------------------------- 速度联动延迟
+    def eff_stop_delay(self) -> float:
+        """断令提前量（秒）：按当前线速度相对标定速度同比例缩放。
+
+        stop_delay 是在 v_ref_stop（默认 0.10 m/s）下标定的 0.50 s；速度降到
+        0.03 时车滑行距离也按同比例缩短，所以提前量同步缩到 0.50×0.03/0.10=0.15 s。
+        这样 stop_dist = v_cmd × eff_stop_delay 在速度变化时保持"提前多少距离"的
+        相对关系一致。v_cmd=0 或标定速度非法时退回原值，避免除零/退化为 0。
+        """
+        v = abs(self.v_cmd)
+        ref = abs(self.v_ref_stop)
+        if v > 0.0 and ref > 0.0:
+            return self.stop_delay * v / ref
+        return self.stop_delay
+
+    def eff_turn_delay(self) -> float:
+        """旋转延迟补偿（秒）：按当前角速度相对标定角速度同比例缩放。
+
+        turn_delay 是在 w_ref_turn（默认 0.20 rad/s）下标定的 0.40 s；角速度降到
+        0.1 时刹车角位移也按同比例缩短，预测量 w_meas×eff_turn_delay 同步缩放，
+        避免慢车时预测过头、提前几百毫秒断令导致欠转。
+        """
+        w = abs(self.w_cmd)
+        ref = abs(self.w_ref_turn)
+        if w > 0.0 and ref > 0.0:
+            return self.turn_delay * w / ref
+        return self.turn_delay
 
 
 class SegmentController:
@@ -133,6 +181,9 @@ class SegmentController:
         self._aligned = False       # 直行：航向是否已对准（迟滞）
         self._braking = False       # 直行：已进入提前制动（闩锁，防止减速中反复重新给油）
         self._move_t = 0.0          # 距上次发非零线速度指令的时间 s（用于替代恒为 0 的 v_meas）
+        self._pose_hist = deque(maxlen=2 * int(self.p.settle_pose_frames))  # 段末停稳判定：最近 N 帧 (x, y)
+        self._settle_run = 0        # 连续"位姿几乎不动"的判定次数
+        self._settle_t = 0.0        # 本次停稳判定已等待时间 s（兜底超时）
         self._align_hold = self.p.align_min_hold  # 直行：段刚开始视为"已过冷却期"，
                                      # 第一次判定立即按当前 psi 生效；防抖只约束后续的状态切换
         self._last_yaw_err = None   # 原地旋转：上次的角度误差（卡住检测用）
@@ -193,14 +244,18 @@ class SegmentController:
         # 直行段：提前制动后即便理想被控对象没有滑行、remain 停在 stop_dist 上，
         # 只要已断令足够久且确实静止，也算到位（旧测试里的理想电机就是这种情况）。
         at_goal = abs(err) < tol or (self.kind == 'line' and self._braking
-                                     and self._move_t >= self.p.stop_delay)
+                                     and self._move_t >= self.p.eff_stop_delay())
         if at_goal:
             if self.t_after == 0.0:
                 log.debug('segment within tolerance kind=%s err=%.4f tol=%.4f', self.kind, err, tol)
             self.t_after += dt
             if self.kind == 'line':
-                still = (self._move_t >= self.p.stop_delay and abs(w_meas) < self.p.stop_w) if meas_ok \
+                still = (self._move_t >= self.p.eff_stop_delay() and abs(w_meas) < self.p.stop_w) if meas_ok \
                     else (v_cmd == 0.0 and w_cmd == 0.0)
+                # 位姿门控：计时假设"停了"还不够，要看真实位姿连续多帧几乎不动。
+                # 前后两半各取中位数，抗单帧定位尖峰（同 robot-controller TURN_ARM）。
+                if self.p.settle_by_pose:
+                    still = still and self._pose_is_still(dt)
             else:
                 still = (abs(v_meas) < self.p.stop_v and abs(w_meas) < self.p.stop_w) if meas_ok \
                     else (v_cmd == 0.0 and w_cmd == 0.0)
@@ -218,6 +273,45 @@ class SegmentController:
             self.t_after = 0.0
         self.err = err
         return v_cmd, w_cmd, SEG_RUNNING
+
+    def observe_pose(self, x, y):
+        """喂入真实 /global_pose（不是航位推算外推值）供段末停稳判定。
+
+        必须在 ROS 层的 global_pose 回调里调用：控制环的 pose 在定位空档期是
+        "上次锚点 + 已发 v × dt" 外推的，断令后 v=0 会让外推位姿恒等于锚点，
+        用它做停稳判定会得到假阳性（车还在滑行却以为停了）。
+        """
+        if self.p.settle_by_pose and self.kind == 'line':
+            self._pose_hist.append((float(x), float(y)))
+
+    def _pose_is_still(self, dt):
+        """位姿停稳判定：最近 2*frames 帧拆成前后两半，各取中位数比较位移。
+
+        连续 settle_pose_cnt 次位移 < settle_pose_tol 才认为真停住。超时兜底放行，
+        避免定位尖峰/持续抖动导致永远不 DONE。默认不启用（settle_by_pose=False）。
+        """
+        p = self.p
+        n = int(p.settle_pose_frames)
+        if len(self._pose_hist) < 2 * n:
+            return False
+        hist = list(self._pose_hist)
+        first = np.median(np.asarray(hist[:n]), axis=0)
+        second = np.median(np.asarray(hist[n:]), axis=0)
+        moved = float(np.linalg.norm(second - first))
+        if moved < p.settle_pose_tol:
+            self._settle_run += 1
+        else:
+            self._settle_run = 0
+        self._settle_t += dt
+        if self._settle_run >= p.settle_pose_cnt:
+            log.info('segment pose settled: moved=%.4fm cnt=%d wait=%.2fs',
+                     moved, self._settle_run, self._settle_t)
+            return True
+        if self._settle_t >= p.settle_pose_timeout:
+            log.warning('segment pose settle timeout: last_moved=%.4fm run=%d wait=%.2fs (tol=%.4f)',
+                        moved, self._settle_run, self._settle_t, p.settle_pose_tol)
+            return True
+        return False
 
     def _finish(self, status):
         self.status = status
@@ -282,7 +376,7 @@ class SegmentController:
         """
         p = self.p
         w_pred = w_meas if meas_ok else 0.0
-        e_pred = wrap(err - w_pred * p.turn_delay)
+        e_pred = wrap(err - w_pred * p.eff_turn_delay())
 
         # 2026-12-09 实车序列回放（72.6° 转 35.6s，8.9s 就到位）：最有效的一招是
         # "进容差即闩锁零指令"。回放对比：旧逻辑 25 次方向翻转、到位后 93% 周期仍在下令；
@@ -374,7 +468,7 @@ class SegmentController:
         # 就断令，滑行结束刚好到点。用名义 v_cmd 并在进入制动后闩锁，避免减速过程中
         # v_meas 下降让 stop_dist 缩水而重新给油（会在终点前反复启停）。
         # 没有 IMU/速度测量时无法知道滑行量，退回旧的"到点才停"（单测的理想电机即此情形）。
-        stop_dist = p.v_cmd * p.stop_delay if meas_ok else 0.0
+        stop_dist = p.v_cmd * p.eff_stop_delay() if meas_ok else 0.0
         if remain <= stop_dist:
             self._braking = True
         drive = self._aligned and not self._braking and remain > p.goal_tol

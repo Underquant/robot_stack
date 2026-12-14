@@ -28,10 +28,10 @@ from .. import map_store as ms
 from ..msg_convert import localization_status_to_dict, pose_stamped_to_dict
 from ..ros_bridge import ros_bridge
 from . import mapping
-from .chassis import (  # 与 HTTP /move 同一限速、同一续发锁存
-    _SPEED_LIMIT_ANGULAR, _SPEED_LIMIT_LINEAR, arm_manual_velocity, clear_manual_velocity,
-    get_aux_state, get_vfd_state,
+from .chassis import (  # 与 HTTP /move 同一续发锁存（不在此限速）
+    arm_manual_velocity, clear_manual_velocity, get_aux_state, get_vfd_state,
 )
+from .working import get_working_state
 
 router = APIRouter()
 
@@ -134,6 +134,7 @@ def _build_status() -> dict:
     # App 的按钮回显只看 ws_status（api-usage.md §5.3/§13.4），所以这里取
     # HTTP 接口记录的同一次下发状态，保证 HTTP 与 WS 两个通道不打架。
     vfd_state = get_vfd_state()
+    _working = get_working_state()
     disc_rpm = _num('grinder/disc_rpm')
     vfd_running = vfd_state['cmd'] == 'fwd' or disc_rpm > 0
 
@@ -209,8 +210,15 @@ def _build_status() -> dict:
         'ndt_confidence': {'raw_score': round(conf, 3), 'confidence_percent': round(conf, 1),
                            'start_navigation_allowed': loc_ok},
         'grinder': {
-            'path_variant': 1, 'edge_sweep': False, 'working_width': 2.0, 'robot_width': 2.5,
-            'work_speed': 0.0, 'turn_speed': 0.0, 'obstacle_mode': 'stop', 'servo_mode': 'manual',
+            'path_variant': 1, 'edge_sweep': False,
+            # 作业速度/宽度回显 App 最近一次成功下发的 /working/params（默认 0.03/0.10）；
+            # 旧版写死 0.0 会让 App 速度滑杆一进页面就归零。
+            'working_width': _working['working_width'], 'robot_width': _working['robot_width'],
+            'work_speed': _working['work_speed'], 'turn_speed': _working['turn_speed'],
+            # 磨盘预热延时（秒）：开始作业后先转磨盘、再等这么久才让车动。
+            # 用 .get 兜底：进程内若注入了旧版工作状态的测试桩，不该因缺键 500。
+            'disc_start_delay': _working.get('disc_start_delay', 5.0),
+            'obstacle_mode': 'stop', 'servo_mode': 'manual',
             'segment_progress': segment_progress, 'job_state': job_state, 'resume_pending': False,
             'ndt_confidence_raw': round(conf, 3), 'ndt_confidence_percent': round(conf, 1),
             'start_navigation_allowed': loc_ok,
@@ -290,8 +298,9 @@ async def _h_move(c: _Conn, m, rid):
         az = float(m.get('angular_z', 0.0))
     except (TypeError, ValueError):
         return await c.err('move', 'linear_x/angular_z 必须是数字', rid)
-    if not all(math.isfinite(v) for v in (lx, ly, az)) or abs(lx) > _SPEED_LIMIT_LINEAR or abs(az) > _SPEED_LIMIT_ANGULAR:
-        return await c.err('move', f'速度超限（线速度±{_SPEED_LIMIT_LINEAR}，角速度±{_SPEED_LIMIT_ANGULAR}）', rid)
+    # 2026-12-14：不做入口限速/换算，速度由控制模块决定，急停由 safety_guard 处理。
+    if not all(math.isfinite(v) for v in (lx, ly, az)):
+        return await c.err('move', '速度必须是有限数值', rid)
     try:
         arm_manual_velocity(lx, az)
     except Exception as e:

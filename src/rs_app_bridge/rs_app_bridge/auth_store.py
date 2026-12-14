@@ -5,7 +5,8 @@
   再做 PBKDF2-SHA256 加盐存储。为方便 curl 调试，登录时若收到的不是 MD5 串，
   会先在后端算一次 MD5（等价于前端做的那一步）。
 - 角色：1=管理员 2=操作员 3=只读
-- 首次启动且没有任何管理员时，自动创建默认管理员 admin / admin（请尽快修改）。
+- 首次启动且没有任何管理员时，自动创建默认管理员 admin / admin123（请尽快修改）。
+  旧库里仍是历史弱密码 admin 的默认账户会在启动时自动升级；已自定义密码的不动。
 """
 import hashlib
 import hmac
@@ -19,7 +20,8 @@ import time
 ROLE_ADMIN, ROLE_OPERATOR, ROLE_READONLY = 1, 2, 3
 VALID_ROLES = (ROLE_ADMIN, ROLE_OPERATOR, ROLE_READONLY)
 DEFAULT_ADMIN_USER = 'admin'
-DEFAULT_ADMIN_PASSWORD = 'admin'
+DEFAULT_ADMIN_PASSWORD = 'admin123'
+_LEGACY_ADMIN_PASSWORD = 'admin'  # 历史默认值，仅用于识别需要升级的旧账户
 _PBKDF2_ROUNDS = 100_000
 _MD5_RE = re.compile(r'^[0-9a-fA-F]{32}$')
 
@@ -72,11 +74,18 @@ class AuthStore:
 
     # ---------- users ----------
     def seed_default_admin(self) -> bool:
+        """首次启动且没有管理员时创建默认管理员；返回是否新建。
+
+        兼容旧库：若默认 admin 账户仍是历史弱密码 admin，自动升级到当前默认密码；
+        用户已自定义密码则不覆盖。
+        """
         with self._lock:
             row = self._db.execute(
-                'SELECT 1 FROM users WHERE role=? OR username=?',
+                'SELECT * FROM users WHERE role=? OR username=?',
                 (ROLE_ADMIN, DEFAULT_ADMIN_USER)).fetchone()
         if row:
+            if row['username'] == DEFAULT_ADMIN_USER and self.check_password(row, _LEGACY_ADMIN_PASSWORD):
+                self.update_user(row['id'], password=DEFAULT_ADMIN_PASSWORD)
             return False
         self.create_user(DEFAULT_ADMIN_USER, DEFAULT_ADMIN_PASSWORD, '管理员', ROLE_ADMIN)
         return True

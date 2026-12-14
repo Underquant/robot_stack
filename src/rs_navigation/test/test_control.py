@@ -222,6 +222,24 @@ def test_turn_and_line_align_share_delay_compensation():
     assert abs(w_turn - w_align) < 1e-9, '相同输入下 turn 和 align 的延迟补偿计算应完全一致'
 
 
+def test_delays_scale_with_speed():
+    """2026-12-13：delay 与速度比例联动。慢车提前量/延迟补偿按同比例缩短，
+    速度变时自动跟着变；标定速度下仍等于原值（保证旧行为不回归）。"""
+    p = MotionParams(v_cmd=0.03, w_cmd=0.1)
+    # 默认标定：stop 在 v=0.10 下 0.50s → v=0.03 时 0.15s；turn 在 w=0.20 下 0.40s → w=0.1 时 0.20s
+    assert abs(p.eff_stop_delay() - 0.15) < 1e-9, p.eff_stop_delay()
+    assert abs(p.eff_turn_delay() - 0.20) < 1e-9, p.eff_turn_delay()
+    # 标定速度下等于原值
+    assert abs(MotionParams(v_cmd=0.10, w_cmd=0.20).eff_stop_delay() - 0.50) < 1e-9
+    assert abs(MotionParams(v_cmd=0.10, w_cmd=0.20).eff_turn_delay() - 0.40) < 1e-9
+    # 零速/非法标定退回原值，不除零
+    assert MotionParams(v_cmd=0.0, stop_delay=0.5).eff_stop_delay() == 0.5
+    assert MotionParams(v_cmd=0.03, stop_delay=0.5, v_ref_stop=0.0).eff_stop_delay() == 0.5
+    # 制动距离本身：v × eff = v²/v_ref —— 慢车提前量等比缩短
+    q = MotionParams(v_cmd=0.06, w_cmd=0.15)
+    assert abs(q.v_cmd * q.eff_stop_delay() - 0.06 * 0.30) < 1e-9
+
+
 def test_transit_expands_to_own_turn_line_no_nav2():
     """回归测试：transit 段必须直接展开成自有 turn+line，不再发 plan 动作请求 Nav2。
 

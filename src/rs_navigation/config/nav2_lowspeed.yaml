@@ -49,7 +49,7 @@ controller_server:
       yaw_goal_tolerance: 0.20
     FollowPath:
       plugin: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
-      desired_linear_vel: 0.35             # 巡航速度 m/s（speed_manager 在线覆盖）
+      desired_linear_vel: 0.35             # 巡航速度 m/s（Nav2 控制器自身参数；App 作业速度走 coverage_node）
       lookahead_dist: 0.6
       min_lookahead_dist: 0.3
       max_lookahead_dist: 0.9

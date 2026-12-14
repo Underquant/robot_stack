@@ -17,7 +17,7 @@ scripts/robot.sh system
 
 | 步骤 | 接口 | 说明 |
 |---|---|---|
-| 1 登录 | `POST /api/v1/auth/login` `{username,password}` | 默认账号 `admin/admin`，首次登录后改密 |
+| 1 登录 | `POST /api/v1/auth/login` `{username,password}` | 默认账号 `admin/admin123`，首次登录后改密 |
 | 2 看地图 | `GET /api/v1/slam/maps` | 地图列表 + 当前选中 |
 | 3a 建图 | `POST /api/v1/slam/start` → 遥控走一圈（`/move`） → `POST /api/v1/slam/save` → `POST /api/v1/slam/stop` | 建完新图自动出现在列表里 |
 | 3b 导航 | `GET /api/v1/slam/map/select?name=<图>` → `POST /api/v1/system/start` `{"mode":"navigation"}` | 拉起 tf/chassis/lidar/lio/loc/safety/nav/app |
@@ -31,6 +31,8 @@ scripts/robot.sh system
 - **建图与导航互斥**：一边在跑时启动另一边会返回 409，先 `system/stop`。
 - 换地图：先 `map/select`，再 `system/stop` + `system/start`，已运行的栈不会热切换。
 - `/api/v1/status` 提供 `localization_ready` 和 `localization_message`。导航目标、区域规划和作业起步会在定位未进入 `TRACKING` 或位姿过期时返回定位未就绪。
+- **开始作业 = 启磨盘 → 预热 → 移动**（`job_control.py` 编排）：`/region/start` 自动读取设定的磨盘转速（`/vfd/speed`）和直行/转向速度（`/working/params`），先开磨盘，延时 `disc_start_delay`（默认 5s）后再触发 `coverage/start`；`/region/stop`、`/region/abort` 立刻停磨盘并作废预热期内挂起的移动，PAUSED 恢复重新走启磨盘+预热。预热延时可通过 `/working/params` 的 `disc_start_delay` 实时修改（0~60s）。
+- **控制参数实时修改 + 记录**：磨盘转速 `/vfd/speed`、直行/转向速度与预热延时 `/working/params`，即时生效，每次修改由 `api_log` 请求日志写入 `bridge.log`。
 - 定位模块启动后异步收敛，`system/start` 不等待定位 180 秒。用 `/api/v1/status` 观察状态，并从 `/api/v1/system/log?module=loc` 查看定位日志。
 - `system/stop` 不带模块会在返回确认后关闭全部受管模块与 App Bridge。需要恢复服务时由 systemd 或 `robot.sh system` 启动。
 

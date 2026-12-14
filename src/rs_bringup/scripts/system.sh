@@ -278,25 +278,8 @@ if [[ "${args[enable_safety]}" == true ]]; then
     --ros-args --params-file "$(share rs_safety)/config/twist_mux.yaml" \
     -p "use_sim_time:=$use_sim_time" -r cmd_vel_out:=cmd_vel_mux
   start_node rs_safety goal_hold goal_hold --ros-args -p "use_sim_time:=$use_sim_time"
-  if $sim; then
-    hard_limit_linear=0.5
-    hard_limit_angular=1
-  else
-    hard_limit_linear=0.6
-    hard_limit_angular=0.6
-  fi
-  speed_args=(--ros-args -p "use_sim_time:=$use_sim_time" \
-    -p "hard_limit_linear:=$hard_limit_linear" -p "hard_limit_angular:=$hard_limit_angular")
-  speed="${args[speed]}"
-  if [[ "$speed" == auto ]]; then
-    if $sim; then speed=0.2; else speed=normal; fi
-  fi
-  if [[ "$speed" == slow || "$speed" == normal || "$speed" == fast ]]; then
-    speed_args+=(-p "level:=$speed")
-  else
-    speed_args+=(-p "max_linear:=$speed")
-  fi
-  start_node rs_safety speed_manager speed_manager "${speed_args[@]}"
+  # 2026-12-14：不再启动 speed_manager（限速/换算模块）。速度只由控制模块决定
+  # （App /working/params 或 coverage.yaml 的 v_cmd/w_cmd），安全链只保留急停/门控。
   start_node rs_safety safety_guard safety_guard \
     --ros-args --params-file "$(share rs_safety)/config/safety.yaml" -p "use_sim_time:=$use_sim_time"
 else

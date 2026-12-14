@@ -1,7 +1,7 @@
 """回归测试：POST /slam/map/erase 手动改图（擦除 / 补障）。
 
 验证世界坐标→像素换算、PGM 备份与原子写、未知格开关、栅格缓存失效，
-以及建图/导航中拒绝改图。
+以及建图/保存地图中拒绝改图；nav 模块常驻（建图结束后自动拉起）不再拒绝。
 """
 import base64
 import os
@@ -132,15 +132,27 @@ def test_invalid_payload_rejected_without_writing(client, payload, message):
     assert _pixels(d / 'm1.pgm') == before
 
 
-def test_rejected_while_navigating(client, monkeypatch):
+def test_allowed_when_nav_module_running(client, monkeypatch):
+    """建图结束后 nav 会自动拉起，但 App 已结束建图，此时应允许改图。"""
     api, d, _ms = client
     from rs_app_bridge.routes import system
 
     monkeypatch.setattr(system, 'running_modules', lambda: ['nav'])
+    r = api.post('/api/v1/slam/map/erase', json={
+        'name': 'm1', 'shapes': [{'type': 'rect', 'x0': 0, 'y0': 0, 'x1': 0.5, 'y1': 0.5}],
+    })
+    assert r.json()['status'] == 'success', r.text
+
+
+def test_rejected_while_mapping(client, monkeypatch):
+    api, d, _ms = client
+    from rs_app_bridge.routes import mapping
+
+    monkeypatch.setattr(mapping, 'is_mapping', lambda: True)
     before = _pixels(d / 'm1.pgm')
     r = api.post('/api/v1/slam/map/erase', json={
         'name': 'm1', 'shapes': [{'type': 'rect', 'x0': 0, 'y0': 0, 'x1': 0.5, 'y1': 0.5}],
     })
     assert r.json()['status'] == 'error'
-    assert '导航' in r.json()['message']
+    assert '建图' in r.json()['message']
     assert _pixels(d / 'm1.pgm') == before

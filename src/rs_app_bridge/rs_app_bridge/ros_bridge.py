@@ -28,12 +28,14 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Path
 from nav2_msgs.action import NavigateToPose
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import SetParameters
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import Bool, Empty, Int16, String
+from std_msgs.msg import Bool, Empty, Float32, Int16, String
 from std_srvs.srv import Trigger
 
 from rs_interfaces.msg import ChassisState, LocalizationStatus, MissionState
@@ -54,6 +56,13 @@ TOPIC_SELECTED_REGION_POINTS = '/selected_region_points'
 TOPIC_JOB_STATE = '/job_state'
 TOPIC_SEGMENT_PROGRESS = '/segment_progress'
 TOPIC_JOB_SEG_RANGE = '/job_seg_range'
+
+
+def _double_param(name: str, value: float) -> Parameter:
+    """构造 DOUBLE 类型的 ROS2 Parameter（给 SetParameters 服务用）。"""
+    p = Parameter(name=name)
+    p.value = ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=float(value))
+    return p
 
 
 class AppBridgeNode(Node):
@@ -125,6 +134,12 @@ class AppBridgeNode(Node):
         }
         # 运动底盘：磨盘转速/开关走 grinder_remote 真实订阅的话题名（不是参考项目的
         # /vfd/run_speed、/vfd/status——那套名字这版 grinder_remote.py 没有用）。
+        # App「作业参数」里的直行/旋转速度（0x1507 的 work_speed/turn_speed）。
+        # 必须用 latched：2026-12-13 实车出现 App POST 200 但速度不更新又被改回默认
+        # ——根因是这两个话题是 volatile，coverage_node 晚启动时收不到，就一直按
+        # yaml 默认值跑。改成 TRANSIENT_LOCAL 后后加入的订阅者也能立刻拿到最后一次下发值。
+        self.work_speed_pub = self.create_publisher(Float32, '/work_speed', _LATCHED)
+        self.work_turn_speed_pub = self.create_publisher(Float32, '/work_turn_speed', _LATCHED)
         self.disc_speed_pub = self.create_publisher(Int16, 'grinder/disc_speed', 10)
         self.disc_switch_pub = self.create_publisher(Int16, 'grinder/disc_switch', 10)
         self.disc_lift_pub = self.create_publisher(Int16, 'grinder/disc_lift', 10)
@@ -136,6 +151,7 @@ class AppBridgeNode(Node):
 
         # ---- 服务客户端 ----
         self._trigger_clients: dict[str, Any] = {'save_map': self.create_client(Trigger, 'save_map')}
+        self._set_params_clients: dict[str, Any] = {}
         self._mission_cmd_client = self.create_client(
             MissionCommand, 'mission/command', callback_group=cb)
 
@@ -223,6 +239,71 @@ class AppBridgeNode(Node):
             time.sleep(0.05)
         self.selected_region_pub.publish(String(data=json.dumps({'points': points}, ensure_ascii=False)))
         return True, 'region accepted'
+
+    # ------------------------------------------------------------------ 作业速度 (App /working/params)
+    def publish_work_speed(self, v: float):
+        self.work_speed_pub.publish(Float32(data=float(v)))
+
+    def publish_work_turn_speed(self, w: float):
+        self.work_turn_speed_pub.publish(Float32(data=float(w)))
+
+    def _set_params_client(self, node_name: str):
+        with self._lock:
+            key = f'/{node_name}/set_parameters'
+            client = self._set_params_clients.get(key)
+            if client is None:
+                client = self.create_client(SetParameters, key)
+                self._set_params_clients[key] = client
+            return client
+
+    def force_work_speed(self, v: float | None = None, w: float | None = None,
+                         timeout: float = 3.0) -> tuple[bool, str]:
+        """强制下发作业速度并等待确认，保证「立刻生效」且不被默认值改写。
+
+        2026-12-14：速度只由控制模块 coverage_node 决定。此前还会写
+        speed_manager 的 max_linear/max_angular，它再乘 safety_margin=1.2
+        下发到 safety_guard.max_v，默认值 0.03×1.2=0.036 会把 App 的 0.1
+        钳到 0.036。speed_manager 已从启动链移除，这里也不再写它的参数；
+        安全链不做任何限速/换算，急停除外。
+
+        两重保障：
+          1) 用 SetParameters 服务直接写 coverage_node 的 motion.v_cmd/w_cmd；
+          2) 再发布 latched 话题，覆盖任何晚加入的订阅者。
+        任一步失败都返回 False，API 不应谎报成功。
+        """
+        errors = []
+        targets = (
+            ('coverage', v, 'motion.v_cmd', w, 'motion.w_cmd'),
+        )
+        for node_name, pv, pk, pw, wk in targets:
+            params = []
+            if pv is not None:
+                params.append(_double_param(pk, pv))
+            if pw is not None:
+                params.append(_double_param(wk, pw))
+            if not params:
+                continue
+            client = self._set_params_client(node_name)
+            if not client.wait_for_service(timeout_sec=timeout):
+                errors.append(f'{node_name}/set_parameters 不可用')
+                continue
+            future = client.call_async(SetParameters.Request(parameters=params))
+            done = threading.Event()
+            future.add_done_callback(lambda _f: done.set())
+            if not done.wait(timeout=timeout):
+                errors.append(f'{node_name}/set_parameters 超时')
+                continue
+            res = future.result()
+            if res is None or any(not r.successful for r in res.results):
+                errors.append(f'{node_name} 拒绝速度参数')
+        if errors:
+            return False, '; '.join(errors)
+
+        if v is not None:
+            self.publish_work_speed(v)
+        if w is not None:
+            self.publish_work_turn_speed(w)
+        return True, 'speed applied'
 
     # ------------------------------------------------------------------ chassis / grinder (运动底盘)
     def publish_disc_speed(self, rpm: int):
