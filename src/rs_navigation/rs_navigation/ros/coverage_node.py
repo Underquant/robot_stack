@@ -1,6 +1,7 @@
 """洗地全覆盖节点：只做“接线”，算法都在纯 Python 模块里。
 
-  coverage/boustrophedon.py   弓字形规划
+  coverage/boustrophedon.py   弓字形规划（旧规划器，use_variant_planner=False 时回滚对照）
+  planning/variant_planner.py 轻量 variant 规划（默认，纯几何毫秒级，边框起线全覆盖）
   coverage/runner.py          任务状态机（步骤 → 动作，失败重试 / 绕障 / 跳过）
   control/segment_controller  上层 S 型/梯形轨迹 + 摩擦前馈；下层 位置环 P/过阻尼 + 速度环 PI（防饱和）
   fusion.py                   控制位姿 = 全局位姿 ⊕ 轮速增量
@@ -27,12 +28,13 @@ from rcl_interfaces.msg import SetParametersResult
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import Bool, Empty, Float32, Header, String
+from std_msgs.msg import Bool, Empty, Float32, Header, Int32, String
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import MarkerArray
 
 from ..control import BLOCKED, DONE, LateralParams, MotionParams, SegmentController
 from ..coverage import CheckpointStore, CoveragePlanner, CoverageRunner, Params
+from ..planning import order_region_points, plan_variant
 from ..fusion import PoseFusion
 from ..geometry import GridView, find_rejoin, simplify_path
 from .region_box import RegionBox
@@ -54,6 +56,13 @@ TOPIC_JOB_SEG_RANGE = '/job_seg_range'
 # /selected_region_points，若某一侧被 launch 放进命名空间，相对名会变成两个
 # 不同话题，表现就是 App 报 "subscriber not available"。
 TOPIC_SELECTED_REGION_POINTS = '/selected_region_points'
+# 路径方案切换话题：App POST /path/set-variant 后由 bridge 发布这两个话题，
+# 本节点收到后用当前选区重新规划。Int32/Bool，variant 取模 24；作业进行中拒绝切换。
+TOPIC_PATH_VARIANT = '/path_variant'
+TOPIC_EDGE_SWEEP = '/edge_sweep'
+# 方案生效回执：本节点不回发 /path_variant（避免自环），而是把「已应用的方案」
+# 发布到独立 latched 话题供 bridge/WS 读取真实值。
+TOPIC_VARIANT_APPLIED = '/coverage/variant_applied'
 _JOB_STATE_MAP = {IDLE: 'idle', PLANNED: 'ready', RUNNING: 'running', PAUSED: 'paused',
                   DONE_S: 'idle', FAILED: 'idle'}
 
@@ -103,6 +112,11 @@ class CoverageNode(Node):
                          checkpoint_path=os.path.expanduser('~/map/coverage_checkpoint.json'),
                          checkpoint_min_interval_s=2.0).items():
             self.declare_parameter(k, v)
+        # variant 规划参数（名字带点，单独声明）。use_variant_planner=False 时退回旧
+        # CoveragePlanner 作对照/回滚；默认 True 走轻量几何规划解决「规划慢」。
+        for k, v in (('plan.variant', 0), ('plan.edge_sweep', False),
+                     ('plan.use_variant_planner', True)):
+            self.declare_parameter(k, v)
         self.add_on_set_parameters_callback(self._on_params)
         g = self._g
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
@@ -121,6 +135,12 @@ class CoverageNode(Node):
         # App 框选的带朝向矩形（4 个顶点，世界坐标）：非 None 时 cmd_plan 优先使用它，
         # 而不是 RegionBox 的轴对齐框——两条输入路径并存，互不影响，哪个最后设置以哪个为准。
         self.oriented_region_points = None
+        # variant 规划：当前方案(0~23)与贴边补扫开关，由 /path_variant、/edge_sweep
+        # 话题或 launch 参数设定，cmd_plan 时读取。
+        self.variant = int(self._g('plan.variant')) % 24
+        self.edge_sweep = bool(self._g('plan.edge_sweep'))
+        self._plan_retry_at = 0.0        # 选区/方案变更但资源未就绪时的重规划节流
+        self._applied_region_sig = None  # 最近一次成功规划对应的「选区+方案」签名
         self.state = None
         self.ready = False
         self.pose_wall = None
@@ -178,11 +198,16 @@ class CoverageNode(Node):
         # 作业状态(latched，语义与行为同 coverage/state)、段范围订阅(App“确定开始”对话框指定起止段)
         self.segment_progress_pub = self.create_publisher(String, TOPIC_SEGMENT_PROGRESS, 10)
         self.job_state_pub = self.create_publisher(String, TOPIC_JOB_STATE, latched)
+        # 方案生效回执（独立话题，不回发 /path_variant 以免自环）
+        self.variant_applied_pub = self.create_publisher(String, TOPIC_VARIANT_APPLIED, latched)
         self.create_subscription(String, TOPIC_JOB_SEG_RANGE, self._on_seg_range, 10)
         # App 框选的带朝向矩形区域（4 顶点，JSON：{"points": [[x,y],[x,y],[x,y],[x,y]]}）——
         # 不用 geometry_msgs/PolygonStamped，避免给这条小改动引入新的消息依赖；JSON String
         # 足够表达 4 个点，和 TOPIC_JOB_SEG_RANGE 等已有的 JSON over String 风格一致。
         self.create_subscription(String, TOPIC_SELECTED_REGION_POINTS, self._on_region_points, 10)
+        # 路径方案切换（/path_variant Int32 + /edge_sweep Bool 协议）
+        self.create_subscription(Int32, TOPIC_PATH_VARIANT, self._on_variant, 10)
+        self.create_subscription(Bool, TOPIC_EDGE_SWEEP, self._on_edge_sweep, 10)
         self.planner = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
         self.box = RegionBox(self, self._header, self._on_box)
 
@@ -424,17 +449,30 @@ class CoverageNode(Node):
                 return False, 'region too small (< 0.5 m)'
             region = tuple(self.box.box)
             start = RegionBox.corners(self.box.box)[self.box.start_index(robot)]
-        m = self.map
         t0 = time.time()
         try:
-            plan = CoveragePlanner(self._plan_params()).plan(
-                m.data, m.info.width, m.info.height, m.info.resolution,
-                (m.info.origin.position.x, m.info.origin.position.y), robot,
-                region=region, start_xy=start)
+            if self._g('plan.use_variant_planner'):
+                # 轻量几何规划（默认）：以框选边框起线，variant 只指定起点角/方向。
+                # region_points 用 App 传的 4 顶点；RViz 轴对齐框转成 4 顶点后同样适用。
+                # 顶点先环绕序归一，避免对角乱序把区域包围盒放大（路径越界）。
+                region_points = self.oriented_region_points if self.oriented_region_points is not None \
+                    else list(RegionBox.corners(self.box.box))
+                plan = plan_variant(
+                    order_region_points(region_points), variant=self.variant,
+                    working_width=float(self._g('plan.clean_width')),
+                    overlap=float(self._g('plan.overlap')),
+                    edge_sweep=self.edge_sweep, robot_xy=robot)
+            else:
+                m = self.map
+                plan = CoveragePlanner(self._plan_params()).plan(
+                    m.data, m.info.width, m.info.height, m.info.resolution,
+                    (m.info.origin.position.x, m.info.origin.position.y), robot,
+                    region=region, start_xy=start)
         except Exception as e:  # noqa: BLE001
             self.get_logger().error(f'cmd_plan: planning raised exception: {e!r}')
             return False, f'planning failed: {e}'
         self.plan, self.region, self.runner = plan, region, None
+        self._applied_region_sig = self._region_sig()
         pts = [s.points for s in plan.steps if s.kind != 'turn']
         self.path_pub.publish(path_msg(self._header(), np.vstack(pts)) if pts else Path(header=self._header()))
         self._set_state(PLANNED)
@@ -667,6 +705,61 @@ class CoverageNode(Node):
         ok, msg_text = self.cmd_set_region_points(points)
         self._log(ok, msg_text)
 
+    # ================================================================== variant 方案切换
+    def _region_sig(self):
+        """当前选区+方案的签名：用于 _slow_tick 判断选区是否已成功规划生效。"""
+        return (tuple(tuple(float(v) for v in p) for p in (self.oriented_region_points or []))
+                if self.oriented_region_points is not None else None,
+                int(self.variant), bool(self.edge_sweep))
+
+    def _publish_variant_applied(self):
+        """广播已生效的方案（latched JSON），供 bridge/WS 读取真实值而非硬编码。"""
+        self.variant_applied_pub.publish(String(data=json.dumps({
+            'variant': self.variant,
+            'edge_sweep': self.edge_sweep,
+        })))
+
+    def _on_variant(self, msg):
+        """收到 /path_variant（Int32）→ 切方案并用当前选区重新规划。
+
+        只订阅、不回发 /path_variant（回发会构成自环），生效回执走独立的
+        /coverage/variant_applied；作业进行中拒绝切换；无选区时只记下方案值，
+        等下次框选/规划时生效；重规划失败时保留新方案，由 _slow_tick 自动重试。
+        """
+        v = int(msg.data) % 24
+        if v == self.variant:
+            self._publish_variant_applied()   # 同值重发：补发回执，供 bridge 重启后读当前值
+            return
+        if self.state in (RUNNING, PAUSED):
+            self.get_logger().warning(
+                f'coverage: 作业进行中({self.state})，拒绝切换路径方案到 {v}；请先停止作业')
+            self._publish_variant_applied()
+            return
+        self.variant = v
+        if self.region is not None or self.oriented_region_points is not None:
+            ok, message = self.cmd_plan()
+            if not ok:
+                self.get_logger().warning(f'coverage: 方案 {v} 重新规划暂未成功，保留方案等待重试: {message}')
+        self._publish_variant_applied()
+
+    def _on_edge_sweep(self, msg):
+        """收到 /edge_sweep（Bool）→ 切贴边补扫并用当前选区重新规划。"""
+        es = bool(msg.data)
+        if es == self.edge_sweep:
+            self._publish_variant_applied()
+            return
+        if self.state in (RUNNING, PAUSED):
+            self.get_logger().warning(
+                f'coverage: 作业进行中({self.state})，拒绝切换贴边补扫；请先停止作业')
+            self._publish_variant_applied()
+            return
+        self.edge_sweep = es
+        if self.region is not None or self.oriented_region_points is not None:
+            ok, message = self.cmd_plan()
+            if not ok:
+                self.get_logger().warning(f'coverage: 贴边补扫切换后重新规划暂未成功，保留设置等待重试: {message}')
+        self._publish_variant_applied()
+
     def _abort_motion(self, requeue):
         if self.ctrl.kind is not None:
             self.get_logger().info(f'_abort_motion: aborting active {self.ctrl.kind} segment (requeue={requeue})')
@@ -844,7 +937,9 @@ class CoverageNode(Node):
                    round(rect.b_min, 3), round(rect.b_max, 3))
         return (rect_sig,
                 tuple(round(float(self._g('plan.' + k)), 4) if not isinstance(self._g('plan.' + k), (list, tuple))
-                      else tuple(self._g('plan.' + k)) for k in PLAN_KEYS))
+                      else tuple(self._g('plan.' + k)) for k in PLAN_KEYS),
+                # 方案/贴边补扫变了 → steps 全变，断点不可续。
+                int(self.variant), bool(self.edge_sweep), bool(self._g('plan.use_variant_planner')))
 
 
     def _save_checkpoint(self, force=False):
@@ -890,6 +985,17 @@ class CoverageNode(Node):
 
     # ================================================================== slow tick
     def _slow_tick(self):
+        # 选区/方案已变更但当时 /map 或 /global_pose 未就绪 → 资源到位后自动补规划。
+        # App 常先框选/切方案、后等定位，避免表现为「选了区域和方案却没自动规划」。
+        if (self.oriented_region_points is not None                 # 仅 App 选区路径，clear 后不自动重规划
+                and self._region_sig() != self._applied_region_sig
+                and self.state not in (RUNNING, PAUSED)
+                and self.map is not None and self._pose() is not None
+                and time.monotonic() >= self._plan_retry_at):
+            self._plan_retry_at = time.monotonic() + 1.0     # 失败也最多 1Hz 重试
+            ok, message = self.cmd_plan()
+            if ok:
+                self.get_logger().info(f'延迟自动规划完成（选区/方案已生效）: {message}')
         if self.box.box is None and self.map is not None and self._pose() is not None:
             i = self.map.info
             bounds = (i.origin.position.x, i.origin.position.y,

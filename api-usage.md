@@ -1276,15 +1276,38 @@ Content-Type: application/json
 | `turn_speed` | number | 转向速度 |
 | `disc_start_delay` | number | 磨盘预热延时（秒，0~60，默认 5；0=启磨盘后立即移动）。「开始作业」先启磨盘、延时这么久后才让车动 |
 
-### 11.9 POST `/path/set-variant` —— 路径方案
+### 11.9 路径方案（4 个接口）
+
+覆盖规划已改为轻量几何规划（2026-12-14）：以框选边框为第一道作业线依次推进，
+纯几何毫秒级，不再对每张图做栅格腐蚀/连通域/A*。方案共 24 项（元数据与规划内核同源）：
+
+| 接口 | 方法 | 路径 | 说明 |
+|---|---|---|---|
+| 方案列表 | GET | `/path/variants` | 返回 24 项元数据（`variants` + `count`），每项含 `name`/`family`/`direction`/`start_corner`/`recommended`/`implemented` |
+| 方案详情 | GET | `/path/variant-info?variant=N` | 单个方案元数据 |
+| 选择方案 | POST | `/path/set-variant` | 见下 |
+| 下一方案 | POST | `/path/next-variant` | 当前生效方案 +1 取模 24，保留 edge_sweep |
 
 - 函数：`setPathVariant(variant, edgeSweep)`
-- 请求体：
+- `set-variant` 请求体：
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `variant` | number | 是 | 后端取值 0~23 |
 | `edge_sweep` | boolean | 否 | 贴边补扫 |
+
+**方案语义**：`variant % 4` = 起点角（0 左下 / 1 右下 / 2 右上 / 3 左上），
+`variant // 4` 决定几何族与方向（0~7 弓字、8~15 螺旋、16~23 错位光栅）。
+
+**本次实现范围（诚实标注）**：真正实现的是 **0~7 八种弓字**（4 起点角 × 横/纵）。
+8~23 会**降级到同起点角的弓字**生成，`variant-info`/`variants` 的 `implemented=false`
+即表示该项未原生实现，规划结果 `stats.degraded_from` 也会标注来源。App 可据此提示用户。
+作业进行中（`running`/`paused`）切换方案会被 coverage_node 拒绝，以 WS 回显的
+`path_variant` 真实值为准。
+
+**生效回执**：coverage_node 把实际生效方案发布到 `/coverage/variant_applied`（latched JSON），
+WS 状态帧的 `path_variant` / `grinder.path_variant` / `grinder.full_path_variant` /
+`grinder.edge_sweep` 均读此回执，不再硬编码。
 
 ### 11.10 PUT `/config/params/grinder_1_3_2` —— 研磨压力
 

@@ -35,7 +35,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import Bool, Empty, Float32, Int16, String
+from std_msgs.msg import Bool, Empty, Float32, Int16, Int32, String
 from std_srvs.srv import Trigger
 
 from rs_interfaces.msg import ChassisState, LocalizationStatus, MissionState
@@ -56,6 +56,10 @@ TOPIC_SELECTED_REGION_POINTS = '/selected_region_points'
 TOPIC_JOB_STATE = '/job_state'
 TOPIC_SEGMENT_PROGRESS = '/segment_progress'
 TOPIC_JOB_SEG_RANGE = '/job_seg_range'
+# 路径方案切换/回执（与 coverage_node 同名常量一致）。
+TOPIC_PATH_VARIANT = '/path_variant'
+TOPIC_EDGE_SWEEP = '/edge_sweep'
+TOPIC_VARIANT_APPLIED = '/coverage/variant_applied'
 
 
 def _double_param(name: str, value: float) -> Parameter:
@@ -95,6 +99,8 @@ class AppBridgeNode(Node):
             # /job_state 是 latched，节点重启后新连的订阅者也能立刻拿到当前值。
             (String, TOPIC_SEGMENT_PROGRESS, 10),
             (String, TOPIC_JOB_STATE, _LATCHED),
+            # coverage_node 的生效回执（latched JSON）：WS/接口读真实方案值而非硬编码。
+            (String, TOPIC_VARIANT_APPLIED, _LATCHED),
             (String, 'localization/state', _LATCHED),
             (Bool, 'localization/ready', _LATCHED),
             (LocalizationStatus, 'localization/status', _LATCHED),
@@ -148,6 +154,9 @@ class AppBridgeNode(Node):
         # App「开始作业」确认框指定的起止段：coverage_node 订阅绝对话题 /job_seg_range，
         # 在下一次 coverage/start 时一次性消费（见 coverage_node._on_seg_range / cmd_start）。
         self.job_seg_range_pub = self.create_publisher(String, TOPIC_JOB_SEG_RANGE, 10)
+        # 路径方案切换：App POST /path/set-variant 后由这两个话题下发到 coverage_node。
+        self.path_variant_pub = self.create_publisher(Int32, TOPIC_PATH_VARIANT, _LATCHED)
+        self.edge_sweep_pub = self.create_publisher(Bool, TOPIC_EDGE_SWEEP, _LATCHED)
 
         # ---- 服务客户端 ----
         self._trigger_clients: dict[str, Any] = {'save_map': self.create_client(Trigger, 'save_map')}
@@ -326,6 +335,36 @@ class AppBridgeNode(Node):
         """下发 App 选定的作业段范围；coverage_node 在下一次 coverage/start 时消费。"""
         self.job_seg_range_pub.publish(
             String(data=json.dumps({'from': int(seg_from), 'to': int(seg_to)})))
+
+    # ------------------------------------------------------------------ 路径方案（24 variant）
+    def set_path_variant(self, variant: int, edge_sweep: bool | None = None) -> tuple[bool, str, dict]:
+        """发布路径方案切换指令，返回 (ok, message, applied)。
+
+        coverage_node 收到 /path_variant 后用当前选区重新规划；是否真的生效由
+        /coverage/variant_applied（latched）回执体现。作业进行中 coverage_node 会
+        拒绝切换（话题单向，这里无法同步得知），以 WS 回显的真实方案为准。
+        """
+        v = int(variant) % 24
+        self.path_variant_pub.publish(Int32(data=v))
+        if edge_sweep is not None:
+            self.edge_sweep_pub.publish(Bool(data=bool(edge_sweep)))
+        applied = {'variant': v}
+        if edge_sweep is not None:
+            applied['edge_sweep'] = bool(edge_sweep)
+        return True, f'path variant {v} applied', applied
+
+    def applied_variant(self) -> dict:
+        """读 coverage_node 的生效回执；无回执时回退默认值 variant=0/edge_sweep=False。"""
+        entry = self.get_latest(TOPIC_VARIANT_APPLIED, max_age=None)
+        if entry is None:
+            return {'variant': 0, 'edge_sweep': False, 'available': False}
+        try:
+            data = json.loads(getattr(entry[0], 'data', '{}') or '{}')
+            return {'variant': int(data.get('variant', 0)) % 24,
+                    'edge_sweep': bool(data.get('edge_sweep', False)),
+                    'available': True}
+        except (ValueError, TypeError):
+            return {'variant': 0, 'edge_sweep': False, 'available': False}
 
     # ------------------------------------------------------------------ services
     def _trigger_client(self, service_name: str):

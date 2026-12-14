@@ -107,6 +107,12 @@ def _build_status() -> dict:
     conf = float(loc.get('confidence', 0.0) or 0.0)
     job_state, segment_progress = _job_snapshot()
     cov = getattr(_latest('coverage/state', max_age=None), 'data', '') or ''
+    # 路径方案真实值：读 coverage_node 的 /coverage/variant_applied 回执，
+    # 不再硬编码 1（否则 App 方案高亮与实际规划对不上号）。getattr 兜底兼容测试桩。
+    _applied_variant = getattr(ros_bridge.node, 'applied_variant',
+                               lambda: {'variant': 0, 'edge_sweep': False})()
+    _variant = int(_applied_variant['variant'])
+    _edge_sweep = bool(_applied_variant['edge_sweep'])
     mode = getattr(_latest('robot_mode'), 'data', '') or ''
     # 与参考实现 robot_state.begin_job() 同口径：作业期间顶层模式进 JOB，
     # App 状态栏不再显示"空闲"，手动/建图入口的门禁也跟着收紧。
@@ -200,7 +206,7 @@ def _build_status() -> dict:
             'cmd': vfd_state['cmd'], 'status': 'running' if vfd_running else 'stopped',
         },
         'wheel_rpm': [float(_num('grinder/left_speed')), float(_num('grinder/right_speed'))],
-        'path_variant': 1,
+        'path_variant': _variant,
         'segment_progress': segment_progress,
         'job_state': job_state,
         'resume_pending': False,
@@ -210,7 +216,7 @@ def _build_status() -> dict:
         'ndt_confidence': {'raw_score': round(conf, 3), 'confidence_percent': round(conf, 1),
                            'start_navigation_allowed': loc_ok},
         'grinder': {
-            'path_variant': 1, 'edge_sweep': False,
+            'path_variant': _variant, 'edge_sweep': _edge_sweep,
             # 作业速度/宽度回显 App 最近一次成功下发的 /working/params（默认 0.03/0.10）；
             # 旧版写死 0.0 会让 App 速度滑杆一进页面就归零。
             'working_width': _working['working_width'], 'robot_width': _working['robot_width'],
@@ -222,7 +228,7 @@ def _build_status() -> dict:
             'segment_progress': segment_progress, 'job_state': job_state, 'resume_pending': False,
             'ndt_confidence_raw': round(conf, 3), 'ndt_confidence_percent': round(conf, 1),
             'start_navigation_allowed': loc_ok,
-            'full_path_pts': full_path_pts, 'full_path_variant': 1, 'segment_labels': [],
+            'full_path_pts': full_path_pts, 'full_path_variant': _variant, 'segment_labels': [],
             'region_polygon': region_polygon,
             'vfd_status': '', 'head_lift_state': 0, 'grinder_runtime_min': 0.0,
             'grinder_wear_pct': 0.0, 'pressure_level': 0, 'current_pressure': 0.0,

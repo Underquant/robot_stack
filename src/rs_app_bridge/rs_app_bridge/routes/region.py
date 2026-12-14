@@ -55,6 +55,33 @@ from .. import job_control
 from ..response import err_result, ok_result
 from ..ros_bridge import ros_bridge
 
+# 方案元数据从 rs_navigation 规划内核读取，保证 App 列表与实际规划器同源（24 项，
+# 含本次实现标记 implemented）。rs_app_bridge 与 rs_navigation 同在工作区可直接 import；
+# 脱离 ROS 工作区的单测里退回本地最小副本，只影响元数据展示、不影响规划。
+try:
+    from rs_navigation.planning import all_variants, variant_metadata
+except ImportError:  # pragma: no cover - 仅在脱离工作区的单测里触发
+    _CORNERS = ('左下', '右下', '右上', '左上')
+    _FAMILIES = (('boustrophedon', 'horizontal'), ('boustrophedon', 'vertical'),
+                 ('spiral', 'outer_to_inner'), ('spiral', 'inner_to_outer'),
+                 ('staggered', 'horizontal'), ('staggered', 'vertical'))
+    _NAMES = ('横向弓字', '纵向弓字', '外圈→内圈螺旋', '内圈→外圈螺旋',
+              '横向错位光栅', '纵向错位光栅')
+
+    def _local_meta(v):
+        fam, direction = _FAMILIES[(v // 4) % 6]
+        corner = v % 4
+        return {'variant': v, 'name': f'{_CORNERS[corner]}·{_NAMES[(v // 4) % 6]}',
+                'family': fam, 'direction': direction, 'start_corner': corner,
+                'start_corner_name': _CORNERS[corner], 'recommended': v in (0, 2, 8, 16),
+                'supports_edge_sweep': True, 'implemented': v < 8}
+
+    def variant_metadata(v):
+        return _local_meta(int(v) % 24)
+
+    def all_variants():
+        return [_local_meta(v) for v in range(24)]
+
 router = APIRouter(prefix='/api/v1')
 
 
@@ -243,9 +270,52 @@ async def servo_mode(data: dict):
 
 @router.get('/path/variants')
 async def path_variants():
-    return err_result('coverage_node 的路径方案是算法自动求解（弓字形覆盖规划，'
-                      '见 CoveragePlanner），不是预置的"方案列表"可供选择；'
-                      '没有对应的多方案数据源，本接口不提供假数据。')
+    """方案列表（24 项）。与 rs_navigation.planning 同源；implemented 标记本次
+    真正实现的 8 种弓字，其余会降级到同起点角弓字（App 可据此提示）。"""
+    return ok_result({'variants': all_variants(), 'count': 24})
+
+
+@router.get('/path/variant-info')
+async def variant_info(variant: int = 0):
+    if not (0 <= int(variant) <= 23):
+        return err_result('variant 必须在 0~23')
+    return ok_result(variant_metadata(variant))
+
+
+@router.post('/path/set-variant')
+async def set_variant(data: dict = Body(default={})):
+    """选择路径方案：{"variant": 0~23（必填）, "edge_sweep": bool（可选）}。
+
+    bridge 发布 /path_variant、/edge_sweep → coverage_node 用当前选区重新规划并
+    广播 /coverage/variant_applied；作业进行中 coverage_node 会拒绝，以 WS 回显的
+    path_variant 为准。
+    """
+    if 'variant' not in data:
+        return err_result('缺少必填字段 variant')
+    try:
+        variant = int(data['variant'])
+    except (TypeError, ValueError):
+        return err_result('variant 必须是 0~23 的整数')
+    if not (0 <= variant <= 23):
+        return err_result('variant 必须在 0~23')
+    edge_sweep = data.get('edge_sweep')
+    if edge_sweep is not None and not isinstance(edge_sweep, bool):
+        return err_result('edge_sweep 必须是 boolean')
+    ok, message, applied = ros_bridge.node.set_path_variant(variant, edge_sweep)
+    if ok:
+        return ok_result(applied, message=message)
+    return err_result(message)
+
+
+@router.post('/path/next-variant')
+async def next_variant():
+    """切到下一个方案（当前生效方案 +1，取模 24），保留 edge_sweep 设置。"""
+    applied = ros_bridge.node.applied_variant()
+    next_v = (int(applied['variant']) + 1) % 24
+    ok, message, applied = ros_bridge.node.set_path_variant(next_v, applied['edge_sweep'])
+    if ok:
+        return ok_result(applied, message=message)
+    return err_result(message)
 
 
 @router.get('/segment_progress')
