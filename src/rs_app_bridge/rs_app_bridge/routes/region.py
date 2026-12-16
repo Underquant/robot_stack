@@ -151,16 +151,65 @@ def _current_job_state(node):
 
 @router.get('/region/current')
 async def current_region():
+    """当前作业快照 —— App 打开「开始作业」弹窗/恢复 UI 时读（对齐 robotcontroller
+    `GET /region/current` → `robot_state.get_grinder_snapshot()`）。
+
+    关键（2026-12-15 现场）：App 的「当前还没有作业路径，开始后将执行整条路径」提示
+    就是读本接口的 `full_path_pts` 判空的。此前这里只返回状态/进度 5 个字段，
+    api-usage.md §11.1 承诺的 `full_path_pts`/`region_polygon`/`segment_labels`/
+    `path_variant` 等全缺 —— 即便 coverage_node 已规划好路径，App 弹窗仍认为无路径。
+    路径/选区/方案都读 latched 缓存（max_age=None）：规划完成到用户点开弹窗常隔几分钟，
+    按 5s 时效读会拿到空值，与 WS 状态帧（ws.py _build_status）保持同一口径。
+    """
     node = ros_bridge.node
     state = node.get_latest('coverage/state', max_age=None)
     active = node.get_latest('coverage/active', max_age=None)
     progress = node.get_latest('segment_progress', max_age=None)
+    total = node.get_latest('segment_total', max_age=None)
+
+    # 路径点 / 选区 / 生效方案：全部走 latched 读取，规划完几分钟也能读到。
+    # 每项独立 try：ROS 未启动或测试桩缺方法时安全降级为默认值，不能让整个接口 500。
+    try:
+        full_path_pts = node.full_path_points()
+    except Exception:
+        full_path_pts = []
+    try:
+        region_polygon = node.selected_region()
+    except Exception:
+        region_polygon = []
+    try:
+        applied = node.applied_variant()
+    except Exception:
+        applied = {'variant': 0, 'edge_sweep': False}
+    try:
+        from .working import get_working_state
+        working = get_working_state()
+    except Exception:
+        working = {}
+
     return ok_result({
         'state': state[0].data if state else None,
         'active': bool(active[0].data) if active else False,
         # job_state: idle/ready/running/paused —— segment_planner 对齐的作业状态，见本文件顶部说明
         'job_state': _current_job_state(node),
         'segment_progress': (getattr(progress[0], 'data', '') if progress else '') or '',
+        # 规划完成即上报（latched）：App「开始作业」弹窗的「总段数」，seg_from/seg_to 的取值范围
+        'segment_total': max(0, int(getattr(total[0], 'data', 0) or 0)) if total else 0,
+        # —— 以下为 App 恢复 UI / 绘制路径图层所需，缺任一都会让弹窗判"无路径" ——
+        'full_path_pts': full_path_pts,
+        'full_path_variant': int(applied.get('variant', 0) or 0),
+        'region_polygon': region_polygon,
+        'selected_points_count': len(region_polygon),
+        # coverage_node 目前不发段标签话题（WS 帧里也是 []），如实给空，不假装。
+        'segment_labels': [],
+        'path_variant': int(applied.get('variant', 0) or 0),
+        'edge_sweep': bool(applied.get('edge_sweep', False)),
+        'working_width': working.get('working_width', 0.5),
+        'robot_width': working.get('robot_width', 2.5),
+        # 后端占位字段（coverage_node 无运行时话题）：与 WS 帧同口径，避免两通道打架。
+        'obstacle_mode': 'stop',
+        'servo_mode': 'manual',
+        'region_stats': {},
     })
 
 

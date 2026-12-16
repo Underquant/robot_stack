@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 @pytest.fixture()
 def working_fixture(monkeypatch):
-    sent = {'v': [], 'w': []}
+    sent = {'v': [], 'w': [], 'width': []}
     node = types.SimpleNamespace(
         get_latest=lambda *_args, **_kwargs: None,
         nav_status=lambda: {},
@@ -29,6 +29,9 @@ def working_fixture(monkeypatch):
         selected_region=lambda: [],
         publish_work_speed=lambda v: sent['v'].append(v),
         publish_work_turn_speed=lambda w: sent['w'].append(w),
+        publish_working_width=lambda width: sent['width'].append(width),
+        applied_variant=lambda: {'variant': 3, 'edge_sweep': True, 'available': True},
+        set_path_variant=lambda v, es=None: sent.setdefault('variant', []).append((v, es)) or (True, 'ok', {'variant': v, 'edge_sweep': es}),
         force_work_speed=lambda v=None, w=None: sent.setdefault('force', []).append((v, w)) or (sent.get('force_ok', True), 'ok'),
     )
     monkeypatch.setitem(sys.modules, 'rs_app_bridge.ros_bridge',
@@ -98,3 +101,31 @@ def test_working_params_force_failure_reports_error(working_fixture):
     assert '强制下发' in r.json()['message']
     assert working.get_working_state()['work_speed'] == 0.03
     assert ws._build_status()['grinder']['work_speed'] == 0.03
+
+
+def test_working_params_publishes_width(working_fixture):
+    """App working_width 必须发布到 /working_width（2026-12-15：此前只记状态不发话题，
+    规划一直用 yaml 默认 1.55，App 设的 0.50 无效）。部分更新：只带宽度时不碰速度。
+    """
+    c, sent, working, ws = working_fixture
+    r = c.post('/api/v1/working/params', json={'working_width': 0.5})
+    assert r.json()['status'] == 'success'
+    assert sent['width'] == [0.5]
+    assert sent['v'] == [] and sent['w'] == [] and sent.get('force', []) == []
+    assert working.get_working_state()['working_width'] == 0.5
+
+    # 非法宽度拒绝且不发布
+    r = c.post('/api/v1/working/params', json={'working_width': 99})
+    assert r.json()['status'] == 'error'
+    assert sent['width'] == [0.5]
+
+
+def test_working_params_accepts_edge_sweep(working_fixture):
+    """部分 App 版本把贴边开关放在作业参数里，必须和 /path/set-variant 一样生效。"""
+    c, sent, working, ws = working_fixture
+    r = c.post('/api/v1/working/params', json={'edge_sweep': False})
+    assert r.json()['status'] == 'success'
+    # 保留当前生效方案(3)，只改贴边开关；不能把方案悄悄重置成 0
+    assert sent['variant'] == [(3, False)]
+    assert working.get_working_state()['edge_sweep'] is False
+

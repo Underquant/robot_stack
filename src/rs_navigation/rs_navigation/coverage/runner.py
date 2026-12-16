@@ -26,7 +26,8 @@ IDLE, RUNNING, DONE, FAILED = 'IDLE', 'RUNNING', 'DONE', 'FAILED'
 
 
 class CoverageRunner:
-    def __init__(self, steps, find_rejoin, max_retries=2, max_skips=3, min_turn=0.03, idx=0, idx_to=-1):
+    def __init__(self, steps, find_rejoin, max_retries=2, max_skips=3, min_turn=0.03,
+                 idx=0, idx_to=-1, approach=None):
         self.steps = list(steps)
         self.find_rejoin = find_rejoin          # (a, b) -> 回归点 or None
         self.max_retries, self.max_skips, self.min_turn = max_retries, max_skips, min_turn
@@ -34,6 +35,14 @@ class CoverageRunner:
         # idx_to: 本次作业要跑到的最后一个 step 索引(绝对、闭区间); <0 = 无限制(跑到末尾)。
         # 对齐 segment_planner 的 /job_seg_range(from/to) 语义: 起始 step 用 idx 直接设, 这里只管终点。
         self.idx_to = idx_to if idx_to < 0 else max(self.idx, min(int(idx_to), len(self.steps) - 1))
+        # 进段（对齐 segment_planner._plan_approach_to）：从中间段起步时，先让全局规划器
+        # 把车从当前位置送到该段起点，再开始作业——否则执行端只有第 N 段那条直线，
+        # 会从当前位置直接斜插上线，横穿未磨区。approach=(goal_xy, heading)；None=不进段。
+        # 进段动作独立于 step 队列：不推进 idx、不参与重试/跳过计数。
+        self.approach = approach
+        self.approach_active = False
+        self.approach_queue = []
+        self._approach_inflight = False          # 当前下发的动作属于进段（含其展开的 turn/line）
         self.queue = []                         # 当前步骤展开后的动作
         self.current = None
         self.retries = 0
@@ -74,6 +83,26 @@ class CoverageRunner:
 
     def next_action(self, yaw_now=None):
         while self.status == RUNNING:
+            # 进段优先：先发 plan[approach] 让全局规划器算「当前位置 → 新起点」，
+            # 返回的折线展开到独立队列走完，全程不推进 idx（进段不是作业 step）。
+            if self.approach is not None or self.approach_queue:
+                if self.approach_queue:
+                    act = self.approach_queue.pop(0)
+                    if act[0] == 'turn' and yaw_now is not None and abs(_wrap(act[1] - yaw_now)) < self.min_turn:
+                        if not self.approach_queue:
+                            self.approach = None
+                        continue
+                    self.current = act
+                    self._approach_inflight = True
+                    return act
+                if not self.approach_active:
+                    self.approach_active = True
+                    self.current = ('plan', self.approach[0], self.approach[1], 'approach')
+                    self._approach_inflight = True
+                    return self.current
+                # approach_active 但队列空 = 上一条进段动作刚走完，转入正常作业
+                self.approach = None
+            self._approach_inflight = False
             if not self.queue:
                 if self.idx > self._limit():
                     self.status = DONE
@@ -103,6 +132,21 @@ class CoverageRunner:
         act = self.current
         self.current = None
         if act is None:
+            return
+        # 进段结果：成功→折线展开进独立队列（不推进 idx）；失败→放弃进段继续作业，
+        # 避免一次规划失败把整个作业卡死（现场 Nav2 短暂不可用时可自恢复）。
+        if self._approach_inflight:
+            self._approach_inflight = False
+            if act[0] == 'plan':
+                if ok and path is not None:
+                    self.approach_queue = self._path_actions(path, None)
+                    log.info('CoverageRunner approach OK, %d action(s) to segment start',
+                             len(self.approach_queue))
+                else:
+                    log.warning('CoverageRunner approach failed, continue at step %d without approach',
+                                self.idx)
+            if not self.approach_queue:
+                self.approach = None
             return
         if ok:
             log.debug('CoverageRunner action %s OK (step %d)', act[0], self.idx)

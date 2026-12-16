@@ -11,6 +11,8 @@
 
 命令（std_srvs/Trigger）：/coverage/confirm_region /start /pause /stop /next_start_corner /clear_region
 话题：/coverage/start|pause|stop (Empty)；/coverage/state (String, latched)；/coverage/active (Bool, latched)
+分段协议：/segment_progress (String "N/M 已完成X%", M=末段号)、/segment_total (Int32, latched, 总段数)、
+/job_state (String, latched)、/job_seg_range (String JSON, App 起止段)
 """
 import json
 import math
@@ -34,7 +36,7 @@ from visualization_msgs.msg import MarkerArray
 
 from ..control import BLOCKED, DONE, LateralParams, MotionParams, SegmentController
 from ..coverage import CheckpointStore, CoveragePlanner, CoverageRunner, Params
-from ..planning import order_region_points, plan_variant
+from ..planning import order_region_points, plan_variant, seg_range_to_steps
 from ..fusion import PoseFusion
 from ..geometry import GridView, find_rejoin, simplify_path
 from .region_box import RegionBox
@@ -43,13 +45,43 @@ from .viz import path_msg, plan_markers
 
 IDLE, PLANNED, RUNNING, PAUSED, DONE_S, FAILED = 'IDLE', 'PLANNED', 'RUNNING', 'PAUSED', 'DONE', 'FAILED'
 
+
+def _dilate_mask(mask: np.ndarray, radius_cells: int) -> np.ndarray:
+    """圆盘膨胀障碍掩码（numpy 位移叠加，无 cv2 依赖）。radius_cells<=0 时原样返回。
+
+    供轻量 variant 规划的阶段2避障使用：膨胀后「不穿障」等价于「磨盘离真障碍留了
+    安全余量」。圆盘而非方形，避免 45° 方向过度膨胀封死窄通道。
+    """
+    r = int(radius_cells)
+    if r <= 0:
+        return mask
+    h, w = mask.shape
+    out = np.zeros_like(mask)
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+    for dy, dx in zip(yy.ravel(), xx.ravel()):
+        if dy * dy + dx * dx > r * r:
+            continue
+        # 把 mask 平移 (dy, dx) 叠加到 out，边界外当空
+        ys = slice(max(0, dy), min(h, h + dy))
+        xs = slice(max(0, dx), min(w, w + dx))
+        ys_src = slice(max(0, -dy), min(h, h - dy))
+        xs_src = slice(max(0, -dx), min(w, w - dx))
+        out[ys, xs] |= mask[ys_src, xs_src]
+    return out
+
+
 # 分段进度/作业状态话题 —— 移植自 robot_actions/segment_planner.py 对 App 的接口面，
 # 话题名与消息格式与之对齐，方便 App/桥接层复用旧协议解析逻辑。
-# /segment_progress: std_msgs/String "{idx}/{total} 已完成{pct}%"（分母为 CoveragePlanner 的 step 总数）
+# /segment_progress: std_msgs/String "{idx}/{total} 已完成{pct}%"（分母为作业段数-1，与参考项目
+#                    segment_planner 的「末段号」口径一致，App 据此算总段数与剩余段数）
+# /segment_total:    std_msgs/Int32 (TRANSIENT_LOCAL) 规划完成后的总段数（= 作业行数）。
+#                    2026-12-15 App「开始作业」弹窗「总段数」显示 "--"：此前规划完成后
+#                    没有任何话题把段数发给 App，进度话题又要等 start 才发，App 无从得知。
 # /job_state:        std_msgs/String (TRANSIENT_LOCAL) idle/ready/running/paused —— 与 coverage/state
 #                    的 IDLE/PLANNED/RUNNING/PAUSED/DONE/FAILED 不是同一套值域，这里做一次语义映射
 # /job_seg_range:    std_msgs/String JSON {"from": N, "to": M}；to<0 = 到末尾（对齐 job_seg_range 协议）
 TOPIC_SEGMENT_PROGRESS = '/segment_progress'
+TOPIC_SEGMENT_TOTAL = '/segment_total'
 TOPIC_JOB_STATE = '/job_state'
 TOPIC_JOB_SEG_RANGE = '/job_seg_range'
 # App 框选的带朝向矩形（4 顶点 JSON）。必须用绝对路径：bridge 发布端也是
@@ -63,6 +95,8 @@ TOPIC_EDGE_SWEEP = '/edge_sweep'
 # 方案生效回执：本节点不回发 /path_variant（避免自环），而是把「已应用的方案」
 # 发布到独立 latched 话题供 bridge/WS 读取真实值。
 TOPIC_VARIANT_APPLIED = '/coverage/variant_applied'
+# App 工作宽度（latched Float32）：App /working/params 的 working_width 覆盖 plan.clean_width。
+TOPIC_WORKING_WIDTH = '/working_width'
 _JOB_STATE_MAP = {IDLE: 'idle', PLANNED: 'ready', RUNNING: 'running', PAUSED: 'paused',
                   DONE_S: 'idle', FAILED: 'idle'}
 
@@ -114,8 +148,19 @@ class CoverageNode(Node):
             self.declare_parameter(k, v)
         # variant 规划参数（名字带点，单独声明）。use_variant_planner=False 时退回旧
         # CoveragePlanner 作对照/回滚；默认 True 走轻量几何规划解决「规划慢」。
-        for k, v in (('plan.variant', 0), ('plan.edge_sweep', False),
-                     ('plan.use_variant_planner', True)):
+        # avoid_obstacles=True（阶段2）：只对被挡的作业行做矩形侧边绕行；现场若绕行
+        # 有问题可 ros2 param set 关闭，退回纯几何全覆盖（执行层 Nav2 仍会兜底）。
+        for k, v in (('plan.variant', 0), ('plan.edge_sweep', True),
+                     ('plan.use_variant_planner', True),
+                     ('plan.avoid_obstacles', True), ('plan.lethal_cost', 90),
+                     # unknown 默认自由：激光地图大片 -1 不当障碍，否则膨胀后糊死整框
+                     # （2026-12-15 现场"不能识别障碍"）；avoid_dilate=膨胀半径占工作宽
+                     # 比例（0.5=半个工作宽，0=不膨胀），可按现场调。
+                     # 名字不能叫 plan.unknown_is_free——Params dataclass 已声明同名参数。
+                     ('plan.avoid_unknown_obstacle', False), ('plan.avoid_dilate', 0.5),
+                     # 预览 PNG：matplotlib 首次 import+渲染约 2.5s，曾把 cmd_plan 整体
+                     # 拖到秒级（现场"规划慢"的真因之一）。默认关，App 有自己的路径显示。
+                     ('plan.preview_render', False)):
             self.declare_parameter(k, v)
         self.add_on_set_parameters_callback(self._on_params)
         g = self._g
@@ -127,6 +172,7 @@ class CoverageNode(Node):
         # speed_manager / /speed/current 回退已删除，避免任何外部限速模块改写控制指令。
         self.app_v = None                     # App 直行速度 m/s（/work_speed）
         self.app_w = None                     # App 旋转角速度 rad/s（/work_turn_speed）
+        self.app_clean_width = None           # App 工作宽度 m（/working_width）；None=用 yaml 默认
         self.fusion = PoseFusion(global_weight=self.get_parameter('fusion_global_weight').value)
         self.ctrl = SegmentController(self._motion_params())
         self.map = self.costmap = None
@@ -178,6 +224,7 @@ class CoverageNode(Node):
         # 必须 latched：节点晚启动时也要拿到 App 已下发的速度，而不是回退到 yaml 默认值。
         self.create_subscription(Float32, '/work_speed', self._on_app_speed, latched)
         self.create_subscription(Float32, '/work_turn_speed', self._on_app_turn_speed, latched)
+        self.create_subscription(Float32, TOPIC_WORKING_WIDTH, self._on_app_width, latched)
         for name, fn in (('start', self.cmd_start), ('pause', self.cmd_pause), ('stop', self.cmd_stop)):
             self.create_subscription(Empty, f'coverage/{name}', lambda _m, fn=fn: self._log(*fn()), 1)
         for name, fn in (('confirm_region', self.cmd_plan), ('start', self.cmd_start), ('pause', self.cmd_pause),
@@ -197,6 +244,9 @@ class CoverageNode(Node):
         # —— segment_planner 对齐的三个话题：进度(非 latched，频率低、不需要新订阅者补读历史)、
         # 作业状态(latched，语义与行为同 coverage/state)、段范围订阅(App“确定开始”对话框指定起止段)
         self.segment_progress_pub = self.create_publisher(String, TOPIC_SEGMENT_PROGRESS, 10)
+        # 总段数必须 latched：规划只在 confirm/plan 时发一次，App 的「开始作业」
+        # 对话框可能在几秒后才打开，非 latched 会错过唯一一帧、永远显示 "--"。
+        self.segment_total_pub = self.create_publisher(Int32, TOPIC_SEGMENT_TOTAL, latched)
         self.job_state_pub = self.create_publisher(String, TOPIC_JOB_STATE, latched)
         # 方案生效回执（独立话题，不回发 /path_variant 以免自环）
         self.variant_applied_pub = self.create_publisher(String, TOPIC_VARIANT_APPLIED, latched)
@@ -216,6 +266,12 @@ class CoverageNode(Node):
         self.create_timer(1.0 / g('rate'), self._control_tick)
         self.create_timer(0.5, self._slow_tick)
         self._try_restore_checkpoint()
+        # 启动即发布一次生效方案回执（latched）：bridge/App 的 path_variant 权威来源就是
+        # 这个话题，此前只在 /path_variant 话题切换时才发。节点重启或 bridge 后于 coverage
+        # 启动时读不到回执，applied_variant() 回退硬编码 0 → WS 与 /region/current 永远报 0，
+        # App 的当前方案高亮/下次下发都锁死在 0（2026-12-15 实车日志：所有 variant=0）。
+        # 这里补一次初始值（取自 plan.variant/plan.edge_sweep），让权威值从启动起就可读。
+        self._publish_variant_applied()
         self.get_logger().info('coverage ready')
 
     # ================================================================== helpers
@@ -366,6 +422,32 @@ class CoverageNode(Node):
         else:
             self.get_logger().warn(f'ignore invalid /work_turn_speed={m.data} (expect 0<w<=1.0 rad/s)')
 
+    def _on_app_width(self, m):
+        """App 工作宽度 /working_width（m）。非法值忽略；改变后若有选区则触发重规划。
+
+        此前宽度只记在 bridge 状态里、不发布话题，规划始终用 yaml 的 1.55，
+        App 设 0.50 无效（2026-12-15 现场反馈）。现在 latched 话题下发真值，
+        用 plan.clean_width 的合法量程 [0.02, 2.2] 校验（与 /working/params 一致）。
+        """
+        w = float(m.data)
+        if not (math.isfinite(w) and 0.02 <= w <= 2.2):
+            self.get_logger().warn(f'ignore invalid /working_width={m.data} (expect 0.02..2.2 m)')
+            return
+        if abs(w - (self.app_clean_width or 0.0)) < 1e-6:
+            return
+        self.app_clean_width = w
+        self.get_logger().info(f'app working width -> {w:.3f} m')
+        if self.state not in (RUNNING, PAUSED) and \
+           (self.region is not None or self.oriented_region_points is not None):
+            ok, message = self.cmd_plan()
+            if not ok:
+                self.get_logger().warning(f'宽度切换后重规划暂未成功，保留宽度等待重试: {message}')
+
+    def _clean_width(self) -> float:
+        """规划有效工作宽度：App 下发值优先，否则 yaml plan.clean_width。"""
+        return float(self.app_clean_width) if self.app_clean_width is not None \
+            else float(self._g('plan.clean_width'))
+
     def _on_box(self, final):
         if final and self.state in (PLANNED, DONE_S, FAILED):
             self.plan = self.runner = self.region = None
@@ -457,11 +539,53 @@ class CoverageNode(Node):
                 # 顶点先环绕序归一，避免对角乱序把区域包围盒放大（路径越界）。
                 region_points = self.oriented_region_points if self.oriented_region_points is not None \
                     else list(RegionBox.corners(self.box.box))
+                # 阶段2避障：从 /map 提取障碍掩码。row 沿世界 +y（mask[row,col]，与
+                # variant_planner 口径一致）。occupied(>=lethal) 是真障碍；unknown(<0)
+                # 默认视为自由——现场反馈"不能识别障碍"的根因之一：激光地图大片
+                # unknown 曾被一律当障碍，膨胀后把整个框糊死、真障碍反而绕不出来。
+                # 需要保守时 ros2 param set plan.unknown_is_free false。
+                block_mask = None
+                m = self.map
+                if self._g('plan.avoid_obstacles') and m is not None:
+                    occ = np.asarray(m.data, dtype=np.int16).reshape(m.info.height, m.info.width)
+                    lethal = int(self._g('plan.lethal_cost'))
+                    block_mask = (occ >= lethal)
+                    if self._g('plan.avoid_unknown_obstacle'):
+                        block_mask = block_mask | (occ < 0)
+                    cell = 0
+                    if bool(block_mask.any()):
+                        # 膨胀半径按工作宽的一半；too-big 会把窄通道糊死，可用
+                        # plan.avoid_dilate 比例在线调（0=不膨胀）。
+                        dilate_m = self._clean_width() * 0.5 * float(self._g('plan.avoid_dilate'))
+                        cell = int(round(dilate_m / max(m.info.resolution, 1e-6)))
+                        block_mask = _dilate_mask(block_mask, cell)
+                    # 框内障碍格数：直接回答现场"障碍到底识别到没有"。只看全图
+                    # occupied 总数会误导——真障碍常常在框外，框内为 0 时规划当然
+                    # 一条直线扫过去（2026-12-15 用户 PGM 复现的核心疑问）。
+                    res_m = float(m.info.resolution)
+                    ox_m, oy_m = m.info.origin.position.x, m.info.origin.position.y
+                    xs_r = [float(p[0]) for p in region_points]
+                    ys_r = [float(p[1]) for p in region_points]
+                    c0 = max(0, int(math.floor((min(xs_r) - ox_m) / res_m)))
+                    c1 = min(m.info.width - 1, int(math.ceil((max(xs_r) - ox_m) / res_m)))
+                    r0 = max(0, int(math.floor((min(ys_r) - oy_m) / res_m)))
+                    r1 = min(m.info.height - 1, int(math.ceil((max(ys_r) - oy_m) / res_m)))
+                    in_region = int(block_mask[r0:r1 + 1, c0:c1 + 1].sum()) \
+                        if c1 >= c0 and r1 >= r0 else 0
+                    self.get_logger().info(
+                        f'避障掩码: occupied={int((occ >= lethal).sum())} cells, '
+                        f'框内障碍={in_region} cells, '
+                        f'unknown_as_obstacle={self._g("plan.avoid_unknown_obstacle")}, '
+                        f'膨胀={cell} cells')
                 plan = plan_variant(
                     order_region_points(region_points), variant=self.variant,
-                    working_width=float(self._g('plan.clean_width')),
+                    working_width=self._clean_width(),
                     overlap=float(self._g('plan.overlap')),
-                    edge_sweep=self.edge_sweep, robot_xy=robot)
+                    edge_sweep=self.edge_sweep, robot_xy=robot,
+                    block_mask=block_mask,
+                    map_origin=(m.info.origin.position.x, m.info.origin.position.y) if block_mask is not None else (0.0, 0.0),
+                    map_resolution=float(m.info.resolution) if block_mask is not None else 0.05,
+                    avoid_obstacles=block_mask is not None)
             else:
                 m = self.map
                 plan = CoveragePlanner(self._plan_params()).plan(
@@ -471,14 +595,30 @@ class CoverageNode(Node):
         except Exception as e:  # noqa: BLE001
             self.get_logger().error(f'cmd_plan: planning raised exception: {e!r}')
             return False, f'planning failed: {e}'
+        plan_dt = time.time() - t0
         self.plan, self.region, self.runner = plan, region, None
         self._applied_region_sig = self._region_sig()
         pts = [s.points for s in plan.steps if s.kind != 'turn']
         self.path_pub.publish(path_msg(self._header(), np.vstack(pts)) if pts else Path(header=self._header()))
         self._set_state(PLANNED)
-        self._render_preview()
-        self.get_logger().info(f'cmd_plan: planned {len(plan.steps)} steps in {time.time() - t0:.2f}s: {plan.stats}')
-        return True, f'planned in {time.time() - t0:.2f}s: {plan.stats}'
+        # 规划完成立刻上报总段数 + 0/N 进度（都 latched/发一次）：App 是在点
+        # 「开始作业」时才读这两个值，等到 cmd_start 才发就永远差一拍（弹窗
+        # 「总段数」显示 "--"）。段数口径 = 弓字作业行数，与 seg_from/seg_to 一致。
+        n_seg = self._segment_count()
+        self.segment_total_pub.publish(Int32(data=int(n_seg)))
+        self._publish_progress(force=True)
+        # 预览 PNG 默认关：matplotlib 首次 import+渲染约 2.5s，不该算进规划耗时。
+        # 需要调试图时 ros2 param set coverage plan.preview_render true。
+        preview_dt = 0.0
+        if self._g('plan.preview_render'):
+            pt0 = time.time()
+            self._render_preview()
+            preview_dt = time.time() - pt0
+        total_dt = time.time() - t0
+        self.get_logger().info(
+            f'cmd_plan: planned {len(plan.steps)} steps in {plan_dt:.3f}s '
+            f'(preview {preview_dt:.3f}s, total {total_dt:.3f}s): {plan.stats}')
+        return True, f'planned in {plan_dt:.3f}s: {plan.stats}'
 
     def cmd_plan_from_pose(self):
         """跨机无法在 RViz 拖框时的替代方案：不依赖 RegionBox 交互，直接以当前
@@ -613,16 +753,34 @@ class CoverageNode(Node):
         # 断点续作：plan 由 _try_restore_checkpoint 恢复时带着 idx/idx_to，首次 start 消费掉；
         # 之后一律从头跑（_resume_pending 只在恢复后、第一次 start 前为真）。
         idx, idx_to = (0, -1)
+        approach = None                              # (goal_xy, heading)；从中间作业行起步时先走过去
         if self._resume_pending:
             idx, idx_to = self._restore_idx, self._restore_idx_to
             self._resume_pending = False
             self.get_logger().info(f'续作：从断点 step {idx} 继续（范围至 {idx_to if idx_to >= 0 else "末尾"}）')
-        # /job_seg_range 的暂存值优先于断点（App 在确定开始对话框里重新指定了区间）
+        # /job_seg_range 的暂存值优先于断点（App 在确定开始对话框里重新指定了区间）。
+        # App 传的是「第 N 条作业行」(0-based)，要经作业行段表映射成 step 索引——
+        # 避障会把一条行拆成 sweep+绕行transit+sweep 三个 step，直接用行号当 step 会
+        # 从换行/半行起步。映射后若起点不在首行，再补一条「当前位置→该行起点」进段，
+        # 避免车斜插上线横穿未磨区（对齐 segment_planner._plan_approach_to）。
         if self._pending_seg_range is not None:
-            idx, idx_to = self._pending_seg_range
+            seg_from, seg_to = self._pending_seg_range
             self._pending_seg_range = None
+            idx, idx_to = seg_range_to_steps(self.plan, seg_from, seg_to)
+            if idx > 0:
+                first = next((s for s in self.plan.steps[idx:]
+                              if s.kind in ('sweep', 'lateral')), None)
+                if first is not None:
+                    approach = (tuple(float(v) for v in first.points[0]),
+                                float(first.heading))
+            n_seg = len(getattr(self.plan, 'segment_spans', []) or [])
+            self.get_logger().info(
+                f'段范围生效: 第{seg_from}段 ~ '
+                f'{"末尾" if seg_to < 0 else f"第{seg_to}段"}'
+                f'（共{n_seg}条作业行 → step {idx}~{idx_to if idx_to >= 0 else "末尾"}'
+                f'{"，先进段" if approach else ""}）')
         self.runner = CoverageRunner(self.plan.steps, self._rejoin, self._g('max_retries'), self._g('max_skips'),
-                                     idx=idx, idx_to=idx_to)
+                                     idx=idx, idx_to=idx_to, approach=approach)
         self._set_state(RUNNING)
         self._publish_progress(force=True)
         self.get_logger().info(f'cmd_start: started at step {idx} (range to '
@@ -661,6 +819,9 @@ class CoverageNode(Node):
         self._dr_stale_warned = False
         self._log_throttle.clear()
         self.path_pub.publish(Path(header=self._header()))
+        # 清区后同步清零总段数（latched 会覆盖规划时的旧值），否则 App 仍以为有待执行段。
+        self.segment_total_pub.publish(Int32(data=0))
+        self.segment_progress_pub.publish(String(data='0/0 已完成0%'))
         self._set_state(IDLE)
         self.ckpt.clear()
         self.get_logger().info('cmd_clear: region and plan cleared')
@@ -905,6 +1066,19 @@ class CoverageNode(Node):
         return find_rejoin(a, b, pose[:2] if pose else None, grid, self._g('rejoin_clear'))
 
     # ================================================================== segment_planner 对齐：进度/断点
+    def _segment_count(self) -> int:
+        """本次规划的总段数（一条弓字作业行 = 一段，避障拆步不增加段号）。
+
+        新 Plan 带 segment_spans；旧 CoveragePlanner 回退路径没有，退化为 step 数，
+        与 seg_range_to_steps 的兼容口径一致。
+        """
+        if self.plan is None:
+            return 0
+        spans = getattr(self.plan, 'segment_spans', None)
+        if spans:
+            return len(spans)
+        return int(self.plan.stats.get('segment_count', len(self.plan.steps)))
+
     def _publish_progress(self, force=False, done=False):
         """广播 /segment_progress（对齐 segment_planner 的 "N/M 已完成X%" 格式）。
 
@@ -914,11 +1088,26 @@ class CoverageNode(Node):
         """
         if self.runner is None and not force:
             return
-        total = max(1, len(self.plan.steps)) if self.plan is not None else 1
-        idx = total if done else (self.runner.idx if self.runner is not None else 0)
-        idx = min(idx, total)
-        pct = int(round(100 * idx / total))
-        self.segment_progress_pub.publish(String(data=f'{idx}/{total} 已完成{pct}%'))
+        # 分母口径对齐参考项目 segment_planner：是「末段号」= 总段数-1，不是 step 数。
+        # App 的 GrinderUtils.parseSegmentProgress 读 N/M 后算「剩余 M-N 段」，
+        # 用 step 数会把进度放大/错位（2026-12-15 弹窗总段数 "--" 的同源问题）。
+        n_seg = self._segment_count()
+        total = max(0, n_seg - 1)
+        step_idx = 0 if self.runner is None else self.runner.idx
+        cur = total if done else self._step_to_segment(step_idx)
+        cur = min(cur, total)
+        pct = 100 if done else int(round(100 * cur / total)) if total > 0 else 0
+        self.segment_progress_pub.publish(String(data=f'{cur}/{total} 已完成{pct}%'))
+
+    def _step_to_segment(self, step_idx: int) -> int:
+        """runner 的 step 索引 → App 段号（0-based 作业行）。"""
+        spans = getattr(self.plan, 'segment_spans', None) if self.plan is not None else None
+        if not spans:
+            return max(0, int(step_idx))
+        for seg, (lo, hi) in enumerate(spans):
+            if lo <= step_idx <= hi:
+                return seg
+        return len(spans) - 1
 
     def _plan_signature_for(self, region):
         """region + 影响 steps 结果的规划参数做个轻量签名，用于断点恢复前校验现场是否还对得上。

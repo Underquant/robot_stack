@@ -106,6 +106,10 @@ def _build_status() -> dict:
     loc_state = loc.get('state') or getattr(_latest('localization/state'), 'data', '') or ''
     conf = float(loc.get('confidence', 0.0) or 0.0)
     job_state, segment_progress = _job_snapshot()
+    # 总段数 latched、规划完只发一次，不能按 5s 时效读（App 点「开始作业」时
+    # 常已过去几十秒），否则弹窗「总段数」一直显示 "--"。
+    _total_msg = _latest('segment_total', max_age=None)
+    segment_total = max(0, int(getattr(_total_msg, 'data', 0) or 0))
     cov = getattr(_latest('coverage/state', max_age=None), 'data', '') or ''
     # 路径方案真实值：读 coverage_node 的 /coverage/variant_applied 回执，
     # 不再硬编码 1（否则 App 方案高亮与实际规划对不上号）。getattr 兜底兼容测试桩。
@@ -208,6 +212,7 @@ def _build_status() -> dict:
         'wheel_rpm': [float(_num('grinder/left_speed')), float(_num('grinder/right_speed'))],
         'path_variant': _variant,
         'segment_progress': segment_progress,
+        'segment_total': segment_total,
         'job_state': job_state,
         'resume_pending': False,
         'localization': {'state': _LOC_STATE.get(loc_state.upper(), 'unknown'),
@@ -225,7 +230,8 @@ def _build_status() -> dict:
             # 用 .get 兜底：进程内若注入了旧版工作状态的测试桩，不该因缺键 500。
             'disc_start_delay': _working.get('disc_start_delay', 5.0),
             'obstacle_mode': 'stop', 'servo_mode': 'manual',
-            'segment_progress': segment_progress, 'job_state': job_state, 'resume_pending': False,
+            'segment_progress': segment_progress, 'segment_total': segment_total,
+            'job_state': job_state, 'resume_pending': False,
             'ndt_confidence_raw': round(conf, 3), 'ndt_confidence_percent': round(conf, 1),
             'start_navigation_allowed': loc_ok,
             'full_path_pts': full_path_pts, 'full_path_variant': _variant, 'segment_labels': [],

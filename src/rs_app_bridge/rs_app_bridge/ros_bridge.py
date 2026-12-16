@@ -55,11 +55,17 @@ TOPIC_SELECTED_REGION_POINTS = '/selected_region_points'
 # 同样用绝对路径：任一侧被 launch 放进命名空间，相对名都会变成两个不同话题。
 TOPIC_JOB_STATE = '/job_state'
 TOPIC_SEGMENT_PROGRESS = '/segment_progress'
+# coverage_node 规划完成即发的总段数（latched）——App「开始作业」弹窗的「总段数」字段。
+TOPIC_SEGMENT_TOTAL = '/segment_total'
 TOPIC_JOB_SEG_RANGE = '/job_seg_range'
 # 路径方案切换/回执（与 coverage_node 同名常量一致）。
 TOPIC_PATH_VARIANT = '/path_variant'
 TOPIC_EDGE_SWEEP = '/edge_sweep'
 TOPIC_VARIANT_APPLIED = '/coverage/variant_applied'
+# App「作业参数」里的工作宽度：App /working/params 的 working_width 经此话题
+# 覆盖 coverage_node 的 plan.clean_width（与速度 /work_speed 同款 latched 话题，
+# 避免 coverage_node 晚启动时收不到、一直用 yaml 默认 1.55）。
+TOPIC_WORKING_WIDTH = '/working_width'
 
 
 def _double_param(name: str, value: float) -> Parameter:
@@ -81,6 +87,13 @@ class AppBridgeNode(Node):
         # App 的 MapManagerFragment.observeRegionPolygon 只认这个字段作为区域图层来源，
         # 写成空数组会把本地刚画的选区抹掉（原 bug），所以这里必须是权威且持久的。
         self._selected_region: list = []
+        # App 最近一次成功下发的方案/贴边（本进程内权威的"用户意图"）。
+        # coverage_node 拒绝切换（作业中）或尚未回执时，path_variant 回显用这里兜底，
+        # 不再回退硬编码 0 —— 否则 App 从 WS 读到 0，下次 set-variant 又发 0，
+        # 表现为"所有 variant 都是 0"（2026-12-15 实车日志）。coverage 的实时回执
+        # /coverage/variant_applied 优先级更高，生效后覆盖此值。
+        self._requested_variant: int = 0
+        self._requested_edge_sweep: bool = False
         cb = ReentrantCallbackGroup()
 
         # ---- 状态类话题：直接缓存最新一条 ----
@@ -98,6 +111,7 @@ class AppBridgeNode(Node):
             # /segment_progress 不是 latched（低频、无需给新订阅者补发历史值，拿不到就是"还没跑过"）；
             # /job_state 是 latched，节点重启后新连的订阅者也能立刻拿到当前值。
             (String, TOPIC_SEGMENT_PROGRESS, 10),
+            (Int32, TOPIC_SEGMENT_TOTAL, _LATCHED),
             (String, TOPIC_JOB_STATE, _LATCHED),
             # coverage_node 的生效回执（latched JSON）：WS/接口读真实方案值而非硬编码。
             (String, TOPIC_VARIANT_APPLIED, _LATCHED),
@@ -146,6 +160,7 @@ class AppBridgeNode(Node):
         # yaml 默认值跑。改成 TRANSIENT_LOCAL 后后加入的订阅者也能立刻拿到最后一次下发值。
         self.work_speed_pub = self.create_publisher(Float32, '/work_speed', _LATCHED)
         self.work_turn_speed_pub = self.create_publisher(Float32, '/work_turn_speed', _LATCHED)
+        self.working_width_pub = self.create_publisher(Float32, TOPIC_WORKING_WIDTH, _LATCHED)
         self.disc_speed_pub = self.create_publisher(Int16, 'grinder/disc_speed', 10)
         self.disc_switch_pub = self.create_publisher(Int16, 'grinder/disc_switch', 10)
         self.disc_lift_pub = self.create_publisher(Int16, 'grinder/disc_lift', 10)
@@ -174,7 +189,14 @@ class AppBridgeNode(Node):
     def _make_cache_cb(self, key):
         def _cb(msg):
             with self._lock:
-                self._latest[key] = (msg, time.monotonic())
+                entry = (msg, time.monotonic())
+                self._latest[key] = entry
+                # 协议话题常量带前导斜杠（TOPIC_SEGMENT_TOTAL='/segment_total' 等），
+                # 而 HTTP/WS 路由历来用不带斜杠的 key 读（get_latest('segment_total')）。
+                # 两种写法都存一份，否则缓存里明明有值却永远 miss——2026-12-15 实车
+                # 规划完成（segment_count=5）但 App 弹窗「总段数」一直 0 的根因。
+                if key.startswith('/'):
+                    self._latest[key[1:]] = entry
         return _cb
 
     def get_latest(self, key, max_age: Optional[float] = None):
@@ -336,6 +358,13 @@ class AppBridgeNode(Node):
         self.job_seg_range_pub.publish(
             String(data=json.dumps({'from': int(seg_from), 'to': int(seg_to)})))
 
+    def publish_working_width(self, width: float):
+        """下发 App 的工作宽度（磨盘有效清扫宽 m）→ coverage_node 的 plan.clean_width。
+
+        latched：coverage_node 晚启动也能拿到 App 已设的值，不会退回 yaml 默认 1.55。
+        """
+        self.working_width_pub.publish(Float32(data=float(width)))
+
     # ------------------------------------------------------------------ 路径方案（24 variant）
     def set_path_variant(self, variant: int, edge_sweep: bool | None = None) -> tuple[bool, str, dict]:
         """发布路径方案切换指令，返回 (ok, message, applied)。
@@ -346,6 +375,13 @@ class AppBridgeNode(Node):
         """
         v = int(variant) % 24
         self.path_variant_pub.publish(Int32(data=v))
+        # 记录用户意图：HTTP 已受理就立刻记下，不等 coverage 回执。WS/接口回显优先读
+        # coverage 的实时回执，但 coverage 拒绝（作业中）/回执丢失时以这里兜底，
+        # 避免 App 读到默认 0 后一直重发 0（variant 锁死 0）。
+        with self._lock:
+            self._requested_variant = v
+            if edge_sweep is not None:
+                self._requested_edge_sweep = bool(edge_sweep)
         if edge_sweep is not None:
             self.edge_sweep_pub.publish(Bool(data=bool(edge_sweep)))
         applied = {'variant': v}
@@ -354,17 +390,26 @@ class AppBridgeNode(Node):
         return True, f'path variant {v} applied', applied
 
     def applied_variant(self) -> dict:
-        """读 coverage_node 的生效回执；无回执时回退默认值 variant=0/edge_sweep=False。"""
+        """当前生效方案：优先读 coverage_node 的实时回执，未收到/解析失败时回退到
+        App 最近一次成功下发的方案（本进程内记录），最后才回退 0/False。
+
+        之前只认回执、无回执就回退硬编码 0：coverage 重启早于 bridge、或作业中拒绝
+        切换时，回执不更新，App 永远读到 0 并持续下发 0（2026-12-15 实车日志）。
+        coverage 回执一旦到达即覆盖本地记录，仍是权威来源。
+        """
+        with self._lock:
+            fallback_variant = self._requested_variant
+            fallback_es = self._requested_edge_sweep
         entry = self.get_latest(TOPIC_VARIANT_APPLIED, max_age=None)
         if entry is None:
-            return {'variant': 0, 'edge_sweep': False, 'available': False}
+            return {'variant': fallback_variant, 'edge_sweep': fallback_es, 'available': False}
         try:
             data = json.loads(getattr(entry[0], 'data', '{}') or '{}')
-            return {'variant': int(data.get('variant', 0)) % 24,
-                    'edge_sweep': bool(data.get('edge_sweep', False)),
+            return {'variant': int(data.get('variant', fallback_variant)) % 24,
+                    'edge_sweep': bool(data.get('edge_sweep', fallback_es)),
                     'available': True}
         except (ValueError, TypeError):
-            return {'variant': 0, 'edge_sweep': False, 'available': False}
+            return {'variant': fallback_variant, 'edge_sweep': fallback_es, 'available': False}
 
     # ------------------------------------------------------------------ services
     def _trigger_client(self, service_name: str):

@@ -10,7 +10,7 @@ src/
 ├── rs_bringup                      launch + 配置
 ├── rs_navigation                   Nav2 配置 + 覆盖规划 + 运动控制（docs/tech.md 第 6~7 节）
 ├── rs_description  rs_drivers  rs_safety  rs_mission  rs_interfaces  rs_app_bridge
-tools/pcd2pgm_clean.py   deploy/（开机自启动 systemd 单元）   docs/
+tools/pcd2pgm_clean.py   collected_logs/（离线分析：parse_bag/analyze/eval_localization/run_all）   deploy/（开机自启动 systemd 单元）   docs/
 ```
 
 | 启动 | 用途 |
@@ -25,6 +25,7 @@ tools/pcd2pgm_clean.py   deploy/（开机自启动 systemd 单元）   docs/
 - 设计提案（历史背景）：[`design.md`](docs/design.md)
 - TF 树：[`tf_tree.md`](docs/tf_tree.md)
 - 低负载定位调优：[`localization_lowload.md`](docs/localization_lowload.md)
+- 定位结果评价（里程计/全局定位指标 + 逐点可信度出图）：[`localization_evaluation.md`](docs/localization_evaluation.md)
 - App 接口服务（登录/地图库/进程管理，含从连上到跑起来的操作流程）：[`rs_app_bridge.md`](docs/rs_app_bridge.md)
 - 开机自启动：[`deploy/README.md`](deploy/README.md)
 - 诊断指南：[`diagnosis_guide.md`](docs/diagnosis_guide.md)

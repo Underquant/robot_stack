@@ -44,6 +44,17 @@ coverage:
       occupied_threshold: 50
       unknown_is_free: false
 
+      # ======== 轻量 variant 规划（use_variant_planner=true 时生效）========
+      use_variant_planner: true      # false=退回旧 CoveragePlanner（弓字+单元分解+A*，慢）
+      variant: 0                     # 0~23，App 经 /path/set-variant 在线切换
+      edge_sweep: true               # 贴边补扫：默认开启，App 可经 set-variant 的 edge_sweep 关
+      avoid_obstacles: true          # 第二阶段：只改被障碍穿过的作业行
+      avoid_dilate: 0.5              # 障碍膨胀半径 = clean_width/2 × 此比例；0=不膨胀
+      avoid_unknown_obstacle: false  # false=激光地图 unknown(-1) 视为自由（默认）；
+                                     # true=unknown 也当障碍（保守，可能糊死整框）
+      preview_render: false          # 预览 PNG：matplotlib 首次渲染约2.5s，默认关；
+                                     # 调试时 ros2 param set coverage plan.preview_render true
+
     # ======== 运动控制（2026-11-29 重构：电机自带速度 PID，不再做纵向/底层闭环）========
     motion:
       # 2026-12-14：删除整栈限速/换算模块，速度只由本控制模块决定，以 App 下发的

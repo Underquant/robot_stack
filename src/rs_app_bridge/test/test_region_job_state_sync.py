@@ -76,6 +76,18 @@ def test_ws_keeps_running_when_latched_state_is_old(ws_module):
     assert status['segment_progress'] == '3/8 已完成37%'
 
 
+def test_ws_exposes_segment_total_even_minutes_after_planning(ws_module):
+    """规划完 App 可能几分钟后才打开「开始作业」弹窗：总段数是 latched，
+    必须按 max_age=None 读，否则弹窗「总段数」永远显示 '--'。"""
+    ws, values = ws_module
+    values['segment_total'] = (_msg(7), 180.0)   # 3 分钟前规划时发的
+    status = ws._build_status()
+    assert status['segment_total'] == 7
+    assert status['grinder']['segment_total'] == 7
+    values.clear()
+    assert ws._build_status()['segment_total'] == 0
+
+
 def test_ws_drops_stale_full_progress_on_new_run(ws_module):
     ws, values = ws_module
     values['job_state'] = (_msg('running'), 0.1)
@@ -103,6 +115,11 @@ def region_client(monkeypatch):
         calls.append(('trigger', name))
         return True, 'ok'
 
+    # 路径/选区/方案：latched 快照（模拟规划完成后几分钟再读），供 /region/current 回归
+    values['full_path_pts'] = [[0.0, 0.0], [1.0, 0.0], [1.0, 2.0]]
+    values['region_polygon'] = [[0.0, 0.0], [2.0, 0.0], [2.0, 3.0], [0.0, 3.0]]
+    values['variant_applied'] = '{"variant": 3, "edge_sweep": true}'
+
     node = types.SimpleNamespace(
         localization_readiness=lambda: (True, 'ready'),
         call_trigger=call_trigger,
@@ -110,6 +127,9 @@ def region_client(monkeypatch):
         set_selected_region=lambda pts: None,
         clear_selected_region=lambda: calls.append(('clear_sel',)),
         get_latest=_fake_latest(values),
+        full_path_points=lambda: values['full_path_pts'],
+        selected_region=lambda: values['region_polygon'],
+        applied_variant=lambda: {'variant': 3, 'edge_sweep': True},
     )
     monkeypatch.setitem(sys.modules, 'rs_app_bridge.ros_bridge',
                         types.SimpleNamespace(ros_bridge=types.SimpleNamespace(node=node)))
@@ -196,3 +216,23 @@ def test_region_current_keeps_running_when_latched_state_is_old(region_client):
     data = client.get('/api/v1/region/current').json()['data']
     assert data['job_state'] == 'running'
     assert data['segment_progress'] == '5/8 已完成62%'
+
+
+def test_region_current_exposes_full_path_snapshot(region_client):
+    """/region/current 必须返回完整路径快照——App「开始作业」弹窗据此判断有无路径。
+
+    现场 bug：此前只返回状态/进度 5 个字段，full_path_pts 缺失 → App 提示
+    "当前还没有作业路径，开始后将执行整条路径"，即使 coverage_node 早已规划好。
+    """
+    client, _calls, values = region_client
+    values['job_state'] = (_msg('ready'), 200.0)       # 规划完 3 分钟才打开弹窗
+    values['segment_total'] = (_msg(9), 200.0)
+    data = client.get('/api/v1/region/current').json()['data']
+    assert data['full_path_pts'] == [[0.0, 0.0], [1.0, 0.0], [1.0, 2.0]]
+    assert data['region_polygon'] == [[0.0, 0.0], [2.0, 0.0], [2.0, 3.0], [0.0, 3.0]]
+    assert data['selected_points_count'] == 4
+    assert data['path_variant'] == 3
+    assert data['full_path_variant'] == 3
+    assert data['edge_sweep'] is True
+    assert data['segment_labels'] == []
+    assert data['segment_total'] == 9

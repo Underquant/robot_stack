@@ -10,9 +10,10 @@
 是本栈真正生效的两项：发布到 /work_speed、/work_turn_speed，coverage_node 订阅
 这两个话题。App 下发的速度就是权威值。
 
-working_width / robot_width 这版 coverage_node 没有对应的运行时话题（清扫宽度在
-plan.clean_width，只能 launch 时传），这里记录状态供 WS 回显，但不发布话题，
-不假装生效——避免 App 以为宽度已经在线改了、实际规划仍按旧值跑。
+working_width（2026-12-15 修复）：经 /working_width（latched Float32）发布到
+coverage_node，覆盖 plan.clean_width —— App 设的磨盘宽真正进入几何规划。此前
+只记状态不发话题，规划一直用 yaml 默认 1.55，App 设的 0.50 完全无效。
+robot_width 仍只记录状态（车体宽不参与本版弓字规划）。
 
 disc_start_delay（磨盘预热延时，秒，默认 5）：App 下发「开始作业」后先启磨盘、
 延时这么久再让车动。这是 bridge 本地的编排参数，不发布 ROS 话题，由 job_control
@@ -87,6 +88,31 @@ async def working_params(data: dict = Body(...)):
             return err_result(f'强制下发作业速度失败: {error}')
         if not ok:
             return err_result(f'强制下发作业速度失败: {message}')
+
+    # 工作宽度：发布 latched 话题覆盖 plan.clean_width。只在本次请求带了才发，
+    # 部分更新语义——速度参数单独下发时不该顺带重置宽度。
+    if 'working_width' in applied:
+        try:
+            ros_bridge.node.publish_working_width(applied['working_width'])
+        except Exception as error:
+            return err_result(f'下发工作宽度失败: {error}')
+
+    # 贴边补扫：有些 App 版本把 edge_sweep 放在作业参数里而不是 /path/set-variant。
+    # 两种入口都接受，避免"配置默认开、App 关不掉"（08:27 实车日志里 App 下发
+    # edge_sweep=false 却仍按 true 规划，就是因为只有 set-variant 一个入口且 404）。
+    if 'edge_sweep' in data:
+        if not isinstance(data['edge_sweep'], bool):
+            return err_result('edge_sweep 必须是 boolean')
+        try:
+            applied_v = ros_bridge.node.applied_variant()
+            ok, message, applied_state = await asyncio.to_thread(
+                ros_bridge.node.set_path_variant,
+                int(applied_v['variant']), data['edge_sweep'])
+        except Exception as error:
+            return err_result(f'下发贴边补扫失败: {error}')
+        if not ok:
+            return err_result(f'下发贴边补扫失败: {message}')
+        applied['edge_sweep'] = data['edge_sweep']
 
     with _STATE_LOCK:
         _WORKING_STATE.update(applied)

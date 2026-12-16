@@ -1185,12 +1185,27 @@ Content-Type: application/json
 | `obstacle_mode` | 停障模式 |
 | `servo_mode` | 伺服模式 |
 | `job_state` | 作业状态 |
-| `segment_progress` | 段进度 |
+| `segment_progress` | 段进度，格式 `当前段号/末段号 已完成X%`（分母是末段号，非 step 数） |
+| `segment_total` | 总段数（弓字作业行数）。规划完成时 coverage_node 发 latched `/segment_total`，App「开始作业」弹窗的「总段数」读此字段；未规划时为 0 |
 | `selected_points_count` | 框选点数 |
 | `region_stats` | 区域统计（全图模式可能为 null） |
 | `full_path_pts` | 完整路径点 `[[x,y],...]` |
 | `region_polygon` | 选区区多边形 |
 | `segment_labels` | 段号标签 `[[段号,x,y],...]` |
+
+**路径来源与读取时机（2026-12-15 对齐 robotcontroller）**：本接口是「拉」模式——App 在打开
+「开始作业」弹窗 / 恢复 UI 时调 `fetchCurrentRegion()` 读一次，返回的是后端 latched 快照，
+不是订阅话题。`full_path_pts` 来自 coverage_node 规划完成时发布的 latched `coverage/path`
+（每次重规划 / 切方案 / 清区都会覆盖发布，清区发空 Path），bridge 订阅后常驻缓存；因此规划完
+几分钟再读也能拿到最新路径，App 据此判断「有无作业路径」。此前本接口只回状态/进度 5 个字段、
+缺 `full_path_pts`，导致弹窗误报"当前还没有作业路径，开始后将执行整条路径"，已补齐全部字段
+并统一按 latched（`max_age=None`）读取。WS 状态帧的 `grinder.full_path_pts` 走同一份缓存，
+两通道口径一致。注意 `coverage_node` 不发布段标签话题，`segment_labels` 如实给 `[]`。
+
+**话题缓存 key 口径（2026-12-15 实车日志复核）**：`segment_total`/`segment_progress`/`job_state`
+三个话题常量带前导斜杠（`/segment_total` 等），而本接口与 WS 历来用不带斜杠的 key 读
+（`get_latest('segment_total')`）。bridge 订阅回调对带斜杠话题同时缓存两种 key，两种写法都能命中；
+否则 coverage 规划日志明明 `segment_count:5`，弹窗的「总段数」却一直是 0、「段进度」是空。
 
 ### 11.2 POST `/region/selected` —— 提交框选作业区域
 
@@ -1236,11 +1251,14 @@ Content-Type: application/json
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `seg_from` | number | 否 | 起始段（绝对 0-based） |
+| `seg_from` | number | 否 | 起始段（绝对 0-based，**按弓字作业行编号**：第 0 段=第 1 条作业线；避障拆出的子段算同一行） |
 | `seg_to` | number | 否 | 结束段，`-1` 表示到末尾 |
 | `timeout` | number | 否 | 超时秒数 |
 
 - 说明：`seg_from` 不为空时才下发段范围，`seg_to` 默认 `-1`
+- 段号口径：一条弓字作业行 = 一段（常规 6 行 = 段 0~5），不随避障拆步漂移；规划时生成的「当前位置→首行」进段归入第 0 段
+- 从非首段起步时，coverage_node 会先规划一条「当前位置→该作业行起点」的进段（对齐参考项目 `segment_planner._plan_approach_to`），走完才开始作业，避免斜插横穿未磨区；`seg_from=0` 或断点续作不加进段
+- 不带 `seg_from` = 从断点继续（不会把起点重置回第 0 段）；`timeout` 当前仅回显 `timeout_applied=false`，未实际生效
 
 ### 11.5 POST `/region/stop` —— 暂停作业
 
@@ -1270,11 +1288,12 @@ Content-Type: application/json
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `working_width` | number | 作业宽度 |
-| `robot_width` | number | 车宽 |
+| `working_width` | number | 作业宽度（有效清扫宽 m，量程 0.02~2.2）。2026-12-15 修复：经 `/working_width`（latched）真实覆盖规划用 `plan.clean_width`，此前只记状态、规划一直用 yaml 默认 1.55 |
+| `robot_width` | number | 车宽（仅状态回显，不参与本版弓字规划） |
 | `work_speed` | number | 作业速度 |
 | `turn_speed` | number | 转向速度 |
 | `disc_start_delay` | number | 磨盘预热延时（秒，0~60，默认 5；0=启磨盘后立即移动）。「开始作业」先启磨盘、延时这么久后才让车动 |
+| `edge_sweep` | boolean | 贴边补扫开关的**第二个入口**（2026-12-15）：部分 App 版本把它放进作业参数；收到后保留当前 `variant`、只切换贴边，等价于 `/path/set-variant` 的 `edge_sweep` |
 
 ### 11.9 路径方案（4 个接口）
 
@@ -1294,7 +1313,9 @@ Content-Type: application/json
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `variant` | number | 是 | 后端取值 0~23 |
-| `edge_sweep` | boolean | 否 | 贴边补扫 |
+| `edge_sweep` | boolean | 否 | 贴边补扫：开启后弓字**首行贴框下边、末行落框上边**（行距不够也在对侧框边），全程一条弓字，不是「横扫完再在两边竖向补扫」的独立环 |
+
+**避障范围（2026-12-15）**：`plan.avoid_obstacles` 开启时，被挡行的绕行折线（矩形侧移 / 局部 A*）所有顶点都被约束在 App 框选矩形内，不会甩到框外；框内绕不过去的行保留原样交执行层兜底。
 
 **方案语义**：`variant % 4` = 起点角（0 左下 / 1 右下 / 2 右上 / 3 左上），
 `variant // 4` 决定几何族与方向（0~7 弓字、8~15 螺旋、16~23 错位光栅）。
@@ -1304,6 +1325,35 @@ Content-Type: application/json
 即表示该项未原生实现，规划结果 `stats.degraded_from` 也会标注来源。App 可据此提示用户。
 作业进行中（`running`/`paused`）切换方案会被 coverage_node 拒绝，以 WS 回显的
 `path_variant` 真实值为准。
+
+**方案回显不会锁死在 0（2026-12-15 实车日志复核）**：`path_variant` 权威来源是
+coverage_node 的 latched `/coverage/variant_applied`；此前只在话题切换时才发，节点
+重启或 bridge 早于 coverage 启动时读不到回执，`applied_variant()` 回退硬编码 0，
+于是 WS / `/region/current` 永远报 0、App 下次又下发 0（日志里所有 variant=0）。
+修复两处：coverage_node 启动即发一次初始回执；bridge 在 HTTP 受理 `set-variant`
+时记录用户意图，无回执时回退到该值而非 0。coverage 的实时回执到达后仍按权威值
+覆盖，作业中被拒绝切换时 App 能看到真实生效方案。
+
+**避障口径（2026-12-15 实车日志复核）**：配置 `plan.avoid_obstacles` 默认开启，
+从 `/map` 取 cost≥`lethal_cost` 的格子并按 `avoid_dilate` 膨胀；只有被障碍穿过的
+作业行会被局部调整，其余行保持纯几何。简单障碍走矩形侧移；大块障碍占满整行时，
+对该行做 0.15m 粗栅格局部 A*（走廊 8m，只在被挡行上跑，实车图全量约 0.4s），
+折线以 `transit` 输出，段号仍按作业行计。确实无通路的行保留原样，由执行层
+runner→Nav2 兜底，并通过 `stats.detour_fail_rows` 明确记录，不再静默。
+
+**PGM 障碍口径（2026-12-15 用户地图核对）**：与参考项目 robot-controller 的
+`pgm_to_occupancy` 完全对齐——trinary 地图 **只有像素值 0 是障碍**（→ occupancy 100），
+**205 是 unknown（-1）**、254 是空闲。**unknown 默认不算障碍**（`plan.avoid_unknown_obstacle=false`）：
+用户地图 99% 是 205 灰区，若把 unknown 一律当障碍，膨胀后整框糊死、真障碍反而绕不出来。
+需要保守时在线改参数 `plan.avoid_unknown_obstacle true`。规划日志会打印
+`避障掩码: occupied=N cells, 框内障碍=M cells`，框内 M=0 说明选区内确实没有 0 值障碍格
+（画面上小黑点可能是框外障碍或 unknown 着色），此时直线扫过是正确行为。
+
+**段数上报（2026-12-15）**：规划完成后 coverage_node 发 `/segment_total`（Int32, latched）
+= 弓字作业行数，并立即发一次 `/segment_progress` 的 `0/(总段数-1) 已完成0%`。桥接层订阅后
+从 WS `grinder.segment_total` / 顶层 `segment_total` 和 `GET /region/current` 的 `segment_total`
+读出，App「开始作业」弹窗据此显示总段数（此前一直是 `--`）。段号与 `seg_from`/`seg_to`
+同一口径：一条作业行=一段，避障拆步不增加段号；`seg_from`/`seg_to` 缺省 = 执行全部段。
 
 **生效回执**：coverage_node 把实际生效方案发布到 `/coverage/variant_applied`（latched JSON），
 WS 状态帧的 `path_variant` / `grinder.path_variant` / `grinder.full_path_variant` /
@@ -1442,11 +1492,11 @@ WS 状态帧的 `path_variant` / `grinder.path_variant` / `grinder.full_path_var
 
 | 分组 | 字段 |
 |---|---|
-| 作业 | `job_state`、`robot_status`、`robot_mode`、`segment_progress`、`path_variant`、`map_name` |
+| 作业 | `job_state`、`robot_status`、`robot_mode`、`segment_progress`、`segment_total`（规划完成后总段数）、`path_variant`、`map_name` |
 | 辅助开关 | `aux{ grind_lift, water, light, fan }`（灯光状态在 `aux.light`） |
 | 位姿 | `map_pose{ x, y, yaw_deg }`、`odom{ linear_actual, angular_actual, yaw_deg, total_distance }` |
 | 磨盘 | `vfd{ disc_rpm, run_speed_rpm, current_a, bus_voltage_v, temp_c, left_voltage_v, right_voltage_v, left_current_a, right_current_a }` |
-| 研磨头 | `grinder{ job_state, head_lift_state, grinder_runtime_min, current_pressure, grinder_wear_pct, path_variant }` |
+| 研磨头 | `grinder{ job_state, segment_total, head_lift_state, grinder_runtime_min, current_pressure, grinder_wear_pct, path_variant }` |
 | 底盘 | `chassis_fb.bms_fb{ soc, voltage, current, capacity, temp_high, temp_low }`、`chassis_fb.ctrl_fb{ velocity }` |
 | 定位 | `ndt_confidence{ confidence_percent }` |
 | IO | `io` |
