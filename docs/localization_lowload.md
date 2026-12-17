@@ -51,3 +51,51 @@ ros2 launch rs_bringup system.launch.py platform:=rk3588 pcd_path:=...
 2. 往返 30 min：`ros2 topic echo /Odometry --field pose.pose.position.z` 应稳定在 ±3 cm
 3. `/localization/state` 长时间保持 TRACKING；日志中 `LIO falling behind` 不应出现
 4. `ros2 topic hz /global_pose` 仍随 /odom（约 10 Hz），只是 map→odom 修正频率降低
+
+这是按你代码里的实际写法整理的，不是从运行中的机器上抓的。请在机器上用 `ros2 topic info -v <话题>` 核对一下发布节点名，launch 里可能改过节点名或做过话题重映射。
+
+## 点云相关话题
+
+| 话题 | 发布节点（源码位置） | frame_id | 内容 |
+|---|---|---|---|
+| `/livox/lidar` | Livox MID360 驱动 | `livox_frame`（驱动默认值，和 `mount.yaml` 里的 `lidar_frame` 一致） | 原始雷达点云，FAST-LIO 的输入 |
+| `/cloud_registered` | FAST-LIO 建图节点（laserMapping.cpp 第 535 行） | `camera_init` | 当前帧去畸变后、已配准到 FAST-LIO 世界系的点云。`mid360_real.yaml` 里 `dense_publish_en: false`，所以是降采样后的 |
+| `/cloud_registered_body` | FAST-LIO（第 587 行） | `body`（即 IMU 系） | 当前帧，在机体系下表示。`scan_bodyframe_pub_en: false`，所以**实际不发数据** |
+| `/cloud_effected` | FAST-LIO（第 604 行） | `camera_init` | 本帧参与配准的有效特征点 |
+| `/Laser_map` | FAST-LIO（第 626 行，publish_map） | **frame_id 那一行被注释掉了（第 632 行），所以是空的** | FAST-LIO 内部的增量地图。frame 为空时 RViz 显示不出来 |
+| `/registered_scan` | lio_bridge（lio_bridge.cpp 第 51、180 行） | `odom` | 把 `/cloud_registered` 从 `camera_init` 转到 `odom`。重定位节点和 Nav2 代价地图（障碍层、体素层）都用它 |
+| `/global_map_cloud` | relocalization（relocalization.cpp 第 146、149 行） | `map` | 先验 PCD 地图，只发一次，保留给后加入的订阅者（transient_local） |
+| `/global_map_cloud`（另一个发布者） | lio_bridge（第 82 行，只在建图模式下） | 建图预览 | 和上一行话题同名，**两个节点同时开会冲突**。正常定位模式下只有 relocalization 发布 |
+
+## 相关的位姿、地图话题
+
+| 话题 | 发布节点 | frame |
+|---|---|---|
+| `/Odometry` | FAST-LIO | `camera_init` → `body` |
+| `/odom` | lio_bridge | `odom` → `base_footprint`，同时发布这段 TF |
+| `/global_pose` | relocalization（建图模式下是 lio_bridge） | `map` |
+| `/map` | navigation 启动的 map_server；建图模式下 lio_bridge 也会发布投影栅格 | `map` |
+| `/path` | FAST-LIO | `camera_init` |
+| `/robot_path` | relocalization | `map` |
+
+## TF 链
+
+```
+map ──(relocalization：map→odom，丢定位递推时保持最后一次的值)──▶ odom
+odom ──(lio_bridge：odom→base_footprint，由 FAST-LIO 位姿换算)──▶ base_footprint
+base_footprint ──(静态 TF，mid360_mount.launch.py)──▶ livox_frame ──▶ imu_link
+```
+
+FAST-LIO 自己的 `camera_init → body` 这段 TF 跟上面的主树不相连。lio_bridge 会把它换算成 odom 下的位姿，所以 RViz 的 Fixed Frame 选 `map` 或 `odom` 时，看不了 `camera_init` 下的点云。
+
+## 建议修两处
+
+1. **`/Laser_map` 的 frame_id 是空的。** 把 laserMapping.cpp 第 632 行的注释打开，设成 `camera_init`。如果用不到，就关掉 publish_map，能省 CPU。这个地图会随运行时间越变越大。
+2. **`/global_map_cloud` 有两个发布者。** 给 lio_bridge 建图模式下的那个改个名，比如 `/lio_map_preview`，避免建图和定位同时启动时互相覆盖。
+
+在机器上可以这样核对：
+
+```bash
+ros2 topic info -v /registered_scan
+ros2 topic echo --once /cloud_registered --field header
+```

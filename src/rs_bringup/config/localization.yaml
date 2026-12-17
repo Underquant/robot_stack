@@ -1,7 +1,11 @@
 relocalization:
   ros__parameters:
-    kiss_voxel_size: 0.5
-    kiss_min_inliers: 12
+    # 大场景/稀疏图实测 1.0 最优：1208 图(527万点)在 0.3/0.5 下 FPFH inliers 0~5 失败，1.0 下自动初始化成功。
+    # 1.0 联动 normal_radius=3m / fpfh_radius=5m / noise_bound=1.0，能覆盖大场景稀疏结构与 z 漂移。
+    # 噪声界钳制只作用于 noise_bound(>1.0 钳到1.0)，特征半径不钳制——加大 V 仍会放大特征尺度。
+    kiss_voxel_size: 1.0
+    kiss_min_inliers: 6
+    kiss_use_quatro: false          # QUATRO：yaw-only 旋转估计（pitch/roll 不主导时更稳）；false=GNC_TLS SO(3)
     global_scan_count: 8
     global_retry_period: 2.0
     gicp_voxel_size: 0.25
@@ -35,7 +39,6 @@ relocalization:
       retry_period: 0.5        # 递推中以递推位姿为初值局部 GICP 重匹配的周期 s
     # ======== 低占用率（RK3588 8G）========
     mode: scheduled              # continuous | scheduled（方案 3）| init_only（方案 1，不推荐长时间运行）
-    planar_registration: true    # 方案 2：跟踪配准只优化 x/y/yaw（平地）
     gicp_max_iterations: 15
     scan_voxel_size: 0.2         # 每帧先降采样再拼接
     schedule:
@@ -46,7 +49,3 @@ relocalization:
       retry: 0.5                 # 失败后 0.5 s 重试
       max_unverified_time: 30.0  # 连续这么久没有成功配准 → 进入 LIO 递推 + 重匹配流程
       tf_smoothing: 0.7          # 低频修正每次跟进 70%
-    submap:
-      enabled: true
-      radius: 15.0               # 局部子图半径 m（Mid-360 室内有效距离 ~10–20 m）
-      refresh: 3.0               # 机器人移动超过 3 m 才重建子图 KD 树
