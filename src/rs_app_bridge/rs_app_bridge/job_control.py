@@ -2,7 +2,7 @@
 
 需求（2026-12-14）：
   - App 下发「开始作业」后，自动读取设定的磨盘转速（/vfd/speed 记录的 target_rpm）
-    与直行/转向速度（/working/params），先启动磨盘，延时（默认 5s，可实时改）
+    与直行/转向速度（/working/params），先启动磨盘，延时（默认 8s，可实时改）
     之后再触发 coverage/start 让车移动；
   - 「暂停作业」「停止作业」都要**立刻**停止磨盘旋转；
   - 所有控制参数都能实时修改（磨盘转速走 /vfd/speed、直行/转向速度走
@@ -10,7 +10,7 @@
     由 api_log 请求日志自动记录。
 
 时序与竞态：
-  - 延时期间用户点暂停/停止，必须拦住「5s 后那次移动」——否则磨盘已停、车却突然走。
+  - 延时期间用户点暂停/停止，必须拦住「延时后那次移动」——否则磨盘已停、车却突然走。
     这里用 epoch（纪元）+ asyncio.Task 取消双重保险：start/stop 都递增 epoch，
     延时任务唤醒后若 epoch 已变就放弃触发；stop 还会 cancel 挂起的任务。
   - 恢复作业（从 PAUSED 再 start）按对齐结果重新走「启磨盘 + 延时」，不复用旧节奏。
@@ -29,7 +29,8 @@ LOG = logging.getLogger('rs_app_bridge.job_control')
 _sleep = asyncio.sleep
 
 # 兜底延时：正常从 working 状态的 disc_start_delay 读，这里只防状态缺键。
-_FALLBACK_DELAY = 5.0
+# 默认 8s，与 working.py 的 disc_start_delay 保持一致（2026-12-18 由 5s 调整为 8s）。
+_FALLBACK_DELAY = 8.0
 
 _pending_start: asyncio.Task | None = None
 _epoch = 0
@@ -72,7 +73,11 @@ async def _delayed_start(node, epoch: int, delay: float) -> None:
             return
         ok, message = await asyncio.to_thread(node.call_trigger, 'coverage/start')
         if not ok:
-            LOG.warning('预热结束后触发 coverage/start 失败: %s', message)
+            # 安全关键：作业没起来就不能让磨盘空转（现场空转 13~14s 的根因之一）。
+            # 立即停磨盘 + 同步 VFD 状态；epoch 已是本轮（上面校验过），不会再有误触发。
+            LOG.warning('预热结束后触发 coverage/start 失败: %s —— 立即停磨盘', message)
+            node.publish_disc_switch(False)
+            chassis.set_vfd_cmd('stop')
     except asyncio.CancelledError:
         LOG.info('挂起的移动启动已取消（作业在预热期内被停止）')
         raise

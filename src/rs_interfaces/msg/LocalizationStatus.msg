@@ -11,6 +11,7 @@ string source               # kiss_matcher_init / gicp_tracking / dead_reckoning
 #                不会显示 100% 之外或 90% 以下的数字——“100%置信度”在设计上就不存在，
 #                只要在 TRACKING 状态，产品层面展示 90~100 的区间即可。
 #   DEAD_RECKONING : confidence = 对 TRACKING 最后一次的 confidence 做随递推时间线性衰减，
-#                    衰减到 dead_reckoning.timeout 时置信度降到 60（不达 LOST 的 0，
-#                    因为还有 TF 可用，只是精度下降，用于 App 做"定位降级"提示）。
+#                    衰减到 dead_reckoning.confidence_decay_s 时置信度降到 60（不达 LOST 的 0，
+#                    因为 LIO 仍可用，只是精度下降，用于 App 做"定位降级"提示）。
+#                    注意：DR 不再有 60s/15m 超时；只要 FAST-LIO 里程计在刷新就一直递推。
 #   INITIALIZING / LOST : confidence = 0。

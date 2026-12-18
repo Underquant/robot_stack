@@ -77,7 +77,8 @@ public:
     // 初始位姿提示（map 系下 base 位姿）：跳过 KISS-Matcher，直接以提示为初值做 small_gicp
     //   来源：参数 initial_pose.enabled/x/y/yaw（仿真已知出生点）或 RViz "2D Pose Estimate"(/initialpose)
     // 失定位后 LIO 递推：保持最后有效 map->odom，继续发布 /global_pose 与 ready=true，
-    // 同时以递推位姿为初值做局部 GICP 重新匹配；超过时长/距离才判定 LOST 并转全局 KISS-Matcher
+    // 同时以递推位姿为初值做局部 GICP 重新匹配；只要 LIO 还在递推就一直 DR（无时长/距离截止），
+    // odom 停流（FAST-LIO 崩溃）才判 LOST 并交给上层恢复
     // 跟踪中 map->odom 每次修正只走一部分（低通），避免 GICP 小跳变让控制器看到路径来回横移
     tf_smoothing_ = declare_parameter("tf_smoothing", 0.3);
     // ---- 低占用率（RK3588）----
@@ -135,8 +136,9 @@ public:
         ec.sigma_q_xy, ec.sigma_r_y, ec.mahalanobis_gate, ec.rate_limit_xy);
     }
 
-    dr_timeout_ = declare_parameter("dead_reckoning.timeout", 60.0);
-    dr_distance_ = declare_parameter("dead_reckoning.max_distance", 15.0);
+    // 2026-12-18：取消 DR 的 60s/15m 截止——只要 FAST-LIO 里程计还在刷新就一直递推。
+    // 这个参数现在只决定 DEAD_RECKONING 置信度衰减到下限 60 的展示时间，不再判定位丢失。
+    dr_conf_decay_s_ = declare_parameter("dead_reckoning.confidence_decay_s", 60.0);
     dr_retry_ = std::chrono::duration<double>(declare_parameter("dead_reckoning.retry_period", 0.5));
     hint_yaw_offsets_ = declare_parameter("initial_pose.yaw_search", std::vector<double>{0.0, 0.35, -0.35, 0.7, -0.7});
     if (declare_parameter("initial_pose.enabled", false)) {
@@ -403,7 +405,7 @@ private:
   //   TRACKING：按 overlap 线性映射到 90~100，刚达到 min_overlap（刚通过验证）= 90，
   //             overlap=1.0 时 = 100。没有默认 100% 这种说法——只要在跟踪，就是这个区间里的一个数。
   //   DEAD_RECKONING：以进入推退时冷冻的 confidence 为基准，按推退时间向 60 线性衰减，
-  //                   衰减到 dr_timeout_ 时恰好是 60（仍有 TF 可用，只是精度下降）。
+  //                   衰减到 dr_conf_decay_s_ 时恰好是 60（展示用下限；DR 本身不再超时丢失）。
   //   INITIALIZING / LOST：confidence = 0。
   float compute_confidence() const
   {
@@ -414,7 +416,7 @@ private:
     }
     if (loc_state_ == "DEAD_RECKONING") {
       const double dt = std::chrono::duration<double>(Clock::now() - dr_start_).count();
-      const double frac = std::clamp(dt / std::max(1e-6, dr_timeout_), 0.0, 1.0);
+      const double frac = std::clamp(dt / std::max(1e-6, dr_conf_decay_s_), 0.0, 1.0);
       return static_cast<float>(dr_entry_confidence_ - frac * (dr_entry_confidence_ - 60.0));
     }
     return 0.0f;
@@ -450,13 +452,10 @@ private:
 
   bool dead_reckoning_valid() const
   {
-    if (!dr_map_from_odom_) {
-      return false;
-    }
-    const double dt = std::chrono::duration<double>(Clock::now() - dr_start_).count();
-    const double dist = last_odom_from_base_ ?
-      (last_odom_from_base_->translation() - dr_start_odom_).head<2>().norm() : 0.0;
-    return dt <= dr_timeout_ && dist <= dr_distance_;
+    // 2026-12-18：不再按 60s/15m 截止。只要还持有 DR 种子（FAST-LIO 仍在递推），
+    // DR 就一直有效。LIO 是否还活着由 publish_pose 的 odom 驱动 + status_timer 的
+    // last_pose_ 超时判定：odom 停流（FAST-LIO 崩溃）→ ready=false，交给上层恢复。
+    return dr_map_from_odom_.has_value();
   }
 
   void publish_pose(const Odometry & message)
@@ -504,13 +503,15 @@ private:
           *tf_source, stamp + rclcpp::Duration::from_seconds(tf_future_offset_), "map", "odom"));
     }
 
-    // 2) /global_pose：跟踪中用配准结果；递推中用保持的 map->odom × LIO 位姿；超限才停止
+    // 2) /global_pose：跟踪中用配准结果；递推中用保持的 map->odom × LIO 位姿。
+    // 2026-12-18：DR 不再因时长/里程截止；走到这里说明既没在跟踪也没有 DR 种子
+    // （LIO 停流或从未初始化），才是真正的 LOST。
     const bool dr = !tracking && dead_reckoning_valid();
     if (!tracking && !dr) {
-      if (dr_map_from_odom_) {
-        dr_map_from_odom_.reset();
+      if (loc_state_ != "LOST") {
         publish_state("LOST");
-        RCLCPP_ERROR(get_logger(), "Dead reckoning limit reached: localization LOST, global relocalization");
+        RCLCPP_ERROR(get_logger(), "Localization LOST: no tracking and no LIO dead-reckoning seed "
+          "(FAST-LIO odom stalled or not yet initialized)");
       }
       set_ready(false);
       return;
@@ -1183,7 +1184,7 @@ private:
   std::optional<Eigen::Isometry3d> dr_map_from_odom_;
   Clock::time_point dr_start_{}, last_dr_attempt_{};
   Eigen::Vector3d dr_start_odom_ = Eigen::Vector3d::Zero();
-  double dr_timeout_ = 60.0, dr_distance_ = 15.0, tf_smoothing_ = 0.3;
+  double dr_conf_decay_s_ = 60.0, tf_smoothing_ = 0.3;
   std::string mode_ = "scheduled";
   double scan_voxel_ = 0.2, unverified_time_ = 30.0, sched_smoothing_ = 0.7;
   RegistrationScheduler scheduler_;

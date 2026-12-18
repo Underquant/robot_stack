@@ -80,7 +80,7 @@ scripts/robot.sh system
 - 换地图：先 `map/select`，再 `system/stop` + `system/start`，已运行的栈不会热切换。
 - `/api/v1/status` 提供 `localization_ready` 和 `localization_message`。导航目标、区域规划和作业起步会在定位未进入 `TRACKING` 或位姿过期时返回定位未就绪。
 - `/region/start` 可选 `{seg_from, seg_to, timeout}`：段范围先写 `/job_seg_range` 再由 `coverage/start` 一次性消费；本栈没有作业超时参数，`timeout` 只回显不生效。
-- **开始作业 = 启磨盘 → 预热 → 移动**（`job_control.py` 编排）：`/region/start` 自动读取设定的磨盘转速（`/vfd/speed` 的 target_rpm）和直行/转向速度（`/working/params`），先下发转速并开磨盘，延时 `disc_start_delay`（默认 5s）后再触发 `coverage/start` 让车移动；回包 data 带回本次采用的 `disc_rpm/work_speed/turn_speed/preheat_delay_s`。预热延时期间点 `/region/stop`、`/region/abort` 会作废那次挂起的移动并**立刻停磨盘**（磨盘停了车绝不会在 5s 后自己动起来）；从 PAUSED 恢复会重新走「启磨盘 + 预热」。
+- **开始作业 = 启磨盘 → 预热 → 移动**（`job_control.py` 编排）：`/region/start` 自动读取设定的磨盘转速（`/vfd/speed` 的 target_rpm）和直行/转向速度（`/working/params`），先下发转速并开磨盘，延时 `disc_start_delay`（默认 8s）后再触发 `coverage/start` 让车移动；回包 data 带回本次采用的 `disc_rpm/work_speed/turn_speed/preheat_delay_s`。预热延时期间点 `/region/stop`、`/region/abort` 会作废那次挂起的移动并**立刻停磨盘**（磨盘停了车绝不会在延时后自己动起来）；从 PAUSED 恢复会重新走「启磨盘 + 预热」。
 - **控制参数实时修改 + 记录**：磨盘转速 `POST /vfd/speed`、直行/转向速度 `POST /working/params`、预热延时 `POST /working/params` 的 `disc_start_delay`（0~60s，0=不延时），三者都即时生效；每次修改的入参与返回值由 `api_log` 请求日志写入 `bridge.log`（见 `api_log.py`）。
 - 作业状态：`/job_state`、`/coverage/state` 是 latched 且只在跳变时发布，WS/HTTP 均按缓存读（不做 5s 过期），否则 App 会在作业跑起来后误判「没有进行中的作业」而无法点「结束」。
 - 定位模块启动后异步收敛，`system/start` 不等待 180 秒。用 `/api/v1/status` 观察状态，并从 `/api/v1/system/log?module=loc` 查看定位日志。

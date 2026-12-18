@@ -92,7 +92,7 @@ def bridge_node(monkeypatch):
     stubs['action_msgs.msg'].GoalStatus = object
     for k in ('PoseStamped', 'PoseWithCovarianceStamped', 'Twist'):
         setattr(stubs['geometry_msgs.msg'], k, object)
-    for k in ('OccupancyGrid', 'Path'):
+    for k in ('Odometry', 'OccupancyGrid', 'Path'):
         setattr(stubs['nav_msgs.msg'], k, object)
     stubs['nav2_msgs.action'].NavigateToPose = object
     for k in ('Parameter', 'ParameterType', 'ParameterValue'):

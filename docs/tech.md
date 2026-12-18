@@ -277,7 +277,7 @@ stateDiagram-v2
     INITIALIZING --> TRACKING: 全局配准成功<br/>(KISS-Matcher + small_gicp 验证通过)
     TRACKING --> DEAD_RECKONING: 连续失败 ≥ max_tracking_failures(3)<br/>或超过 tracking_timeout(2.0s)
     DEAD_RECKONING --> TRACKING: 局部重匹配成功
-    DEAD_RECKONING --> LOST: 超过 dead_reckoning.timeout(60s)<br/>或 max_distance(15m)
+    DEAD_RECKONING --> LOST: FAST-LIO odom 停流(崩溃/卡死)<br/>2026-12-18 起无 60s/15m 截止
     LOST --> TRACKING: 全局重定位成功
 ```
 
@@ -309,7 +309,7 @@ flowchart TD
     smooth --> tracking
     fail_cnt -->|"连续失败 ≥ 3<br/>或超时 2.0s"| dr["DEAD_RECKONING<br/>LIO递推 + 0.5s周期重匹配"]
     dr -->|"重匹配成功"| tracking
-    dr -->|"超过60s或15m"| lost["LOST<br/>ready=false, 保持最后TF"]
+    dr -->|"FAST-LIO odom 停流"| lost["LOST<br/>ready=false, 保持最后TF<br/>触发 App 桥 LIO 看门狗恢复"]
     lost --> kiss
 ```
 

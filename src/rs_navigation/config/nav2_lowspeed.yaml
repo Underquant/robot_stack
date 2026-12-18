@@ -197,7 +197,11 @@ local_costmap:
         enabled: true
         footprint_clearing_enabled: true
         publish_voxel_map: false
-        origin_z: 0.0
+        # 2026-12-18：下沿从 0.0 下移 0.1m 到 -0.1。registered_scan 的传感器原点 z≈-0.00，
+        # 旧下沿 0.0 使原点落在栅格外（z<下沿），VoxelLayer 每帧报 "out of map bounds,
+        # cannot raytrace" 且在 clearing:true 下无法清除局部障碍。下移到 -0.1 后原点在界内，
+        # 刷屏停止、障碍可正常清除。
+        origin_z: -0.1
         z_resolution: 0.1
         z_voxels: 15
         max_obstacle_height: 1.5

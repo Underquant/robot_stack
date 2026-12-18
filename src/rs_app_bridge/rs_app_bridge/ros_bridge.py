@@ -17,6 +17,7 @@ grinder_remote 等），不依赖 lk_Ros2grinder 的 sbRosPackage/robot_actions 
     不在 FastAPI 的 asyncio loop 里直接跑 rclpy 阻塞调用）。
 """
 import json
+import math
 import os
 import threading
 import time
@@ -26,7 +27,7 @@ from typing import Any, Callable, Optional
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
-from nav_msgs.msg import OccupancyGrid, Path
+from nav_msgs.msg import Odometry, OccupancyGrid, Path
 from nav2_msgs.action import NavigateToPose
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import SetParameters
@@ -124,6 +125,9 @@ class AppBridgeNode(Node):
             (Bool, 'localization/ready', _LATCHED),
             (LocalizationStatus, 'localization/status', _LATCHED),
             (PoseStamped, 'global_pose', 10),
+            # LIO 看门狗用：direct /odom（lio_bridge 由 FAST-LIO 的 /Odometry 转发），
+            # 判断 FAST-LIO 是否还在递推。缓存最新帧，get_latest('odom') 的 age 即停流时长。
+            (Odometry, 'odom', 10),
             (MissionState, 'mission/state', _LATCHED),
             (ChassisState, 'chassis/state', 10),
             (Int16, 'grinder/left_speed', 10),
@@ -359,6 +363,19 @@ class AppBridgeNode(Node):
 
     def publish_disc_lift(self, value: int):
         self.disc_lift_pub.publish(Int16(data=int(value)))
+
+    def publish_initial_pose(self, x: float, y: float, yaw: float):
+        """发布 map 系下的位姿提示（/initialpose），让 relocalization 以该位姿重新配准。
+
+        与 /slam/origin 手动设原点走同一个话题/同一套语义，供 LIO 看门狗在重启
+        FAST-LIO 后把「原位置」作为初值重新全局定位（不是从零盲搜，避免认错位置）。
+        """
+        msg = PoseWithCovarianceStamped()
+        msg.header.frame_id = 'map'
+        msg.pose.pose.position.x, msg.pose.pose.position.y = float(x), float(y)
+        msg.pose.pose.orientation.z = math.sin(float(yaw) / 2.0)
+        msg.pose.pose.orientation.w = math.cos(float(yaw) / 2.0)
+        self.initialpose_pub.publish(msg)
 
     def publish_light(self, on: bool):
         self.light_pub.publish(Int16(data=1 if on else 0))

@@ -228,7 +228,7 @@ def _build_status() -> dict:
             'work_speed': _working['work_speed'], 'turn_speed': _working['turn_speed'],
             # 磨盘预热延时（秒）：开始作业后先转磨盘、再等这么久才让车动。
             # 用 .get 兜底：进程内若注入了旧版工作状态的测试桩，不该因缺键 500。
-            'disc_start_delay': _working.get('disc_start_delay', 5.0),
+            'disc_start_delay': _working.get('disc_start_delay', 8.0),
             'obstacle_mode': 'stop', 'servo_mode': 'manual',
             'segment_progress': segment_progress, 'segment_total': segment_total,
             'job_state': job_state, 'resume_pending': False,

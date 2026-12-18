@@ -32,11 +32,14 @@ relocalization:
       yaw: 0.0
       yaw_search: [0.0, 0.35, -0.35, 0.7, -0.7]   # 在提示 yaw 附近尝试的偏差（rad）
     tf_smoothing: 0.3          # 跟踪修正低通系数（0~1，1=不平滑）
-    # ---- 失定位后 LIO 递推 ----
+    # ---- 失定位后 LIO 递推（2026-12-18：取消时长/距离截止）----
+    # 只要 FAST-LIO 里程计还在刷新，DR 就一直持续：/global_pose 继续发布、ready 保持 true，
+    # 并在 retry_period 周期上以递推位姿为初值做局部 GICP 重匹配。
+    # odom 停流（FAST-LIO 崩溃/卡死）才由 100ms 状态定时器判 ready=false → LOST，
+    # 再由 App 桥的 LIO 看门狗执行停机→重启 lio→原位置全局重定位→复工。
     dead_reckoning:
-      timeout: 60.0            # 最长递推时间 s（期间 /global_pose 继续发布、ready 保持 true）
-      max_distance: 15.0       # 最长递推距离 m
-      retry_period: 0.5        # 递推中以递推位姿为初值局部 GICP 重匹配的周期 s
+      confidence_decay_s: 60.0  # 仅用于 DR 置信度衰减到展示下限 60 的时间窗，不再判定位丢失
+      retry_period: 0.5         # 递推中以递推位姿为初值局部 GICP 重匹配的周期 s
     # ======== 低占用率（RK3588 8G）========
     mode: scheduled              # continuous | scheduled（方案 3）| init_only（方案 1，不推荐长时间运行）
     gicp_max_iterations: 15

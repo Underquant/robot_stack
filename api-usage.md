@@ -1312,7 +1312,7 @@ Content-Type: application/json
 | `robot_width` | number | 车宽（仅状态回显，不参与本版弓字规划） |
 | `work_speed` | number | 作业速度 |
 | `turn_speed` | number | 转向速度 |
-| `disc_start_delay` | number | 磨盘预热延时（秒，0~60，默认 5；0=启磨盘后立即移动）。「开始作业」先启磨盘、延时这么久后才让车动 |
+| `disc_start_delay` | number | 磨盘预热延时（秒，0~60，默认 8；0=启磨盘后立即移动）。「开始作业」先启磨盘、延时这么久后才让车动 |
 | `edge_sweep` | boolean | 贴边补扫开关的**第二个入口**（2026-12-15）：部分 App 版本把它放进作业参数；收到后保留当前 `variant`、只切换贴边，等价于 `/path/set-variant` 的 `edge_sweep` |
 
 ### 11.9 路径方案（4 个接口）

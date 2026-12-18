@@ -15,7 +15,7 @@ coverage_node，覆盖 plan.clean_width —— App 设的磨盘宽真正进入�
 只记状态不发话题，规划一直用 yaml 默认 1.55，App 设的 0.50 完全无效。
 robot_width 仍只记录状态（车体宽不参与本版弓字规划）。
 
-disc_start_delay（磨盘预热延时，秒，默认 5）：App 下发「开始作业」后先启磨盘、
+disc_start_delay（磨盘预热延时，秒，默认 8）：App 下发「开始作业」后先启磨盘、
 延时这么久再让车动。这是 bridge 本地的编排参数，不发布 ROS 话题，由 job_control
 读取；通过本接口实时修改，改动由 api_log 请求日志自动记录。范围 [0, 60]，0 = 不延时。
 
@@ -39,7 +39,7 @@ _WORKING_STATE = {
     'robot_width': 2.5,
     'work_speed': 0.03,
     'turn_speed': 0.10,
-    'disc_start_delay': 5.0,   # 磨盘预热延时（秒），0 = 启磨盘后立即移动
+    'disc_start_delay': 8.0,   # 磨盘预热延时（秒），默认 8；0 = 启磨盘后立即移动
 }
 
 # 量程与参考实现 app/routes/mapPath.py 一致，避免 App 滑杆值被静默截断。

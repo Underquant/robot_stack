@@ -4,6 +4,8 @@
 机器人基本信息（robot，读 config/config.yaml）以及驱动 ROS 的各路由。
 tasks/statistics/log/camera/wifi 等纯业务模块仍不在本包。
 """
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -20,13 +22,67 @@ from .routes import (auth, calib, chassis, maps, mapping, localization, navigati
                      robot, status, system, working, ws)
 
 
+def _build_lio_recovery():
+    """组装 LIO 看门狗依赖：所有动作都指向真实的 bridge/job_control/system/region。"""
+    from . import job_control, lio_recovery
+    from .routes import mapping, system
+    from .ros_bridge import ros_bridge as rb
+
+    async def log(msg):
+        logging.getLogger('rs_app_bridge.lio_recovery').warning(msg)
+
+    def job_state():
+        entry = rb.node.get_latest('job_state', max_age=None)
+        return entry[0].data if entry else ''
+
+    async def wait_localized(timeout):
+        from .routes.localization import _wait_until_localized
+        ok, info = await _wait_until_localized(rb.node, timeout_s=timeout)
+        return ok, info
+
+    async def resume_job():
+        # start_job 内部会启磨盘 + 预热 + 触发 coverage/start；PAUSED 态下 cmd_start
+        # 直接 resume，从断点继续。返回是否成功发起。
+        ok, _msg, _data = await job_control.start_job(rb.node)
+        return ok
+
+    return lio_recovery.LioRecovery({
+        'node': rb.node,
+        'is_mapping': lambda: mapping.is_mapping(),
+        'job_state': job_state,
+        'stop_grinder': lambda: job_control.stop_job(rb.node),
+        'pause_coverage': lambda: asyncio.to_thread(rb.node.call_trigger, 'coverage/pause'),
+        'restart_lio': lambda: asyncio.to_thread(system._run, ['restart', 'lio'], 240),
+        'wait_localized': wait_localized,
+        'resume_job': resume_job,
+        'sleep': asyncio.sleep,
+        'now': asyncio.get_running_loop().time,
+        'log': log,
+    })
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     store()  # 初始化账户库，首次启动自动创建 admin/admin123
     ros_bridge.start()
+    recovery = None
+    recovery_task = None
     try:
+        # 2026-12-18：FAST-LIO 崩溃自动恢复看门狗（作业运行中 /odom 停流才触发）。
+        # 任何异常都被 LioRecovery 内部吞掉记录，不会拖垮 FastAPI lifespan。
+        try:
+            recovery = _build_lio_recovery()
+            recovery_task = asyncio.create_task(recovery.run())
+        except Exception as error:  # noqa: BLE001 - 看门狗装配失败不影响主服务
+            logging.getLogger('rs_app_bridge.lio_recovery').error(f'watchdog start failed: {error!r}')
         yield
     finally:
+        if recovery_task is not None:
+            recovery_task.cancel()
+            try:
+                await recovery_task
+            except asyncio.CancelledError:
+                pass
         ros_bridge.stop()
 
 

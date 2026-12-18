@@ -38,7 +38,7 @@ def jc(monkeypatch):
     monkeypatch.setitem(sys.modules, 'rs_app_bridge.routes.chassis', chassis_mod)
 
     working_mod = types.ModuleType('rs_app_bridge.routes.working')
-    state = {'work_speed': 0.03, 'turn_speed': 0.10, 'disc_start_delay': 5.0}
+    state = {'work_speed': 0.03, 'turn_speed': 0.10, 'disc_start_delay': 8.0}
     working_mod.get_working_state = lambda: dict(state)
     monkeypatch.setitem(sys.modules, 'rs_app_bridge.routes.working', working_mod)
 
@@ -163,10 +163,33 @@ def test_new_start_during_preheat_supersedes_old(jc):
     assert final.count(('disc_switch', True)) == 2
 
 
+def test_failed_coverage_start_stops_disc(jc):
+    """预热结束但 coverage/start 失败：磨盘必须立即停，不能空转（2026-12-18）。"""
+    job_control, actions, vfd, state, sleeps, node = jc
+    state['disc_start_delay'] = 1.0
+    # 让本轮的 coverage/start 返回失败
+    def fail_trigger(name):
+        actions.append(('trigger', name))
+        return False, 'coverage rejected'
+
+    node.call_trigger = fail_trigger
+
+    async def scenario():
+        await job_control.start_job(node)
+        await _settle(job_control)
+        return list(actions)
+
+    final = _run(scenario())
+    assert ('trigger', 'coverage/start') in final
+    # 启动失败后磨盘被关掉，VFD 同步为停止
+    assert ('disc_switch', False) in final
+    assert vfd['cmd'] == 'stop'
+
+
 def test_configured_delay_tracks_live_param(jc):
     job_control, actions, vfd, state, sleeps, node = jc
-    assert job_control.configured_delay() == 5.0
+    assert job_control.configured_delay() == 8.0  # 默认 8s（2026-12-18）
     state['disc_start_delay'] = 2.5  # /working/params 实时改
     assert job_control.configured_delay() == 2.5
     state['disc_start_delay'] = -1  # 非法值兜底
-    assert job_control.configured_delay() == 5.0
+    assert job_control.configured_delay() == 8.0
