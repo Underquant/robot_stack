@@ -41,8 +41,12 @@ def test_variant_metadata_24():
     assert len(mv) == 24
     assert mv[0]['name'] == '左下·横向弓字'
     assert mv[23]['family'] == 'staggered'
-    assert sum(1 for m in mv if m['implemented']) == 8       # 本次实现 0~7
-    assert mv[8]['implemented'] is False
+    # 默认引擎 full：24 方案全部真正实现；lite 回退引擎仅 0~7 弓字。
+    assert sum(1 for m in mv if m['implemented']) == 24
+    assert mv[8]['implemented'] is True
+    mv_lite = all_variants('lite')
+    assert sum(1 for m in mv_lite if m['implemented']) == 8
+    assert mv_lite[8]['implemented'] is False
     assert variant_metadata(0)['recommended'] is True
     assert variant_family(20) == ('staggered', 'vertical', 0)   # v<20 横、v>=20 纵
     assert variant_family(16) == ('staggered', 'horizontal', 0)

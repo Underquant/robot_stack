@@ -869,11 +869,14 @@ Content-Type: application/json
 - 函数：`fetchTfPose()`
 - 超时：8s，静默失败（老固件可能 404，返回 `available=false`）
 - 参数：无
-- 响应 `data`：
+- 响应 `data`（`x/y/yaw` 为**机器人当前位姿 map→base**）：
 
 ```json
-{ "available": true, "x": 1.23, "y": 4.56, "yaw": 0.78, "yaw_deg": 44.7 }
+{ "available": true, "frame_id": "map", "x": 1.23, "y": 4.56, "yaw": 0.78, "yaw_deg": 44.7, "age_sec": 0.2 }
 ```
+
+- 语义：来自 relocalization 发布的 `/global_pose`，机器人一动位姿就变，接口每次读 1s 内的最新值。
+  没有有效位姿（未定位）时返回 `available=false`，App 静默失败。
 
 ### 7.2 GET `/slam/scan` —— 激光扫描点
 
@@ -886,12 +889,13 @@ Content-Type: application/json
 { "available": true, "points": [[1.0, 2.0], [1.1, 2.1]], "frame": "base_footprint", "count": 2 }
 ```
 
-- 用途：App 拿当前一帧扫描点与 PGM 地图做点云对齐，算出初始位姿后调 `POST /slam/origin`。
-- **坐标（关键）**：点是「底盘系」——以机器人为原点、x 朝前的二维偏移。App 侧
-  `MapPickActivity.renderScan()` / `LocalizationScanMatcher.score()` 用
-  `world = center(x,y) + R(yaw)·p` 把点投到 PGM(map) 系再与墙体打分，因此后端必须给底盘系点，
+- 用途：App 拿当前一帧扫描点与 PGM 对齐，反算初始位姿后调 `POST /slam/origin`。
+- **坐标（关键）**：点始终是「底盘系」——以机器人为原点、x 朝前的二维偏移。App 用
+  `world = center(x,y) + R(yaw)·p` 把点投到 PGM(map) 系再与墙体打分，因此后端给底盘系点，
   不能给已投到 map 的点（否则重复平移旋转）。`frame` 字段如实返回 `base_footprint`；
-  只有在尚未收到 `/odom`（FAST-LIO 未出里程计）时才退化为 `odom`。
+  只有在尚未收到 `/odom`（FAST-LIO 未出里程计）时才退化为原样 odom 点并标注 `frame="odom"`。
+  底盘变换来自 FAST-LIO 的 `odom→base`，与配准状态无关，自动初始化失败时照样能取点。
+  后端只用 yaw + 平面位移（planarize），避免地面颠簸的 roll/pitch/z 混进二维点。
 - **与自动定位解耦**：底盘变换来自 FAST-LIO 的 `odom→base`，不依赖 `map→odom`，
   所以即使自动初始化定位失败（没有 map→odom，正是需要手动标原点的场景）也照样能取到可用点；
   用户对齐后经 `POST /slam/origin` → `/initialpose` 发布 `map→base`，relocalization 立即重新配准。
@@ -905,6 +909,10 @@ Content-Type: application/json
 
 - 函数：`setRobotOrigin(mapName, x, y, theta)`
 - 超时：180s（后端最长约 60s）
+- **成功判定**：后端发布 `/initialpose` 后会等待 relocalization 真正重新配准进入
+  `TRACKING + ready`（轮询 localization/status，最长 60s），达标才回 `status=success`
+  且 `localized=true`；超时未达标回 `status=error` + `localized=false`，App 据此判失败。
+  确保「HTTP 成功」等价于「确实定位成功」，不再有发完位姿就假报成功的窗口。
 - 请求体：
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1309,8 +1317,14 @@ Content-Type: application/json
 
 ### 11.9 路径方案（4 个接口）
 
-覆盖规划已改为轻量几何规划（2026-12-14）：以框选边框为第一道作业线依次推进，
-纯几何毫秒级，不再对每张图做栅格腐蚀/连通域/A*。方案共 24 项（元数据与规划内核同源）：
+覆盖规划默认使用**车机完整算法**（`plan.planner_engine: full`，2026-12-18）：24 方案
+（弓字 0~7 / 螺旋 8~15 / 错位光栅 16~23）全部真正实现，含栅格 A* 避障与进段规划，
+从 `coverage_planner_ws` 原样移植进 `rs_navigation`。轻量几何引擎保留作回退对照
+（`planner_engine: lite`，仅 0~7 弓字、8~23 降级）。两引擎 App 接口完全相同，
+`plan.variant` 与 `plan.edge_sweep` 语义一致；元数据与规划内核同源，共 24 项：
+
+> 在线切换：`ros2 param set /coverage plan.planner_engine lite`（或 `full`）。
+> `/path/variants` 的 `implemented` 字段随引擎变化：`full` 下 24 项全 `true`，`lite` 下仅 0~7。
 
 | 接口 | 方法 | 路径 | 说明 |
 |---|---|---|---|

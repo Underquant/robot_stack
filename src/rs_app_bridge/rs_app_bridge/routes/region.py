@@ -74,7 +74,7 @@ except ImportError:  # pragma: no cover - 仅在脱离工作区的单测里触�
         return {'variant': v, 'name': f'{_CORNERS[corner]}·{_NAMES[(v // 4) % 6]}',
                 'family': fam, 'direction': direction, 'start_corner': corner,
                 'start_corner_name': _CORNERS[corner], 'recommended': v in (0, 2, 8, 16),
-                'supports_edge_sweep': True, 'implemented': v < 8}
+                'supports_edge_sweep': True, 'implemented': True, 'engine': 'full'}
 
     def variant_metadata(v):
         return _local_meta(int(v) % 24)

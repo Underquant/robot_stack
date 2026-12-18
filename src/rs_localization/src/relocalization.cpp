@@ -1,6 +1,7 @@
 #include "frames.hpp"
 #include "robot_path.hpp"
 #include "local_registration.hpp"
+#include "map_odom_eskf.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -98,6 +99,42 @@ public:
     scheduler_ = RegistrationScheduler(sp);
     unverified_time_ = declare_parameter("schedule.max_unverified_time", 30.0);
     sched_smoothing_ = declare_parameter("schedule.tf_smoothing", 0.7);
+
+    // ---- map→odom ESKF（替代固定 α 低通）----
+    // 全部参数可运行时通过 localization.yaml 的 eskf.* 调整；
+    // eskf.enabled=false 时完全回退到原固定 α 行为（安全回滚开关）。
+    MapOdomESKF::Config ec;
+    ec.enabled = declare_parameter("eskf.enabled", true);
+    ec.sigma_q_xy = declare_parameter("eskf.sigma_q_xy", ec.sigma_q_xy);
+    ec.sigma_q_yaw = declare_parameter("eskf.sigma_q_yaw", ec.sigma_q_yaw);
+    ec.sigma_q_yaw_rot = declare_parameter("eskf.sigma_q_yaw_rot", ec.sigma_q_yaw_rot);
+    ec.sigma_r_x = declare_parameter("eskf.sigma_r_x", ec.sigma_r_x);
+    ec.sigma_r_y = declare_parameter("eskf.sigma_r_y", ec.sigma_r_y);
+    ec.sigma_r_yaw = declare_parameter("eskf.sigma_r_yaw", ec.sigma_r_yaw);
+    ec.correlation_inflation = declare_parameter("eskf.correlation_inflation", ec.correlation_inflation);
+    ec.max_condition = declare_parameter("eskf.max_condition", ec.max_condition);
+    ec.mahalanobis_gate = declare_parameter("eskf.mahalanobis_gate", ec.mahalanobis_gate);
+    ec.rate_limit_xy = declare_parameter("eskf.rate_limit_xy", ec.rate_limit_xy);
+    ec.rate_limit_yaw = declare_parameter("eskf.rate_limit_yaw", ec.rate_limit_yaw);
+    ec.confirm_count = declare_parameter("eskf.confirm_count", ec.confirm_count);
+    ec.confirm_sigma = declare_parameter("eskf.confirm_sigma", ec.confirm_sigma);
+    ec.max_step_distance = declare_parameter("eskf.max_step_distance", ec.max_step_distance);
+    ec.log_stats = declare_parameter("eskf.log_stats", false);
+    if (!(ec.sigma_q_xy > 0 && ec.sigma_q_yaw > 0 && ec.sigma_q_yaw_rot >= 0 &&
+      ec.sigma_r_x > 0 && ec.sigma_r_y > 0 && ec.sigma_r_yaw > 0 &&
+      ec.correlation_inflation >= 1 && ec.mahalanobis_gate > 0 &&
+      ec.rate_limit_xy > 0 && ec.rate_limit_yaw > 0 && ec.confirm_count >= 1 &&
+      ec.max_step_distance > 0))
+    {
+      throw std::invalid_argument("Invalid eskf.* parameters");
+    }
+    eskf_cfg_ = ec;
+    eskf_.configure(ec);
+    if (ec.enabled) {
+      RCLCPP_INFO(get_logger(), "map->odom ESKF enabled: q_xy=%.4f m/m r_y=%.4f m gate=%.2f slew=%.2f m/s",
+        ec.sigma_q_xy, ec.sigma_r_y, ec.mahalanobis_gate, ec.rate_limit_xy);
+    }
+
     dr_timeout_ = declare_parameter("dead_reckoning.timeout", 60.0);
     dr_distance_ = declare_parameter("dead_reckoning.max_distance", 15.0);
     dr_retry_ = std::chrono::duration<double>(declare_parameter("dead_reckoning.retry_period", 0.5));
@@ -198,9 +235,9 @@ public:
         map_from_base_hint_ = hint;
         map_from_odom_.reset();          // 人工给定位姿：放弃当前跟踪，立即重新配准
         dr_map_from_odom_.reset();
+        eskf_.invalidate();              // ESKF 同步重置，避免旧 map→odom 污染新定位
         scheduler_.reset();
         last_global_attempt_ = Clock::time_point{};
-        processed_sequence_ = 0;         // 让当前缓冲的最新一帧也能作为重新配准的起点
         set_ready(false);
         RCLCPP_INFO(get_logger(), "Received /initialpose x=%.2f y=%.2f yaw=%.2f: "
           "tracking reset, re-registering from hint",
@@ -228,6 +265,15 @@ public:
         set_ready(false);
       }
       publish_confidence();   // DEAD_RECKONING 下按时间衰减，这里负责按 10Hz 把衰减值发出去
+      if (eskf_cfg_.log_stats && eskf_.enabled()) {
+        if (!last_eskf_log_ || std::chrono::duration<double>(now - *last_eskf_log_).count() > 5.0) {
+          last_eskf_log_ = now;
+          const auto & st = eskf_.stats();
+          RCLCPP_INFO(get_logger(), "ESKF stats accepted=%zu rejected=%zu rate_rejected=%zu "
+            "confirmed=%zu nis=%.2f", st.accepted, st.rejected, st.rate_rejected,
+            st.confirmed, st.last_nis);
+        }
+      }
     });
   }
 
@@ -238,6 +284,7 @@ private:
     rclcpp::Time stamp;
     Clock::time_point received;
     size_t sequence;
+    std::optional<Eigen::Isometry3d> odom_at_scan;  // 接收该帧时的 odom 位姿（调度器时间对齐用）
   };
 
   size_t min_points() const {return static_cast<size_t>(neighbors_) * 3;}
@@ -316,11 +363,12 @@ private:
       map_from_odom_.reset();
       dr_map_from_odom_.reset();
       tf_map_from_odom_.reset();   // 时间回跳（bag 循环 / LIO 重启）：旧 map->odom 不再有效
+      eskf_.invalidate();
       scheduler_.reset();
       ++scan_epoch_;
       set_ready(false);
     }
-    scans_.push_back({message, stamp, Clock::now(), ++sequence_});
+    scans_.push_back({message, stamp, Clock::now(), ++sequence_, last_odom_from_base_});
     if (scans_.size() > static_cast<size_t>(global_scans_)) {
       scans_.pop_front();
     }
@@ -423,13 +471,34 @@ private:
       return;
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    last_odom_from_base_ = odom_from_base;
     const auto now = Clock::now();
+    // ESKF 预测：按本 tick 的里程增量增长 P（车不动 P 不增长）。
+    double ds = 0.0, dyaw = 0.0;
+    if (last_odom_from_base_) {
+      ds = (odom_from_base.translation() - last_odom_from_base_->translation()).head<2>().norm();
+      const Eigen::Matrix3d dR = last_odom_from_base_->linear().transpose() * odom_from_base.linear();
+      dyaw = std::atan2(dR(1, 0), dR(0, 0));
+    }
+    const double dt = std::chrono::duration<double>(now - last_odom_tick_).count();
+    last_odom_tick_ = now;
+    last_odom_from_base_ = odom_from_base;
+    eskf_.predict(ds, dyaw);
+    const auto eskf_out = eskf_.shape(dt);
+
     const bool tracking = is_tracking(now) &&
       std::abs((stamp - accepted_scan_->stamp).seconds()) <= track_timeout();
+    // ESKF 启用时：发布值 = 最近一次配准的完整 6DOF 变换 × ESKF 限斜率修正量，
+    // 保留 GICP 的 z/roll/pitch，只替换 x/y/yaw，且输出永不反馈回滤波器。
+    const bool use_eskf = tracking && eskf_.enabled() && eskf_.initialized() && eskf_base_.has_value();
+    Eigen::Isometry3d eskf_pub = Eigen::Isometry3d::Identity();
+    if (use_eskf) {
+      eskf_pub = eskfTransform(eskf_out);
+    }
 
     // 1) TF：跟踪中用当前估计；失定位时保持最后一次有效值（LIO 递推），树不断开
-    const auto & tf_source = tracking ? map_from_odom_ : tf_map_from_odom_;
+    const Eigen::Isometry3d * tf_source = use_eskf ? &eskf_pub :
+      (tracking ? (map_from_odom_ ? &*map_from_odom_ : nullptr) :
+                  (tf_map_from_odom_ ? &*tf_map_from_odom_ : nullptr));
     if (tf_source && (tracking || (hold_tf_when_lost_ && !dead_reckoning_valid()))) {
       broadcaster_.sendTransform(stamped_transform(
           *tf_source, stamp + rclcpp::Duration::from_seconds(tf_future_offset_), "map", "odom"));
@@ -449,7 +518,8 @@ private:
     if (tracking) {
       publish_state("TRACKING");
     }
-    const Eigen::Isometry3d & map_from_odom = tracking ? *map_from_odom_ : *dr_map_from_odom_;
+    const Eigen::Isometry3d & map_from_odom = use_eskf ? eskf_pub :
+      (tracking ? *map_from_odom_ : *dr_map_from_odom_);
     if (dr) {
       broadcaster_.sendTransform(stamped_transform(
           map_from_odom, stamp + rclcpp::Duration::from_seconds(tf_future_offset_), "map", "odom"));
@@ -475,14 +545,28 @@ private:
     return out;
   }
 
+  // ESKF 输出 → 发布用 map→odom：在最近一次配准的完整 6DOF 基底上，
+  // 叠加 x/y/yaw 的限斜率修正量（右扰动，odom 系），z/roll/pitch 保持 GICP 原值。
+  Eigen::Isometry3d eskfTransform(const MapOdomESKF::Observation & out) const
+  {
+    Eigen::Isometry3d T = eskf_base_.value_or(Eigen::Isometry3d::Identity());
+    Eigen::Isometry3d delta = Eigen::Isometry3d::Identity();
+    delta.linear() = Eigen::AngleAxisd(
+      MapOdomESKF::wrap(out.yaw - eskf_base_yaw_), Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    delta.translation() << out.x - eskf_base_x_, out.y - eskf_base_y_, 0.0;
+    return T * delta;
+  }
+
   void register_scan()
   {
     std::deque<BufferedScan> window;
     std::optional<Eigen::Isometry3d> previous;
     size_t epoch;
+    Clock::time_point reg_start;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       const auto now = Clock::now();
+      reg_start = now;   // 配准开始时刻：帧新鲜度必须以它为准，见下方 early return
       if (map_from_odom_ && !is_tracking(now)) {
         enter_dead_reckoning(*map_from_odom_);
       }
@@ -545,7 +629,11 @@ private:
 
     std::lock_guard<std::mutex> lock(mutex_);
     const auto & latest = window.back();
-    if (epoch != scan_epoch_ || Clock::now() - latest.received > timeout_)
+    // 帧新鲜度必须用配准开始时刻判断：整图 6DOF GICP 单次可耗时 1~3s，若用完成
+    // 时刻 Clock::now() 会把配准自身耗时算进帧年龄，> tracking_timeout 时把已经
+    // 成功的 candidate 丢弃——hint 不清除、map_from_odom_ 不赋值，表现为反复
+    // "Aligned from pose hint" 却始终进不了 tracking。epoch 变化仍需丢弃（时间回跳）。
+    if (epoch != scan_epoch_ || reg_start - latest.received > timeout_)
     {
       return;
     }
@@ -561,20 +649,66 @@ private:
       if (planar_) {
         *candidate = planarize(*candidate);
       }
-      const double smooth = mode_ == "continuous" ? tf_smoothing_ : sched_smoothing_;
-      if (previous && smooth > 0.0 && smooth < 1.0) {
-        const double a = smooth;
-        const Eigen::Vector3d t = (1 - a) * previous->translation() + a * candidate->translation();
-        const Eigen::Quaterniond q = Eigen::Quaterniond(previous->linear()).slerp(a, Eigen::Quaterniond(candidate->linear()));
-        candidate->linear() = q.toRotationMatrix();
-        candidate->translation() = t;
+      if (eskf_.enabled()) {
+        const double cand_yaw = std::atan2(candidate->linear()(1, 0), candidate->linear()(0, 0));
+        MapOdomESKF::Observation obs;
+        obs.x = candidate->translation().x();
+        obs.y = candidate->translation().y();
+        obs.yaw = cand_yaw;
+        bool eskf_ok = false;
+        if (!eskf_.initialized()) {
+          // 首次初始化 / 重定位：直接 snap，不经过门限与限斜率。
+          eskf_.reset(obs.x, obs.y, obs.yaw);
+          eskf_ok = true;
+        } else {
+          Eigen::Matrix3d R = MapOdomESKF::covarianceFromInformation(last_information_, cand_yaw, eskf_cfg_);
+          R = MapOdomESKF::inflateByQuality(
+            R, last_overlap_, overlap_, last_kiss_inliers_, static_cast<size_t>(min_inliers_));
+          obs.R = R;
+          eskf_ok = eskf_.update(obs);
+        }
+        if (eskf_ok) {
+          // 只把被接受的配准作为 ESKF 基底：被拒绝的坏匹配连 z/roll/pitch 都不能进 TF。
+          // 以完整 6DOF 为基底，把其 x/y/yaw 对齐到 ESKF 滤波状态，后续只叠加限斜率修正量。
+          eskf_base_ = *candidate;
+          const auto st = eskf_.state();
+          eskf_base_->translation().x() = st.x;
+          eskf_base_->translation().y() = st.y;
+          eskf_base_->linear() =
+            Eigen::AngleAxisd(st.yaw - cand_yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix()
+            * eskf_base_->linear();
+          eskf_base_x_ = st.x;
+          eskf_base_y_ = st.y;
+          eskf_base_yaw_ = st.yaw;
+          map_from_odom_ = eskfTransform(eskf_.output());
+          tf_map_from_odom_ = map_from_odom_;
+        }
+
+        if (eskf_.suspect()) {
+          const Eigen::Isometry3d last_valid = map_from_odom_.value_or(*candidate);
+          enter_dead_reckoning(last_valid);
+          tf_map_from_odom_ = last_valid;
+          RCLCPP_WARN(get_logger(), "ESKF rejected %zu consecutive registrations: "
+            "enter DEAD_RECKONING for global re-match", eskf_.consecutiveRejections());
+        }
+      } else {
+        const double smooth = mode_ == "continuous" ? tf_smoothing_ : sched_smoothing_;
+        if (previous && smooth > 0.0 && smooth < 1.0) {
+          const double a = smooth;
+          const Eigen::Vector3d t = (1 - a) * previous->translation() + a * candidate->translation();
+          const Eigen::Quaterniond q = Eigen::Quaterniond(previous->linear()).slerp(a, Eigen::Quaterniond(candidate->linear()));
+          candidate->linear() = q.toRotationMatrix();
+          candidate->translation() = t;
+        }
+        map_from_odom_ = candidate;
+        tf_map_from_odom_ = candidate;
       }
-      map_from_odom_ = candidate;
-      tf_map_from_odom_ = candidate;
       accepted_scan_ = latest;
       failures_ = 0;
-      if (last_odom_from_base_) {
-        scheduler_.success(seconds(Clock::now()), *last_odom_from_base_);
+      // 调度器基线用「配准所用扫描帧」对应的 odom 位姿，而不是配准完成时刻的
+      // 当前 odom —— 整图 GICP 可耗时 1~3 s，用后者会把运动量算进距离触发条件。
+      if (latest.odom_at_scan) {
+        scheduler_.success(seconds(Clock::now()), *latest.odom_at_scan);
       }
       if (!previous) {
         RCLCPP_INFO(get_logger(), "KISS-Matcher initialization verified by small_gicp");
@@ -611,6 +745,7 @@ private:
   std::optional<Eigen::Isometry3d> align_from_hint(const PointCloud & source, const Eigen::Isometry3d & seed)
   {
     std::optional<Eigen::Isometry3d> best;
+    Eigen::Matrix<double, 6, 6> best_H = Eigen::Matrix<double, 6, 6>::Zero();
     double best_ratio = 0.0;
     for (const double dyaw : hint_yaw_offsets_) {
       Eigen::Isometry3d init = seed;
@@ -625,8 +760,13 @@ private:
       }
       const size_t close = count_inliers(source, result.T_target_source, *target_tree_);
       const double ratio = static_cast<double>(close) / source.size();
-      if (ratio > best_ratio) {best_ratio = ratio; best = result.T_target_source;}
+      if (ratio > best_ratio) {
+        best_ratio = ratio;
+        best = result.T_target_source;
+        best_H = result.H;
+      }
     }
+    last_information_ = best_H;
     last_overlap_ = best_ratio;
     if (!best || best_ratio < overlap_) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
@@ -986,6 +1126,7 @@ private:
     // 初始化和跟踪统一用整张先验地图、6 自由度 GICP
     const auto result = align_gicp(*target_, *target_tree_, *source, seed, settings_);
     const auto & pose = result.T_target_source;
+    last_information_ = result.H;   // 供 ESKF 按 Hessian 退化方向自适应 R
     if (!result.converged || !pose.matrix().allFinite() || !std::isfinite(result.error)) {
       return std::nullopt;
     }
@@ -1046,6 +1187,14 @@ private:
   std::string mode_ = "scheduled";
   double scan_voxel_ = 0.2, unverified_time_ = 30.0, sched_smoothing_ = 0.7;
   RegistrationScheduler scheduler_;
+  // ---- map→odom ESKF 状态 ----
+  MapOdomESKF eskf_;
+  MapOdomESKF::Config eskf_cfg_;
+  Eigen::Matrix<double, 6, 6> last_information_ = Eigen::Matrix<double, 6, 6>::Zero();
+  std::optional<Eigen::Isometry3d> eskf_base_;   // 最近一次配准的完整 6DOF 基底（x/y/yaw 已对齐 ESKF 状态）
+  double eskf_base_x_ = 0.0, eskf_base_y_ = 0.0, eskf_base_yaw_ = 0.0;
+  Clock::time_point last_odom_tick_{};
+  std::optional<Clock::time_point> last_eskf_log_;
   std::atomic<bool> force_check_{false};
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr correct_srv_;
   rclcpp::CallbackGroup::SharedPtr calib_group_;

@@ -478,7 +478,34 @@ sequenceDiagram
 
 ## 7. 覆盖规划（Boustrophedon）
 
-### 7.1 规划流程
+### 7.0 规划引擎与配置选择（2026-12-18）
+
+`coverage.yaml` → `plan.planner_engine` 选择覆盖规划内核（**App 接口、srv、话题、Plan/Step
+结构完全不变**，只换算法内核）：
+
+| 引擎 | 实现 | 方案支持 | 位置 |
+|---|---|---|---|
+| `full`（默认） | 车机完整算法：弓字/螺旋/错位光栅 + 栅格 A* 绕障 + 自交叉修复 + 直线/轴向台阶/A* 进段 | **24 方案全部真正实现**，无降级 | `rs_navigation/planning/full_core/`（从 `coverage_planner_ws.zip` 原样移植）+ `full_coverage.py`（适配层） |
+| `lite`（回退对照） | 轻量几何：框选边框起线、局部矩形侧移 + 有界 A* 绕障 | 仅 0~7 弓字；8~23 降级到 `v%8` 弓字并标 `stats.degraded_from` | `rs_navigation/planning/variant_planner.py` |
+
+- 依赖：`full` 内核的可选 `cv2`（`python3-opencv`）用于区域连通域过滤与连接软掩码；
+  缺失时路径仍不越界/不穿核心障碍，但个别方案可能贴边出现自交叉（与车机原行为一致）。
+- 坐标口径：本栈 `block_mask[row,col]` 的 row 沿世界 +y，内核 `occ_map` 的 row 0 是图像顶部，
+  适配层 `full_coverage.py` 用 `np.flipud` 对齐；本栈已膨胀的掩码经 `preinflated_mask` 复用，
+  避免内核二次膨胀。
+- `plan.variant`（0~23）与 `plan.edge_sweep` 对两个引擎语义一致；`full` 下贴边为
+  「首末行贴框、全程一条路径」，不追加独立闭合环（2026-12-15 用户口径）。
+- 切换引擎会使断点签名失效（`_plan_signature_for` 纳入 `planner_engine`），避免跨引擎续作。
+- App 的 `/path/variants` 元数据 `implemented` 字段随引擎变化：`full` 下 24 项全 `true`，
+  `lite` 下仅 0~7 为 `true`。
+
+在线切换（无需重启，下次规划生效）：
+
+```bash
+ros2 param set /coverage plan.planner_engine full    # 或 lite
+```
+
+### 7.1 规划流程（`use_variant_planner=false` 时的旧 Boustrophedon 内核）
 输入：栅格地图、机器人位置、矩形区域、起点角。输出：`Step` 序列（`sweep / lateral / transit / turn`）。
 
 ```mermaid

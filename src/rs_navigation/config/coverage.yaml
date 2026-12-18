@@ -46,6 +46,11 @@ coverage:
 
       # ======== 轻量 variant 规划（use_variant_planner=true 时生效）========
       use_variant_planner: true      # false=退回旧 CoveragePlanner（弓字+单元分解+A*，慢）
+      # 规划引擎（use_variant_planner=true 时生效）：
+      #   full = 车机完整 24 方案（弓字/螺旋/错位光栅 + A* 避障 + 进段），默认；
+      #   lite = 旧轻量几何（仅 0~7 弓字，8~23 降级到弓字），回退对照。
+      # 两者 App 接口、srv、话题、Plan/Step 完全一致，仅算法内核不同。
+      planner_engine: full
       variant: 0                     # 0~23，App 经 /path/set-variant 在线切换
       edge_sweep: true               # 贴边补扫：默认开启，App 可经 set-variant 的 edge_sweep 关
       avoid_obstacles: true          # 第二阶段：只改被障碍穿过的作业行

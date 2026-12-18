@@ -85,10 +85,24 @@ def variant_name(variant: int) -> str:
     return f'{CORNER_NAMES[corner]}·{kind}'
 
 
-def variant_metadata(variant: int) -> dict:
-    """单个方案的元数据（App /path/variants、/variant-info 用）。"""
+def variant_metadata(variant: int, engine: str | None = None) -> dict:
+    """单个方案的元数据（App /path/variants、/variant-info 用）。
+
+    implemented 反映「当前引擎是否真正实现了该方案」：
+      - full（默认）：24 方案全部真正实现（车机完整算法）；
+      - lite：仅 0~7 弓字，8~23 降级到弓字（保留作回退对照）。
+    App 侧字段结构与取值语义不变，只是完整引擎下 8~23 不再是降级桩。
+    """
     v = int(variant) % 24
     family, direction, corner = variant_family(v)
+    if engine is None:
+        # 默认跟随当前生效引擎，避免 App 在完整算法下仍显示「未实现」。
+        try:
+            from . import normalize_engine
+            engine = normalize_engine(_active_engine[0])
+        except Exception:  # noqa: BLE001   （单测直接 import 本模块时的兜底）
+            engine = 'full'
+    implemented = True if str(engine).lower() != 'lite' else (v < _IMPLEMENTED)
     return {
         'variant': v,
         'name': variant_name(v),
@@ -98,13 +112,21 @@ def variant_metadata(variant: int) -> dict:
         'start_corner_name': CORNER_NAMES[corner],
         'recommended': v in RECOMMENDED_VARIANTS,
         'supports_edge_sweep': True,
-        # App 可据此提示「本方案当前按弓字生成」，不误导用户以为螺旋已实现。
-        'implemented': v < _IMPLEMENTED,
+        'implemented': implemented,
+        'engine': 'lite' if str(engine).lower() == 'lite' else 'full',
     }
 
 
-def all_variants() -> List[dict]:
-    return [variant_metadata(v) for v in range(24)]
+# 当前生效引擎（由 coverage_node 启动时设置），仅影响元数据的 implemented 提示。
+_active_engine = ['full']
+
+
+def set_active_engine(engine: str) -> None:
+    _active_engine[0] = engine
+
+
+def all_variants(engine: str | None = None) -> List[dict]:
+    return [variant_metadata(v, engine) for v in range(24)]
 
 
 def _effective_variant(v: int) -> int:
@@ -681,7 +703,8 @@ def plan_variant(region_points: Sequence[Sequence[float]], variant: int = 0,
                  edge_inset: float = 0.0,
                  block_mask: np.ndarray | None = None,
                  map_origin: Point = (0.0, 0.0), map_resolution: float = 0.05,
-                 avoid_obstacles: bool = False) -> Plan:
+                 avoid_obstacles: bool = False,
+                 robot_width: float = 1.0) -> Plan:
     """区域 + variant → 覆盖 Plan（纯几何，毫秒级）。
 
     Args:

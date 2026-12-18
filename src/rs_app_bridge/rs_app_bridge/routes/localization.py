@@ -12,6 +12,39 @@ from ..ros_bridge import ros_bridge
 
 router = APIRouter(prefix='/api/v1/slam')
 
+# 手动设原点后等待 relocalization 真正配准成功的最长时间/轮询间隔。
+ORIGIN_WAIT_TIMEOUT_S = 60.0
+ORIGIN_WAIT_POLL_S = 0.2
+
+
+async def _wait_until_localized(node, timeout_s=ORIGIN_WAIT_TIMEOUT_S,
+                                poll_s=ORIGIN_WAIT_POLL_S) -> tuple[bool, dict]:
+    """发布 /initialpose 后轮询，直到 localization 进入 TRACKING + ready。
+
+    返回 (是否成功, {state, confidence, source})。只读 bridge 缓存的最新消息，
+    不阻塞 ROS executor；get_latest 仅取缓存、不调 rclpy，可直接在事件循环里调用。
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    last = {'state': 'unknown', 'confidence': 0.0, 'source': 'none'}
+    while True:
+        status = node.get_latest('localization/status', max_age=2.0)
+        state = node.get_latest('localization/state', max_age=2.0)
+        ready = node.get_latest('localization/ready', max_age=2.0)
+        s = status[0] if status else None
+        state_name = getattr(s, 'state', '') or (state[0].data if state else '')
+        is_ready = bool(ready and ready[0].data) or bool(s and getattr(s, 'ready', False))
+        last = {
+            'state': state_name or 'unknown',
+            'confidence': float(getattr(s, 'confidence', 0.0) or 0.0),
+            'source': getattr(s, 'source', '') or 'none',
+        }
+        if state_name == 'TRACKING' and is_ready:
+            return True, last
+        if loop.time() >= deadline:
+            return False, last
+        await asyncio.sleep(poll_s)
+
 
 @router.post('/origin')
 async def set_origin(data: dict):
@@ -54,8 +87,24 @@ async def set_origin(data: dict):
     msg.pose.pose.orientation.z = math.sin(yaw / 2.0)
     msg.pose.pose.orientation.w = math.cos(yaw / 2.0)
     node.initialpose_pub.publish(msg)
-    return ok_result({'x': x, 'y': y, 'theta': yaw},
-                     message='已发布 /initialpose，relocalization 将以此为中心重新配准')
+    # 发布 /initialpose 只是「请求」，真正成功要等 relocalization 重新配准进入
+    # TRACKING + ready。App 仅凭 HTTP status 判断成功与否，所以未达标必须回 error，
+    # 否则会出现「后端还没定位、App 已弹定位成功」的假成功。
+    localized, info = await _wait_until_localized(
+        node, ORIGIN_WAIT_TIMEOUT_S, ORIGIN_WAIT_POLL_S)
+    payload = {
+        'localized': localized,
+        'map_name': name or ms.selected(),
+        'x': x, 'y': y, 'yaw': yaw,
+        'confidence': round(info['confidence'], 1),
+        'auto_searched': False,
+        'source': 'manual',
+    }
+    if localized:
+        return ok_result(payload, message='定位成功')
+    return err_result(
+        f'等待定位超时（{int(ORIGIN_WAIT_TIMEOUT_S)}s），当前状态 {info["state"]}，请重新选点或检查地图',
+        data=payload)
 
 
 @router.post('/origin/auto')

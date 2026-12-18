@@ -47,6 +47,11 @@ from .msg_convert import path_to_points
 _LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                       reliability=ReliabilityPolicy.RELIABLE)
 
+# /slam/scan 真正采样的最小间隔（秒）。App 点云对齐界面可能高频轮询该接口，
+# 若每次都打到 relocalization/get_scan_points，会在 RK3588 上反复采样+抽点。
+# 1 秒内的请求复用同一帧缓存，等效把点云发送频率限制到 1Hz。设为 0 可关闭节流。
+SCAN_SAMPLE_INTERVAL_S = 1.0
+
 # 必须与 coverage_node.TOPIC_SELECTED_REGION_POINTS 一致，且用绝对路径。
 # 之前两侧都是相对名，任一侧带命名空间就会变成两个不同话题，
 # 表现是 App 报 "subscriber not available"。
@@ -184,6 +189,9 @@ class AppBridgeNode(Node):
         # App 点云对齐取点：relocalization 按需采样，无请求时不发布/不计算。
         self._scan_points_client = self.create_client(
             GetScanPoints, 'relocalization/get_scan_points', callback_group=cb)
+        # 取点节流缓存：1 秒内复用同一帧结果，避免 App 高频轮询反复触发采样。
+        # 时间戳用 monotonic（取点方法在 to_thread 里调用，可能并发进入）。
+        self._scan_cache: dict = {'at': 0.0, 'key': None, 'data': None}
 
         # ---- Nav2 NavigateToPose action（单点导航）----
         self._nav_action_client = ActionClient(self, NavigateToPose, 'navigate_to_pose',
@@ -498,7 +506,31 @@ class AppBridgeNode(Node):
         relocalization 侧完全按需计算：没有请求就不采样、不发布。返回 dict：
           {available, points: [[x, y], ...], frame, count, reason?}
         仅从非 executor 线程调用（FastAPI 里用 asyncio.to_thread）。
+
+        节流：SCAN_SAMPLE_INTERVAL_S（默认 1s）内对相同 max_points 的请求复用缓存，
+        把真正打向 relocalization 的采样频率限制到 1Hz。只缓存成功结果；取点失败
+        不缓存，避免把 service 暂不可用的瞬时故障固化成 1 秒陈旧数据。
         """
+        key = int(max_points)
+        now = time.monotonic()
+        with self._lock:
+            cached = self._scan_cache
+            if (SCAN_SAMPLE_INTERVAL_S > 0.0 and cached['data'] is not None
+                    and cached['key'] == key
+                    and now - cached['at'] < SCAN_SAMPLE_INTERVAL_S):
+                return cached['data']
+
+        # 真正的取点放在锁外，避免并发请求串行等待 ROS service（最长 timeout 秒）。
+        data = self._fetch_scan_points(key, timeout)
+
+        with self._lock:
+            if data.get('available'):
+                self._scan_cache = {
+                    'at': time.monotonic(), 'key': key, 'data': data}
+            return data
+
+    def _fetch_scan_points(self, max_points: int, timeout: float) -> dict:
+        """真正向 relocalization 取一帧点（无节流），供 get_scan_points 调用。"""
         if not self._scan_points_client.wait_for_service(timeout_sec=timeout):
             return {'available': False, 'reason': 'service relocalization/get_scan_points not available'}
         req = GetScanPoints.Request()

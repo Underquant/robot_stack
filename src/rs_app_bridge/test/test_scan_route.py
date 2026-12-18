@@ -61,6 +61,56 @@ def test_scan_default_max_points(client):
     assert calls == [1000]
 
 
+def test_get_scan_points_throttles_to_1hz(monkeypatch):
+    """get_scan_points 节流：1 秒内相同 max_points 复用同一帧，把采样频率限制到 1Hz。
+
+    直接测 AppBridgeNode.get_scan_points 的逻辑，绕过 ROS 节点构造：用 __new__ 建实例、
+    注入假时钟和假的底层取点函数，统计真正打到底层 _fetch_scan_points 的次数。
+    """
+    import threading
+    from rs_app_bridge import ros_bridge as rb
+
+    node = rb.AppBridgeNode.__new__(rb.AppBridgeNode)
+    node._lock = threading.RLock()
+    node._scan_cache = {'at': 0.0, 'key': None, 'data': None}
+
+    clock = [1000.0]
+    monkeypatch.setattr(rb.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(rb, 'SCAN_SAMPLE_INTERVAL_S', 1.0)
+
+    fetches = []
+    ok_data = {'available': True, 'points': [[0.0, 0.0]], 'frame': 'base_footprint', 'count': 1}
+    fail_data = {'available': False, 'reason': 'service not available'}
+    state = {'fail': False}
+
+    def fake_fetch(max_points, timeout):
+        fetches.append(max_points)
+        return fail_data if state['fail'] else ok_data
+
+    node._fetch_scan_points = fake_fetch
+
+    # 高频连发 -> 只真正取点一次
+    for _ in range(5):
+        assert node.get_scan_points(1000)['available'] is True
+    assert fetches == [1000]
+
+    # 超过 1 秒 -> 重新取点
+    clock[0] += 1.1
+    node.get_scan_points(1000)
+    assert fetches == [1000, 1000]
+
+    # max_points 变化 -> 强制重取
+    node.get_scan_points(200)
+    assert fetches == [1000, 1000, 200]
+
+    # 失败不缓存 -> 两次都打到底层
+    state['fail'] = True
+    clock[0] += 1.1
+    assert node.get_scan_points(1000)['available'] is False
+    assert node.get_scan_points(1000)['available'] is False
+    assert fetches == [1000, 1000, 200, 1000, 1000]
+
+
 def test_scan_unavailable_is_silent(monkeypatch):
     from rs_app_bridge.routes import localization
     from rs_app_bridge.ros_bridge import ros_bridge

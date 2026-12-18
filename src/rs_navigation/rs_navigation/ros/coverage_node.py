@@ -36,7 +36,8 @@ from visualization_msgs.msg import MarkerArray
 
 from ..control import BLOCKED, DONE, LateralParams, MotionParams, SegmentController
 from ..coverage import CheckpointStore, CoveragePlanner, CoverageRunner, Params
-from ..planning import order_region_points, plan_variant, seg_range_to_steps
+from ..planning import (normalize_engine, order_region_points, plan_by_engine,
+                        seg_range_to_steps, set_active_engine)
 from ..fusion import PoseFusion
 from ..geometry import GridView, find_rejoin, simplify_path
 from .region_box import RegionBox
@@ -151,6 +152,9 @@ class CoverageNode(Node):
         # avoid_obstacles=True（阶段2）：只对被挡的作业行做矩形侧边绕行；现场若绕行
         # 有问题可 ros2 param set 关闭，退回纯几何全覆盖（执行层 Nav2 仍会兜底）。
         for k, v in (('plan.variant', 0), ('plan.edge_sweep', True),
+                     # 规划引擎：full=车机完整 24 方案（默认）；lite=旧轻量几何 8 方案。
+                     # 切换只影响算法内核，srv/话题/App 字段完全不变。
+                     ('plan.planner_engine', 'full'),
                      ('plan.use_variant_planner', True),
                      ('plan.avoid_obstacles', True), ('plan.lethal_cost', 90),
                      # unknown 默认自由：激光地图大片 -1 不当障碍，否则膨胀后糊死整框
@@ -185,6 +189,10 @@ class CoverageNode(Node):
         # 话题或 launch 参数设定，cmd_plan 时读取。
         self.variant = int(self._g('plan.variant')) % 24
         self.edge_sweep = bool(self._g('plan.edge_sweep'))
+        # 规划引擎同步给元数据（/path/variants 的 implemented 字段随引擎变化）。
+        self.engine = normalize_engine(self._g('plan.planner_engine'))
+        set_active_engine(self.engine)
+        self.get_logger().info(f'规划引擎: {self.engine}（full=24方案完整算法 / lite=轻量8方案）')
         self._plan_retry_at = 0.0        # 选区/方案变更但资源未就绪时的重规划节流
         self._applied_region_sig = None  # 最近一次成功规划对应的「选区+方案」签名
         self.state = None
@@ -534,9 +542,15 @@ class CoverageNode(Node):
         t0 = time.time()
         try:
             if self._g('plan.use_variant_planner'):
-                # 轻量几何规划（默认）：以框选边框起线，variant 只指定起点角/方向。
+                # variant 规划（默认）：以框选边框起线，variant 指定起点角/方案。
+                # 按 plan.planner_engine 分发：
+                #   full（默认）= 车机完整 24 方案（弓字/螺旋/错位光栅 + A* 避障 + 进段）；
+                #   lite         = 旧轻量几何（仅 0~7 弓字，8~23 降级），回退对照。
+                # 两者入参/返回（Plan/Step）一致，srv/话题/App 字段完全不变。
                 # region_points 用 App 传的 4 顶点；RViz 轴对齐框转成 4 顶点后同样适用。
                 # 顶点先环绕序归一，避免对角乱序把区域包围盒放大（路径越界）。
+                self.engine = normalize_engine(self._g('plan.planner_engine'))
+                set_active_engine(self.engine)
                 region_points = self.oriented_region_points if self.oriented_region_points is not None \
                     else list(RegionBox.corners(self.box.box))
                 # 阶段2避障：从 /map 提取障碍掩码。row 沿世界 +y（mask[row,col]，与
@@ -577,7 +591,11 @@ class CoverageNode(Node):
                         f'框内障碍={in_region} cells, '
                         f'unknown_as_obstacle={self._g("plan.avoid_unknown_obstacle")}, '
                         f'膨胀={cell} cells')
-                plan = plan_variant(
+                # 车宽用于完整内核的进段吸附/膨胀口径，取 footprint 的横向半宽×2。
+                fp = np.asarray(self._g('plan.footprint'), float).reshape(-1, 2)
+                robot_width = max(0.05, 2.0 * float(np.abs(fp[:, 1]).max()))
+                plan = plan_by_engine(
+                    self.engine,
                     order_region_points(region_points), variant=self.variant,
                     working_width=self._clean_width(),
                     overlap=float(self._g('plan.overlap')),
@@ -585,7 +603,8 @@ class CoverageNode(Node):
                     block_mask=block_mask,
                     map_origin=(m.info.origin.position.x, m.info.origin.position.y) if block_mask is not None else (0.0, 0.0),
                     map_resolution=float(m.info.resolution) if block_mask is not None else 0.05,
-                    avoid_obstacles=block_mask is not None)
+                    avoid_obstacles=block_mask is not None,
+                    robot_width=robot_width)
             else:
                 m = self.map
                 plan = CoveragePlanner(self._plan_params()).plan(
@@ -1127,8 +1146,9 @@ class CoverageNode(Node):
         return (rect_sig,
                 tuple(round(float(self._g('plan.' + k)), 4) if not isinstance(self._g('plan.' + k), (list, tuple))
                       else tuple(self._g('plan.' + k)) for k in PLAN_KEYS),
-                # 方案/贴边补扫变了 → steps 全变，断点不可续。
-                int(self.variant), bool(self.edge_sweep), bool(self._g('plan.use_variant_planner')))
+                # 方案/贴边补扫/规划引擎变了 → steps 全变，断点不可续。
+                int(self.variant), bool(self.edge_sweep), bool(self._g('plan.use_variant_planner')),
+                normalize_engine(self._g('plan.planner_engine')))
 
 
     def _save_checkpoint(self, force=False):

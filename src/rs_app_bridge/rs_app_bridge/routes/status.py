@@ -4,11 +4,11 @@
 接口清单对照：
   GET  /api/v1/status                机器人状态：读 /robot_mode 等       -> 本文件 get_status
   GET  /api/v1/mode  POST /api/v1/mode 读写模式：/robot_mode             -> 本文件 get_mode/set_mode
-  GET  /api/v1/slam/tf_pose          当前位姿：读 /odom_base             -> 本文件 tf_pose
-                                      （本栈用 /global_pose，语义等价，见下方说明）
+  GET  /api/v1/slam/tf_pose          当前位姿：读 /global_pose           -> 本文件 tf_pose
+                                      （本栈的 map→base 位姿，语义等价接口清单的 /odom_base）
 
 说明：接口清单写的 /robot_mode、/odom_base 是旧架构（lk_Ros2grinder）的话题名，
-robot_stack 没有这两个话题——定位用 /global_pose，栈内没有统一的"机器人顶层模式"
+robot_stack 没有这两个话题——定位位姿用 /global_pose，栈内没有统一的"机器人顶层模式"
 话题（mapping/navigation 由跑哪个 launch 文件决定，不是一个运行时可切换的话题）。
 这里按 robot_stack 的真实信号源重新实现，字段名尽量贴近接口清单，方便 App 对照。
 """
@@ -70,12 +70,16 @@ async def set_mode():
 
 @router.get('/slam/tf_pose')
 async def tf_pose():
+    """返回机器人当前位姿（map→base，来自 /global_pose）。
+
+    机器人一动位姿就变，必须每次读最新缓存（1s 时效）；没有有效位姿时 available=false。
+    """
     node = ros_bridge.node
     entry = node.get_latest('global_pose', max_age=1.0)
     if entry is None:
         return ok_result({'available': False, 'x': 0.0, 'y': 0.0, 'yaw': 0.0, 'yaw_deg': 0.0})
     msg, age = entry
-    data = pose_stamped_to_dict(msg)
+    data = pose_stamped_to_dict(msg)   # frame_id=map, x/y/yaw = 机器人当前位姿
     data['available'] = True
     data['age_sec'] = round(age, 3)
     return ok_result(data)
