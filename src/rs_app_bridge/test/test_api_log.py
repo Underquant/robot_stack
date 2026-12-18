@@ -32,6 +32,11 @@ def app(monkeypatch):
     async def erase(data: dict):
         return JSONResponse({'status': 'success', 'data': {'erased': 1, 'painted': 0}})
 
+    @application.get('/api/v1/slam/scan')
+    async def scan(max_points: int = 1000):
+        return JSONResponse({'status': 'success', 'data': {
+            'available': True, 'points': [[1.0, 2.0]] * max_points}})
+
     install_api_logging(application)
     # 生产环境 logger 不向上传递；测试里在 install 之后打开以便 caplog 捕获
     monkeypatch.setattr(LOG, 'propagate', True)
@@ -86,7 +91,26 @@ def test_map_request_params_omitted(app, caplog):
     assert 'ret={"status":"success"' in line
 
 
+def test_scan_params_and_points_omitted(app, caplog):
+    # 现场要求「点云参数不要写入 log」：max_points 入参与上千个点都不得进 bridge.log
+    with caplog.at_level(logging.INFO, logger=LOG.name):
+        r = TestClient(app).get('/api/v1/slam/scan', params={'max_points': 1000})
+
+    assert r.status_code == 200
+    lines = _lines(caplog)
+    assert len(lines) == 1
+    line = lines[0]
+    assert 'GET /api/v1/slam/scan' in line
+    assert 'params=<scan params omitted>' in line
+    assert 'max_points' not in line
+    assert '<scan points omitted,' in line
+    assert '2.0' not in line and '"points"' not in line
+
+
 def test_client_still_gets_full_body(app):
     # 中间件消费了响应体再重建，客户端必须拿到完整内容（不能截断）
     r = TestClient(app).get('/api/v1/slam/map/nav', params={'name': 'm1'})
     assert r.content == b'BASE64GRID' * 500
+    # scan 同理：日志省略但 App 拿到的点数不变
+    r = TestClient(app).get('/api/v1/slam/scan', params={'max_points': 12})
+    assert len(r.json()['data']['points']) == 12

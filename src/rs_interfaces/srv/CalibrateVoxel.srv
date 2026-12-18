@@ -1,0 +1,14 @@
+# 自动标定 KISS-Matcher 的 kiss_voxel_size（闭环实测，不依赖点数公式）
+# 在独立线程里对若干候选 v 各跑 trials 次全局初始化评估，按成功率/收敛时间打分，
+# 返回成功率门槛内的最小 v（保留最多细节）。
+float32 voxel_min        # 候选下界 m，默认 0.5（大场景 0.15~0.3 已知会崩，无需扫）
+float32 voxel_max        # 候选上界 m，默认 2.0
+int32 candidates         # 粗扫候选数，默认 8
+int32 trials             # 每档独立 trial 次数，默认 3
+float32 trial_interval   # 相邻 trial 间隔秒数（等 scan 滑窗更新），默认 1.0
+bool apply_best          # 是否把最优 v 立即应用到当前定位节点，默认 false
+---
+bool success
+string message
+float32 best_voxel       # 推荐值（success=true 时有效）
+string report            # JSON：每档 {voxel, success_rate, mean_init_s, mean_inliers, mean_overlap, source_pts}

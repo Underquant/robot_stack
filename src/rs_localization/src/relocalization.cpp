@@ -2,6 +2,7 @@
 #include "robot_path.hpp"
 #include "local_registration.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -9,6 +10,10 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <random>
+#include <sstream>
+#include <iomanip>
+#include <thread>
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
@@ -25,6 +30,9 @@
 #include <std_srvs/srv/trigger.hpp>
 #include <tf2_ros/transform_broadcaster.h>
 #include <rs_interfaces/msg/localization_status.hpp>
+#include <rs_interfaces/srv/calibrate_voxel.hpp>
+#include <rs_interfaces/srv/get_scan_points.hpp>
+#include <sensor_msgs/point_cloud2_iterator.hpp>
 
 namespace rs_localization
 {
@@ -118,8 +126,11 @@ public:
     if (path.empty() || pcl::io::loadPCDFile(path, map) != 0) {
       throw std::runtime_error("Cannot load prior PCD: " + path);
     }
+    kiss_voxel_ = kiss_voxel;
+    kiss_quatro_ = kiss_quatro;
     PointCloud map_points;
     append_points(map, map_points);
+    map_cloud_ = map_points;           // 标定期只读的原始点云缓存（避免每档重复转换 500 万点）
     if (map_points.size() < min_points()) {
       throw std::runtime_error("Prior PCD contains too few finite points: " + path);
     }
@@ -171,6 +182,14 @@ public:
         res->success = true;
         res->message = "one local registration scheduled";
       });
+    // 自动标定 service：独立回调组，避免几十秒的标定阻塞 scan/odom 回调。
+    // 标定全程只读 scans_/地图快照，用局部 KISS matcher 评估，不碰主定位状态。
+    calib_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    calib_srv_ = create_service<rs_interfaces::srv::CalibrateVoxel>("relocalization/calibrate_voxel",
+      [this](const rs_interfaces::srv::CalibrateVoxel::Request::SharedPtr req,
+             rs_interfaces::srv::CalibrateVoxel::Response::SharedPtr res) {
+        calibrate_voxel(req, res);
+      }, rmw_qos_profile_services_default, calib_group_);
     initialpose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>("initialpose", 1,
       [this](const geometry_msgs::msg::PoseWithCovarianceStamped & message) {
         Eigen::Isometry3d hint;
@@ -181,9 +200,22 @@ public:
         dr_map_from_odom_.reset();
         scheduler_.reset();
         last_global_attempt_ = Clock::time_point{};
+        processed_sequence_ = 0;         // 让当前缓冲的最新一帧也能作为重新配准的起点
         set_ready(false);
-        RCLCPP_INFO(get_logger(), "Received /initialpose x=%.2f y=%.2f", hint.translation().x(), hint.translation().y());
+        RCLCPP_INFO(get_logger(), "Received /initialpose x=%.2f y=%.2f yaw=%.2f: "
+          "tracking reset, re-registering from hint",
+          hint.translation().x(), hint.translation().y(),
+          std::atan2(hint.linear()(1, 0), hint.linear()(0, 0)));
       });
+    // App 点云对齐取点 service：按需计算，无请求时零发布、零采样（省 RK3588 算力）。
+    // 独立回调组，避免请求处理阻塞 scan/odom 回调与 250ms 配准定时器。
+    scan_points_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    scan_points_srv_ = create_service<rs_interfaces::srv::GetScanPoints>(
+      "relocalization/get_scan_points",
+      [this](const rs_interfaces::srv::GetScanPoints::Request::SharedPtr req,
+             rs_interfaces::srv::GetScanPoints::Response::SharedPtr res) {
+        get_scan_points(req, res);
+      }, rmw_qos_profile_services_default, scan_points_group_);
     odom_sub_ = create_subscription<Odometry>("odom", 20,
       [this](const Odometry & message) { publish_pose(message); });
     worker_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
@@ -546,6 +578,10 @@ private:
       }
       if (!previous) {
         RCLCPP_INFO(get_logger(), "KISS-Matcher initialization verified by small_gicp");
+        // 标定用结构化日志：inliers 数 / 重叠率 / KISS 粗配准内点数 / 源点数 / 体素
+        // 格式稳定，供 voxeltune 解析（CALIB_INIT 前缀）。只在全局初始化成功时打印一次。
+        RCLCPP_INFO(get_logger(), "CALIB_INIT voxel=%.3f kiss_inliers=%zu overlap=%.4f source=%zu",
+          kiss_voxel_, last_kiss_inliers_, last_overlap_, last_source_pts_);
       }
     } else if (previous && ++failures_ >= max_failures_) {
       scheduler_.reset();
@@ -601,7 +637,320 @@ private:
     return best;
   }
 
+  // ---- 自动标定：用局部 matcher 在一次 scan 快照上评估某个 voxel 能否全局初始化 ----
+  struct TrialResult
+  {
+    bool valid = false;       // KISS coarse.valid
+    size_t inliers = 0;       // KISS 最终内点数
+    double overlap = 0.0;     // small_gicp 验证后的重叠率
+    double init_s = 0.0;      // 本次估计耗时（秒）
+    size_t source_pts = 0;
+  };
+
+  // 对一份合并扫描做单次 KISS 粗配准 + small_gicp 验证，返回可解析的指标。
+  // 不触碰成员 matcher_/状态，纯函数式评估，供标定多次独立调用。
+  TrialResult evaluate_once(const PointCloud & combined, double voxel, bool apply_quatro) const
+  {
+    TrialResult out;
+    const auto source = small_gicp::preprocess_points(
+      combined, voxel_, neighbors_, settings_.num_threads).first;
+    out.source_pts = source->size();
+    if (source->size() < min_points()) {
+      return out;
+    }
+    // 按候选体素重建 KISS target（与构造函数同源：voxel*0.5 预采样）
+    const auto sampled = small_gicp::voxelgrid_sampling(map_cloud_, voxel * 0.5);
+    if (sampled->size() < min_points()) {
+      return out;
+    }
+    kiss_matcher::KISSMatcherConfig cfg(static_cast<float>(voxel));
+    cfg.use_quatro_ = apply_quatro;
+    kiss_matcher::KISSMatcher matcher(cfg);
+    matcher.reset();
+    const auto t0 = Clock::now();
+    const auto coarse = matcher.estimate(kiss_points(*source), kiss_points(*sampled));
+    out.inliers = matcher.getNumFinalInliers();
+    out.valid = coarse.valid;
+    out.init_s = std::chrono::duration<double>(Clock::now() - t0).count();
+    if (!coarse.valid || out.inliers < static_cast<size_t>(min_inliers_) ||
+      !coarse.rotation.allFinite() || !coarse.translation.allFinite())
+    {
+      return out;
+    }
+    // 用协方差版 GICP 目标图验证，取重叠率
+    Eigen::Isometry3d seed = Eigen::Isometry3d::Identity();
+    seed.linear() = coarse.rotation;
+    seed.translation() = coarse.translation;
+    const auto result = align_gicp(*target_, *target_tree_, *source, seed, settings_);
+    if (!result.converged || !result.T_target_source.matrix().allFinite()) {
+      return out;
+    }
+    const size_t close = count_inliers(*source, result.T_target_source, *target_tree_);
+    out.overlap = static_cast<double>(close) / source->size();
+    out.init_s = std::chrono::duration<double>(Clock::now() - t0).count();
+    return out;
+  }
+
+  // 合并 scan 窗口为一份点云（与 register_scan 的拼接逻辑一致）
+  PointCloud merge_window(const std::vector<Scan::ConstSharedPtr> & window) const
+  {
+    PointCloud combined;
+    for (const auto & message : window) {
+      const auto pts = convert(*message);
+      combined.points.insert(combined.points.end(), pts.points.begin(), pts.points.end());
+    }
+    return combined;
+  }
+
+  void calibrate_voxel(const rs_interfaces::srv::CalibrateVoxel::Request::SharedPtr req,
+    rs_interfaces::srv::CalibrateVoxel::Response::SharedPtr res)
+  {
+    using RS = rs_interfaces::srv::CalibrateVoxel;
+    res->success = false;
+    res->best_voxel = 0.0f;
+    RCLCPP_INFO(get_logger(), "CALIB_ENTER vmin=%.2f vmax=%.2f cand=%d trials=%d",
+      static_cast<double>(req->voxel_min), static_cast<double>(req->voxel_max),
+      req->candidates, req->trials);
+
+    // 参数收敛：下界保护（源码 voxel<5e-3 抛异常），上界 5*v 别超过合理结构尺度
+    const double v_min = std::max(0.02, static_cast<double>(req->voxel_min));
+    const double v_max = std::min(5.0, std::max(v_min + 0.01, static_cast<double>(req->voxel_max)));
+    const int candidates = std::clamp(req->candidates, 3, 16);
+    const int trials = std::clamp(req->trials, 1, 10);
+    const double interval = std::clamp(static_cast<double>(req->trial_interval), 0.0, 5.0);
+    const bool apply_quatro = kiss_quatro_;
+
+    // 取 scan 快照：标定期间只用它，不随实时流变化，保证各档公平对比同一批扫描
+    std::vector<Scan::ConstSharedPtr> window;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      for (const auto & scan : scans_) {
+        window.push_back(scan.msg);
+      }
+    }
+    if (window.size() < static_cast<size_t>(std::min(global_scans_, 4))) {
+      res->message = "not enough buffered scans for calibration; wait for /registered_scan";
+      return;
+    }
+    const auto combined = merge_window(window);
+    if (combined.size() < min_points()) {
+      res->message = "buffered scans contain too few points";
+      return;
+    }
+
+    // 对数网格候选
+    std::vector<double> voxels;
+    const double lo = std::log(v_min), hi = std::log(v_max);
+    for (int i = 0; i < candidates; ++i) {
+      voxels.push_back(std::exp(lo + (hi - lo) * static_cast<double>(i) / (candidates - 1)));
+    }
+
+    struct Summary
+    {
+      double voxel = 0.0, pass_rate = 0.0, mean_init_s = 0.0, mean_inliers = 0.0, mean_overlap = 0.0;
+      size_t source_pts = 0;
+    };
+    std::vector<Summary> summaries;
+    std::mt19937 rng(20261217);   // 固定种子：同一批扫描的对比可复现
+
+    const int total = static_cast<int>(voxels.size()) * trials;
+    RCLCPP_INFO(get_logger(), "CALIB_START voxels=%d trials=%d scans=%zu points=%zu",
+      static_cast<int>(voxels.size()), trials, window.size(), combined.size());
+    int done = 0;
+    for (const double v : voxels) {
+      Summary s;
+      s.voxel = v;
+      size_t passes = 0, inlier_sum = 0, src_sum = 0;
+      double time_sum = 0.0, overlap_sum = 0.0;
+      for (int t = 0; t < trials; ++t) {
+        if (interval > 0.0 && t > 0) {
+          std::this_thread::sleep_for(std::chrono::duration<double>(interval));
+        }
+        // trial 扰动：对合并点云做轻微随机抽稀，制造独立样本（固定种子）
+        PointCloud trial_cloud;
+        trial_cloud.points.reserve(combined.size());
+        for (const auto & p : combined.points) {
+          if ((rng() % 100) < 90) {trial_cloud.points.push_back(p);}
+        }
+        if (trial_cloud.size() < min_points()) {
+          trial_cloud = combined;
+        }
+        const auto r = evaluate_once(trial_cloud, v, apply_quatro);
+        const bool pass = r.valid && r.inliers >= static_cast<size_t>(min_inliers_) &&
+          r.overlap >= overlap_ && r.source_pts >= min_points();
+        if (pass) {++passes;}
+        inlier_sum += r.inliers;
+        src_sum += r.source_pts;
+        time_sum += r.init_s;
+        overlap_sum += r.overlap;
+        ++done;
+        RCLCPP_INFO(get_logger(), "CALIB_TRIAL %d/%d voxel=%.3f pass=%d inliers=%zu overlap=%.3f t=%.2fs",
+          done, total, v, pass ? 1 : 0, r.inliers, r.overlap, r.init_s);
+      }
+      s.pass_rate = static_cast<double>(passes) / trials;
+      s.mean_inliers = static_cast<double>(inlier_sum) / trials;
+      s.mean_init_s = time_sum / trials;
+      s.mean_overlap = overlap_sum / trials;
+      s.source_pts = src_sum / trials;
+      summaries.push_back(s);
+    }
+
+    // 打分：成功率优先；同成功率下取最小 v（保细节），再取收敛快
+    // score = pass_rate - 小体素奖励(极小) - 时间惩罚(极小)
+    auto score = [&](const Summary & s) {
+      const double detail_bonus = 0.02 * (1.0 - (s.voxel - v_min) / (v_max - v_min));
+      const double time_pen = 0.01 * std::min(1.0, s.mean_init_s / 3.0);
+      return s.pass_rate + detail_bonus - time_pen;
+    };
+    const auto best = std::max_element(summaries.begin(), summaries.end(),
+      [&](const Summary & a, const Summary & b) {return score(a) < score(b);});
+    const double best_v = best->voxel;
+
+    // 判定：最高成功率必须 >= 0.5，否则本批扫描下无可用体素
+    if (best->pass_rate < 0.5) {
+      std::ostringstream oss;
+      oss << "no voxel reached 50% success on this scan batch; best v=" << std::fixed
+          << std::setprecision(3) << best_v << " pass=" << best->pass_rate;
+      res->message = oss.str();
+      res->best_voxel = static_cast<float>(best_v);
+      // report 仍返回，方便人工分析
+    } else {
+      res->success = true;
+      res->best_voxel = static_cast<float>(best_v);
+      std::ostringstream oss;
+      oss << "recommended voxel=" << std::fixed << std::setprecision(3) << best_v
+          << " (pass=" << best->pass_rate << ", overlap=" << best->mean_overlap << ")";
+      res->message = oss.str();
+      if (req->apply_best) {
+        apply_voxel(best_v);
+        oss << "; applied to running node";
+        res->message = oss.str();
+      }
+    }
+
+    // JSON 报告（逐档统计，供 app 展示/人工复核）
+    std::ostringstream j;
+    j << "{\"voxels\":[";
+    for (size_t i = 0; i < summaries.size(); ++i) {
+      const auto & s = summaries[i];
+      if (i) {j << ',';}
+      j << "{\"voxel\":" << std::fixed << std::setprecision(3) << s.voxel
+        << ",\"pass_rate\":" << std::setprecision(3) << s.pass_rate
+        << ",\"mean_init_s\":" << std::setprecision(3) << s.mean_init_s
+        << ",\"mean_inliers\":" << std::setprecision(1) << s.mean_inliers
+        << ",\"mean_overlap\":" << std::setprecision(4) << s.mean_overlap
+        << ",\"source_pts\":" << s.source_pts << "}";
+    }
+    j << "],\"best\":" << std::fixed << std::setprecision(3) << best_v
+      << ",\"success\":" << (res->success ? 1 : 0) << "}";
+    res->report = j.str();
+    RCLCPP_INFO(get_logger(), "CALIB_DONE best=%.3f success=%d report_bytes=%zu",
+      best_v, res->success ? 1 : 0, res->report.size());
+  }
+
+  // 把标定得到的最优体素应用到正在运行的节点：重建 KISS target 与 matcher
+  void apply_voxel(double voxel)
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto sampled = small_gicp::voxelgrid_sampling(map_cloud_, voxel * 0.5);
+    kiss_target_ = kiss_points(*sampled);
+    kiss_matcher::KISSMatcherConfig cfg(static_cast<float>(voxel));
+    cfg.use_quatro_ = kiss_quatro_;
+    matcher_ = std::make_unique<kiss_matcher::KISSMatcher>(cfg);
+    kiss_voxel_ = voxel;
+    map_from_odom_.reset();       // 参数变了，清掉旧跟踪让下次从头全局初始化
+    dr_map_from_odom_.reset();
+    scheduler_.reset();
+    set_ready(false);
+    last_global_attempt_ = Clock::time_point{};
+    RCLCPP_INFO(get_logger(), "Applied calibrated kiss_voxel=%.3f; reset tracking", voxel);
+  }
+
+  // 供 App 点云对齐设置初始位姿：取最新一帧 FAST-LIO 扫描，变换到 base_link(底盘) 坐标系，
+  // 均匀采样到最多 1000 个点，只保留二维 xy。纯按需计算——没有请求时零发布、零采样。
+  //
+  // 坐标系约定（与 App MapPickActivity.renderScan / LocalizationScanMatcher.score 一致）：
+  //   /registered_scan 的点在 odom 系（lio_bridge 已把 camera_init 旋到 odom）；
+  //   App 拿到点后套 center(x,y) + R(yaw)*p 投到 PGM(map) 系，再和栅格墙体打分，
+  //   所以后端必须返回「以机器人为原点、x 朝前」的底盘系点，而不是已经投到 map 的点。
+  //   用户选的 (center, yaw) 经 /initialpose(map→base) 发布，触发本节点重新配准。
+  // 这样即使自动初始化失败（无 map→odom）也能给出可用点：odom→base 来自 FAST-LIO，
+  // 与定位配准状态无关。
+  void get_scan_points(
+    const rs_interfaces::srv::GetScanPoints::Request::SharedPtr req,
+    rs_interfaces::srv::GetScanPoints::Response::SharedPtr res)
+  {
+    res->success = false;
+    res->count = 0;
+    res->points.clear();
+    res->frame = base_frame_;
+    const int requested = req->max_points > 0 ? req->max_points : 1000;
+    const size_t target = static_cast<size_t>(std::clamp(requested, 1, 1000));
+
+    Scan::ConstSharedPtr scan;
+    Eigen::Isometry3d odom_to_base = Eigen::Isometry3d::Identity();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (scans_.empty()) {
+        res->message = "No registered scan buffered yet";
+        return;
+      }
+      scan = scans_.back().msg;
+      if (Clock::now() - scans_.back().received > std::chrono::seconds(3)) {
+        res->message = "Latest scan is stale (>3s)";
+        return;
+      }
+      // 用最新一帧 /odom 的 ^odom T_base 取逆得到 ^base T_odom：
+      // 与配准状态无关，自动定位失败时依然可用。只用 yaw + 平面位移，避免地面颠簸的
+      // roll/pitch/z 混进 App 的二维匹配。没有 odom 时退化为原样 odom 点并如实标注 frame。
+      if (last_odom_from_base_) {
+        odom_to_base = planarize(last_odom_from_base_->inverse());
+        res->frame = base_frame_;
+      } else {
+        res->frame = "odom";
+      }
+    }
+
+    const size_t total = static_cast<size_t>(scan->width) * scan->height;
+    if (total == 0 || scan->data.empty()) {
+      res->message = "Scan is empty";
+      return;
+    }
+    const size_t step = std::max<size_t>(1, total / target);
+    try {
+      sensor_msgs::PointCloud2ConstIterator<float> ix(*scan, "x"), iy(*scan, "y"), iz(*scan, "z");
+      size_t seen = 0;
+      for (; ix != ix.end(); ++ix, ++iy, ++iz) {
+        const size_t index = seen++;
+        if (index % step != 0) {
+          continue;
+        }
+        if (!std::isfinite(*ix) || !std::isfinite(*iy) || !std::isfinite(*iz)) {
+          continue;
+        }
+        // 只取二维 xy；旋到底盘系（App 会再用用户选的 center/yaw 投到 PGM）
+        const Eigen::Vector3d p = odom_to_base * Eigen::Vector3d(*ix, *iy, *iz);
+        if (!std::isfinite(p.x()) || !std::isfinite(p.y())) {
+          continue;
+        }
+        res->points.push_back(static_cast<float>(p.x()));
+        res->points.push_back(static_cast<float>(p.y()));
+        if (res->points.size() / 2 >= target) {
+          break;
+        }
+      }
+    } catch (const std::exception & ex) {
+      res->message = std::string("Cannot read scan points: ") + ex.what();
+      res->points.clear();
+      return;
+    }
+    res->count = res->points.size() / 2;
+    res->success = res->count > 0;
+    res->message = res->success ? "ok" : "No finite points in scan";
+  }
+
   std::optional<Eigen::Isometry3d> align(
+
     const PointCloud & cloud, const std::optional<Eigen::Isometry3d> & previous)
   {
     const auto source = small_gicp::preprocess_points(
@@ -619,6 +968,8 @@ private:
       matcher_->reset();
       const auto coarse = matcher_->estimate(kiss_points(*source), kiss_target_);
       const auto inliers = matcher_->getNumFinalInliers();
+      last_kiss_inliers_ = inliers;
+      last_source_pts_ = source->size();
       if (!coarse.valid || inliers < static_cast<size_t>(min_inliers_)) {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
           "KISS-Matcher rejected: valid=%d inliers=%zu (need %d), source=%zu pts. "
@@ -671,6 +1022,11 @@ private:
   std::shared_ptr<KdTree> target_tree_;
   std::unique_ptr<kiss_matcher::KISSMatcher> matcher_;
   std::vector<Eigen::Vector3f> kiss_target_;
+  // 标定观测：当前生效体素 + 最近一次 KISS 初始化指标（CALIB_INIT 日志用）
+  double kiss_voxel_ = 0.5;
+  bool kiss_quatro_ = false;
+  size_t last_kiss_inliers_ = 0, last_source_pts_ = 0;
+  PointCloud map_cloud_;              // 原地图点转换后的 small_gicp 点云（构造后不变，标定逐档复用）
 
   std::mutex mutex_;
   std::deque<BufferedScan> scans_;
@@ -692,6 +1048,10 @@ private:
   RegistrationScheduler scheduler_;
   std::atomic<bool> force_check_{false};
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr correct_srv_;
+  rclcpp::CallbackGroup::SharedPtr calib_group_;
+  rclcpp::Service<rs_interfaces::srv::CalibrateVoxel>::SharedPtr calib_srv_;
+  rclcpp::CallbackGroup::SharedPtr scan_points_group_;
+  rclcpp::Service<rs_interfaces::srv::GetScanPoints>::SharedPtr scan_points_srv_;
   std::chrono::duration<double> dr_retry_{0.5};
   std::string loc_state_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr state_pub_;
@@ -720,7 +1080,8 @@ int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
   try {
-    rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 2);
+    // 4 线程：scan/odom 回调、worker 配准、status 定时、calibration service 各占其一，标定不阻塞定位
+    rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 4);
     auto node = std::make_shared<rs_localization::Relocalization>();
     executor.add_node(node);
     executor.spin();

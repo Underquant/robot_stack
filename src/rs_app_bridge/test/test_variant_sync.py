@@ -103,7 +103,8 @@ def bridge_node(monkeypatch):
     stubs['std_srvs.srv'].Trigger = object
     for k in ('ChassisState', 'LocalizationStatus', 'MissionState'):
         setattr(stubs['rs_interfaces.msg'], k, object)
-    stubs['rs_interfaces.srv'].MissionCommand = object
+    for k in ('MissionCommand', 'CalibrateVoxel', 'GetScanPoints'):
+        setattr(stubs['rs_interfaces.srv'], k, object)
 
     # 子模块挂到父包属性（from rclpy.node import Node 需要 rclpy.node 属性存在）
     for name, mod in stubs.items():

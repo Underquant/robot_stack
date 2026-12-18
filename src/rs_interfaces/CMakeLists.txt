@@ -8,5 +8,7 @@ find_package(geometry_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/MissionState.msg" "msg/ChassisState.msg" "msg/LocalizationStatus.msg"
   "srv/MissionCommand.srv"
+  "srv/CalibrateVoxel.srv"
+  "srv/GetScanPoints.srv"
   DEPENDENCIES builtin_interfaces std_msgs geometry_msgs)
 ament_package()

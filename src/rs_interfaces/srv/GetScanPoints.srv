@@ -1,0 +1,12 @@
+# 按需取一帧 2D 扫描点，供 App 与 PGM 对齐后设置初始位姿。
+# 只在收到请求时计算、不持续发布（省算力）；取 relocalization 最新缓冲的
+# /registered_scan（odom 系），用最新 /odom 变换到「底盘系」后均匀采样，只保留 xy。
+# 底盘系点与自动定位是否成功无关：App 用 center(x,y)+R(yaw)*p 投到 PGM(map) 系，
+# 匹配墙体后经 /initialpose(map→base) 发布手动定位，本节点据此重新配准。
+int32 max_points        # 目标点数，默认 1000；<=0 按 1000；上限 1000（再多 App 匹配也用不上）
+---
+bool success
+string message
+string frame            # 返回点所在坐标系：有 /odom 时为 base_footprint(底盘系)，否则 odom
+float32[] points        # 扁平 [x0,y0,x1,y1,...]，单位米，只有二维 xy
+int32 count             # 点数（= len(points)/2）

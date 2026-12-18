@@ -39,7 +39,7 @@ from std_msgs.msg import Bool, Empty, Float32, Int16, Int32, String
 from std_srvs.srv import Trigger
 
 from rs_interfaces.msg import ChassisState, LocalizationStatus, MissionState
-from rs_interfaces.srv import MissionCommand
+from rs_interfaces.srv import CalibrateVoxel, GetScanPoints, MissionCommand
 
 from .msg_convert import path_to_points
 
@@ -178,6 +178,12 @@ class AppBridgeNode(Node):
         self._set_params_clients: dict[str, Any] = {}
         self._mission_cmd_client = self.create_client(
             MissionCommand, 'mission/command', callback_group=cb)
+        # 自动标定：标定要几十秒，必须用独立回调组，避免阻塞其它 service/订阅
+        self._calib_client = self.create_client(
+            CalibrateVoxel, 'relocalization/calibrate_voxel', callback_group=cb)
+        # App 点云对齐取点：relocalization 按需采样，无请求时不发布/不计算。
+        self._scan_points_client = self.create_client(
+            GetScanPoints, 'relocalization/get_scan_points', callback_group=cb)
 
         # ---- Nav2 NavigateToPose action（单点导航）----
         self._nav_action_client = ActionClient(self, NavigateToPose, 'navigate_to_pose',
@@ -461,6 +467,54 @@ class AppBridgeNode(Node):
         if res is None:
             return False, f'service {service_name} returned no result'
         return bool(res.success), res.message
+
+    def call_calibrate_voxel(self, voxel_min: float = 0.5, voxel_max: float = 2.0,
+                             candidates: int = 8, trials: int = 3, trial_interval: float = 1.0,
+                             apply_best: bool = False, timeout: float = 180.0):
+        """调用 relocalization/calibrate_voxel 自动标定，阻塞直到完成（仅从非 executor 线程调用）。
+        返回 (success, message, best_voxel, report_json)。"""
+        if not self._calib_client.wait_for_service(timeout_sec=5.0):
+            return False, 'calibrate_voxel service not available', 0.0, ''
+        req = CalibrateVoxel.Request()
+        req.voxel_min = float(voxel_min)
+        req.voxel_max = float(voxel_max)
+        req.candidates = int(candidates)
+        req.trials = int(trials)
+        req.trial_interval = float(trial_interval)
+        req.apply_best = bool(apply_best)
+        future = self._calib_client.call_async(req)
+        done = threading.Event()
+        future.add_done_callback(lambda _f: done.set())
+        if not done.wait(timeout=timeout):
+            return False, f'calibrate_voxel timed out after {timeout}s', 0.0, ''
+        res = future.result()
+        if res is None:
+            return False, 'calibrate_voxel returned no result', 0.0, ''
+        return bool(res.success), res.message, float(res.best_voxel), res.report
+
+    def get_scan_points(self, max_points: int = 1000, timeout: float = 5.0) -> dict:
+        """按需取一帧底盘系点云（仅 xy、最多 1000 个），供 App 与 PGM 对齐设初始位姿。
+
+        relocalization 侧完全按需计算：没有请求就不采样、不发布。返回 dict：
+          {available, points: [[x, y], ...], frame, count, reason?}
+        仅从非 executor 线程调用（FastAPI 里用 asyncio.to_thread）。
+        """
+        if not self._scan_points_client.wait_for_service(timeout_sec=timeout):
+            return {'available': False, 'reason': 'service relocalization/get_scan_points not available'}
+        req = GetScanPoints.Request()
+        req.max_points = int(max_points)
+        future = self._scan_points_client.call_async(req)
+        done = threading.Event()
+        future.add_done_callback(lambda _f: done.set())
+        if not done.wait(timeout=timeout):
+            return {'available': False, 'reason': f'get_scan_points timed out after {timeout}s'}
+        res = future.result()
+        if res is None or not res.success:
+            reason = getattr(res, 'message', '') if res is not None else 'no response'
+            return {'available': False, 'reason': reason or 'get_scan_points failed'}
+        flat = list(res.points)
+        points = [[float(flat[i]), float(flat[i + 1])] for i in range(0, len(flat) - 1, 2)]
+        return {'available': True, 'points': points, 'frame': res.frame, 'count': int(res.count)}
 
     def call_mission_command(self, command: str, payload: str, timeout: float = 5.0):
         if not self._mission_cmd_client.wait_for_service(timeout_sec=timeout):

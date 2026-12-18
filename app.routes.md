@@ -202,11 +202,11 @@ app 单例上的根路由 + /api/v1/ros 本地路由，共 3 条。
 
 ## 定位（mapLoc.py）
 
-激光扫描占位、TF 位姿、原点定位，共 4 条。
+按需激光扫描点、TF 位姿、原点定位，共 4 条。
 
 | 方法     | 路径                         | 处理函数                      | 用途                                             | 入参          | 鉴权  | 行号  |
 | ------ | -------------------------- | ------------------------- | ---------------------------------------------- | ----------- | --- | --- |
-| `GET`  | `/api/v1/slam/scan`        | `localization_laser_scan` | 激光扫描（占位，scan_contract_pending，available=false） | —           | 需登录 | L16 |
+| `GET`  | `/api/v1/slam/scan`        | `scan`                    | 按需取 ≤1000 个 2D xy 底盘系扫描点，供 App 投到 PGM 对齐设初始位姿（自动定位失败也能用）；不请求不采样 | max_points?: int=1000(上限1000) | 需登录 | L103 |
 | `GET`  | `/api/v1/slam/tf_pose`     | `localization_tf_pose`    | 查询当前定位位姿（含 yaw_deg）                            | —           | 需登录 | L21 |
 | `POST` | `/api/v1/slam/origin/auto` | `auto_locate_origin`      | 自动定位原点（选图并收敛）                                  | data*: dict | 需登录 | L41 |
 | `POST` | `/api/v1/slam/origin`      | `set_robot_origin`        | 人工标注原点（里程计锚点语义待确认）                             | data*: dict | 需登录 | L46 |

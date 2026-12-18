@@ -879,14 +879,26 @@ Content-Type: application/json
 
 - 函数：`fetchScanPoints()`
 - 超时：8s，静默失败
-- 参数：无
+- 参数：`max_points`（可选，int，默认 1000，上限 1000；再多 App 匹配也用不上）
 - 响应 `data`：
 
 ```json
-{ "available": true, "points": [[1.0, 2.0], [1.1, 2.1]] }
+{ "available": true, "points": [[1.0, 2.0], [1.1, 2.1]], "frame": "base_footprint", "count": 2 }
 ```
 
-- 坐标：`base_link` 系，单位米
+- 用途：App 拿当前一帧扫描点与 PGM 地图做点云对齐，算出初始位姿后调 `POST /slam/origin`。
+- **坐标（关键）**：点是「底盘系」——以机器人为原点、x 朝前的二维偏移。App 侧
+  `MapPickActivity.renderScan()` / `LocalizationScanMatcher.score()` 用
+  `world = center(x,y) + R(yaw)·p` 把点投到 PGM(map) 系再与墙体打分，因此后端必须给底盘系点，
+  不能给已投到 map 的点（否则重复平移旋转）。`frame` 字段如实返回 `base_footprint`；
+  只有在尚未收到 `/odom`（FAST-LIO 未出里程计）时才退化为 `odom`。
+- **与自动定位解耦**：底盘变换来自 FAST-LIO 的 `odom→base`，不依赖 `map→odom`，
+  所以即使自动初始化定位失败（没有 map→odom，正是需要手动标原点的场景）也照样能取到可用点；
+  用户对齐后经 `POST /slam/origin` → `/initialpose` 发布 `map→base`，relocalization 立即重新配准。
+- 点数是 `max_points` 的均匀采样（默认最多 1000），只含 x/y 两维，不含 z。
+- **按需取点**：车机只在收到本 GET 时采样一次，App 不请求就不采样、不发布点云，节省算力；
+  `available=false` 为静默失败（定位节点未启动/无扫描/超时），此时 `reason` 给出原因。
+- 日志：本接口的入参与点数组均不写入 bridge 日志（只记字节数），避免上千个点刷屏。
 - 客户端拍平成 `[x0, y0, x1, y1, ...]`
 
 ### 7.3 POST `/slam/origin` —— 手动设置原点

@@ -71,6 +71,54 @@ async def auto_relocate():
     return err_result(f'{message}；{note}')
 
 
+@router.post('/calibrate')
+async def calibrate_voxel(data: dict | None = None):
+    """自动标定 kiss_voxel_size：闭环实测若干候选体素，返回推荐值。
+    标定耗时数十秒，这里放到线程池执行，避免阻塞 FastAPI event loop。"""
+    data = data or {}
+    try:
+        vmin = float(data.get('voxel_min', 0.5))
+        vmax = float(data.get('voxel_max', 2.0))
+        candidates = int(data.get('candidates', 8))
+        trials = int(data.get('trials', 3))
+        interval = float(data.get('trial_interval', 1.0))
+        apply_best = bool(data.get('apply_best', False))
+    except (TypeError, ValueError):
+        return err_result('参数必须是数值：voxel_min/voxel_max/candidates/trials/trial_interval')
+    import json as _json
+    ok, message, best, report = await asyncio.to_thread(
+        ros_bridge.node.call_calibrate_voxel,
+        vmin, vmax, candidates, trials, interval, apply_best)
+    payload = {'best_voxel': best}
+    if report:
+        try:
+            payload['report'] = _json.loads(report)
+        except (ValueError, TypeError):
+            payload['report_raw'] = report
+    if ok:
+        return ok_result(payload, message=message)
+    return err_result(message, data=payload)
+
+
 @router.get('/scan')
-async def scan():
-    return ok_result({'available': False, 'reason': 'scan_contract_pending', 'points': []})
+async def scan(max_points: int = 1000):
+    """供 App 点云对齐设初始位姿：按需取一帧 FAST-LIO 扫描的 2D xy 点。
+
+    relocalization 侧完全按需计算——App 不请求时不采样、不发布点云，节省 RK3588 算力。
+    点在底盘(base_footprint)系：App 用 center(x,y)+R(yaw)*p 投到 PGM 打分，与后端
+    是否已自动定位无关（无 /odom 时退化为 odom，见 frame 字段），最多 1000 个。
+    日志中间件会把本接口的请求参数与响应体整体省略，避免上千个点刷爆 bridge.log。
+    """
+    if max_points <= 0:
+        max_points = 1000
+    data = await asyncio.to_thread(ros_bridge.node.get_scan_points, max_points)
+    if not data.get('available'):
+        # 静默失败：旧固件/未启动定位时按契约返回 available=false，不报 5xx。
+        return ok_result({'available': False, 'points': [],
+                          'reason': data.get('reason', 'scan unavailable')})
+    return ok_result({
+        'available': True,
+        'points': data['points'],
+        'frame': data.get('frame', 'map'),
+        'count': data.get('count', len(data['points'])),
+    })
