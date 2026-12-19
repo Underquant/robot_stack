@@ -300,25 +300,6 @@ class SegmentController:
         if len(self._pose_hist) < 2 * n:
             return False
         hist = list(self._pose_hist)
-        # 定位质量自检（方案1）：先看相邻帧位移中位数。定位本身在跳时，8mm 的停稳
-        # 阈值永远达不到，硬等只会卡满 timeout、让段末 v_cmd 反复横跳（2026-12-12
-        # 14:17 那次摇摆的根因）。此时判定"位姿不可信"，直接退回纯计时放行，
-        # 门控自动失效、不再添乱；定位干净时门控照常工作。
-        # 用中位数而非最大值，抗单帧尖峰；告警只打一次，避免每 tick 刷屏。
-        if p.settle_pose_jump_tol > 0:
-            steps = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(hist, hist[1:])]
-            jump = float(np.median(steps)) if steps else 0.0
-            if jump > p.settle_pose_jump_tol:
-                if not self._settle_bad_warned:
-                    log.warning('segment pose gate bypassed: localization jumping '
-                                '(median step=%.4fm > %.4fm), fall back to time-based done',
-                                jump, p.settle_pose_jump_tol)
-                    self._settle_bad_warned = True
-                self._settle_run = 0
-                return True
-            if self._settle_bad_warned:
-                log.info('segment pose gate re-armed: localization stable again (median step=%.4fm)', jump)
-                self._settle_bad_warned = False
         first = np.median(np.asarray(hist[:n]), axis=0)
         second = np.median(np.asarray(hist[n:]), axis=0)
         moved = float(np.linalg.norm(second - first))

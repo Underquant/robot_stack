@@ -138,6 +138,21 @@ class AuthStore:
         return _verify(normalize_password(password), row['password_hash'])
 
 
+# 管理口令（二次确认 /verify-safety）：独立于登录密码，默认明文 989898。
+# 环境变量 RS_APP_BRIDGE_SAFETY_PASSWORD 可覆盖，值可以是明文或 MD5 串（normalize_password 统一处理）。
+# App 按契约传 md5(明文)；curl 调试可直接传明文。
+DEFAULT_SAFETY_PASSWORD = '989898'
+_SAFETY_PASSWORD_ENV = 'RS_APP_BRIDGE_SAFETY_PASSWORD'
+
+
+def safety_password_ok(password: str) -> bool:
+    """校验管理口令：App 传 32 位 MD5 串，curl 可传明文，二者等价。"""
+    if not isinstance(password, str) or not password:
+        return False
+    expected = os.environ.get(_SAFETY_PASSWORD_ENV, DEFAULT_SAFETY_PASSWORD)
+    return hmac.compare_digest(normalize_password(password), normalize_password(expected))
+
+
 _store = None
 
 

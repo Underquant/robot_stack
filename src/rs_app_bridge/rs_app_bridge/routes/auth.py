@@ -4,12 +4,19 @@ import time
 
 from fastapi import APIRouter, Header
 from fastapi.responses import JSONResponse
-from ..auth_store import AuthStore, store
+from ..auth_store import AuthStore, store, safety_password_ok
 from ..response import err_result, ok_result
 
 router = APIRouter(prefix='/api/v1/auth')
 _sessions = {}
 _SESSION_SECONDS = 7 * 24 * 60 * 60
+
+# 管理口令二次确认（§2.5）：连续错误达上限锁定一段时间，防暴力尝试。
+# 401 用 noKickOn401 语义（App 不踢登录），锁定用 429。
+_SAFETY_MAX_FAILURES = 5
+_SAFETY_LOCK_SECONDS = 60
+_safety_failures = 0
+_safety_locked_until = 0.0
 
 
 def _bad(msg, code=400):
@@ -81,3 +88,26 @@ async def change_password(data: dict, authorization: str | None = Header(default
         return _bad('新密码不能为空')
     store().update_user(row['id'], password=password)
     return ok_result(message='密码已修改')
+
+
+@router.post('/verify-safety')
+async def verify_safety(data: dict):
+    """管理口令二次确认（§2.5）。默认口令 989898，App 传 MD5(明文)。
+
+    独立于登录态，所有角色都要输；口令错误用 401（App noKickOn401 不踢登录），
+    连续错误达上限锁定 60s 用 429。成功回 status=success。
+    """
+    global _safety_failures, _safety_locked_until
+    now = time.monotonic()
+    if now < _safety_locked_until:
+        left = int(_safety_locked_until - now) + 1
+        return _bad(f'口令错误次数过多，请 {left}s 后重试', 429)
+    if not safety_password_ok(data.get('password')):
+        _safety_failures += 1
+        if _safety_failures >= _SAFETY_MAX_FAILURES:
+            _safety_locked_until = now + _SAFETY_LOCK_SECONDS
+            _safety_failures = 0
+            return _bad(f'口令错误次数过多，已锁定 {_SAFETY_LOCK_SECONDS}s', 429)
+        return _bad('管理口令错误', 401)
+    _safety_failures = 0
+    return ok_result(message='验证通过')

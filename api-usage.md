@@ -314,7 +314,13 @@ Content-Type: application/json
 |---|---|---|---|
 | `password` | string | 是 | `MD5(管理口令)` |
 
-- 说明：所有角色都要输入，连续错误超上限后端会锁定 60s
+- 说明：
+  - 所有角色都要输入；口令错误回 **401**（App 设 `noKickOn401`，不踢登录、只提示错误）。
+  - **默认管理口令 `989898`**（App 传 `MD5("989898")` = `90bed51510b09ad5d325d8d174fa616c`）。
+    curl 调试可直接传明文或 MD5 串，后端统一按 MD5 校验。
+  - 可用环境变量 `RS_APP_BRIDGE_SAFETY_PASSWORD` 覆盖默认口令（明文或 MD5 串均可）。
+  - 连续错误达 5 次锁定 60s（回 429），期间正确口令也被拒；输对一次即清零计数。
+- 响应：成功 `{"status":"success","message":"验证通过"}`；失败 `{"status":"error","message":...}`
 
 ### 2.6 GET `/auth/users` —— 用户列表
 

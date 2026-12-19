@@ -102,7 +102,7 @@ coverage:
       latch_release: 3.0            # 冲过 3*yaw_tol(≈10°) 才解锁纠偏
       w_min_far_factor: 3.0
       osc_log_interval: 2.0         # 振荡 warning 节流 s（每 20ms 一行会淹没日志）
-      lateral_kind: pid            # pid | lqr | mpc —— 现场切换测试用这一个字段
+      lateral_kind: pid            # pid | smith_pid | lqr | mpc —— 现场切换测试用这一个字段
       # ---- 完成 / 堵转 ----
       goal_tol: 0.03                # 直行到位距离容差 m
       yaw_tol: 0.06                 # 原地旋转到位角度容差 rad（≈3.4°；0.04 太紧，尾部会反复刹车）
@@ -128,6 +128,11 @@ coverage:
         ki_e: 0.15
         i_limit: 0.2
         kd_e: 0.0
+        # Smith-PID 专用（仅 lateral_kind=smith_pid 时生效）
+        dead_time: 0.44             # 输入侧纯滞后 θ (s)，w 指令到车轮真正响应的时间
+        smith_enable: true          # 预测补偿开关；false 则退化为普通 PID
+        jump_reject_tol: 0.02       # 定位跳变抑制阈值 m；单拍 e 偏差超此值只部分接受
+        pred_e_clamp: 0.30          # 预测横偏限幅 m，防 θ 失配发散
         # LQR（代数 Riccati 解析解，定常增益）
         lqr_q_e: 6.0
         lqr_q_psi: 1.0
