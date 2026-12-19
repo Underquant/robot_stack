@@ -4,7 +4,9 @@
   - 发布 /initialpose 后轮询 localization/status，TRACKING+ready 才回 status=success；
   - 超时（未进入 TRACKING）回 status=error，避免「后端没定位、App 已弹成功」的假成功；
   - 成功响应带契约字段 {localized, map_name, x, y, yaw, confidence, auto_searched, source}；
-  - 无 initialpose 订阅者时立即报错，不进入等待。
+  - 无 initialpose 订阅者时立即报错，不进入等待；
+  - hint 连续失败（localization/hint_failed=true，本轮新信号）立即返回失败并提示重新匹配；
+  - 上一轮残留的 hint_failed=true（age 很大，早于本轮请求）不误判本轮失败。
 """
 import asyncio
 import types
@@ -21,8 +23,9 @@ def _fake_status(state, ready, confidence=95.0, source='gicp_tracking'):
                                  confidence=confidence, source=source)
 
 
-def _make_node(status_states, subscriber_count=1):
-    """status_states: 依次被 get_latest('localization/status') 读到的 status 列表。"""
+def _make_node(status_states, subscriber_count=1, hint=None):
+    """status_states: 依次被 get_latest('localization/status') 读到的 status 列表。
+    hint: 可选 (data_bool, age_sec)，模拟 localization/hint_failed 缓存值。"""
     calls = {'published': 0, 'status_reads': 0}
 
     def get_latest(key, max_age=None):
@@ -34,6 +37,8 @@ def _make_node(status_states, subscriber_count=1):
             return None
         if key == 'localization/ready':
             return None
+        if key == 'localization/hint_failed' and hint is not None:
+            return (types.SimpleNamespace(data=hint[0]), hint[1])
         return None
 
     node = types.SimpleNamespace(
@@ -85,3 +90,25 @@ def test_origin_no_subscriber_rejects_immediately(monkeypatch):
     resp = _run(node, monkeypatch)
     assert resp['status'] == 'error'
     assert calls['published'] == 0           # 没订阅者就不该发 initialpose
+
+
+def test_origin_hint_failed_returns_fast(monkeypatch):
+    # hint_failed=true 且在本轮请求之后到达（age=0）-> 立即失败，文案提示重新手动匹配
+    node, calls = _make_node(
+        [_fake_status('INITIALIZING', False, 0.0, 'none')], hint=(True, 0.0))
+    resp = _run(node, monkeypatch, timeout=1.0, poll=0.001)
+    assert resp['status'] == 'error'
+    assert resp['data']['localized'] is False
+    assert resp['data']['reason'] == 'hint_failed'
+    assert '重新手动匹配' in resp['message']
+    assert calls['published'] == 1
+
+
+def test_origin_stale_hint_failed_not_misjudged(monkeypatch):
+    # 上一轮残留的 hint_failed=true（age=100s，早于本轮请求）-> 不算本轮失败，
+    # 应继续等到超时（reason=timeout），避免上一轮的失败信号误杀本轮
+    node, calls = _make_node(
+        [_fake_status('INITIALIZING', False, 0.0, 'none')], hint=(True, 100.0))
+    resp = _run(node, monkeypatch, timeout=0.01, poll=0.001)
+    assert resp['status'] == 'error'
+    assert resp['data']['reason'] == 'timeout'

@@ -305,57 +305,64 @@ def _seg_plan(with_obstacle=False, robot=True):
     return plan_variant(REGION, 0, **kw)
 
 
-def test_segment_spans_are_sweep_rows_not_steps():
-    """段号 = 作业行：无障碍时 6 行 6 段，初始进段归第0段、行间 transit 不计段。"""
+def test_segments_are_steps_excluding_approach():
+    """段号 = step 级（sweep/transit 都算）：无障碍 12 step，进段不算 → 段 0~10。
+
+    对齐参考项目 segment_planner：进段（当前位置→首行）不编号；seg_from=N 直接映射
+    step=1+N（进段后第 N 段），App 选段即选起点。
+    """
     p = _seg_plan()
-    assert len(p.segment_spans) == 6
-    assert p.segment_spans[0] == (0, 1)          # step0 进段 + step1 首行
-    assert all(p.steps[i].kind == 'sweep' for _, i in
-               [(s[0], s[1]) for s in p.segment_spans[1:]])
-    assert seg_range_to_steps(p, 0) == (0, 11)
-    assert seg_range_to_steps(p, 2) == (5, 11)
-    assert seg_range_to_steps(p, 1, 3) == (3, 7)
-    assert seg_range_to_steps(p, 99) == (11, 11)  # clamp 到末段
+    assert [s.kind for s in p.steps[:3]] == ['transit', 'sweep', 'transit']
+    assert seg_range_to_steps(p, 0) == (1, 11)       # 第0段=step1 首行
+    assert seg_range_to_steps(p, 2) == (3, 11)       # 第2段=step3（换行 transit 也算段）
+    assert seg_range_to_steps(p, 1, 3) == (2, 4)     # 选段区间=step 区间
+    assert seg_range_to_steps(p, 99) == (11, 11)     # clamp 到末段
 
 
-def test_segment_spans_survive_detour_split():
-    """避障把作业行拆成 sweep+绕行transit+sweep，仍只算一段，行号不漂移。"""
+def test_seg_range_maps_detour_steps_one_to_one():
+    """避障拆步后段号仍是 step 级：每个 sweep/transit 一段，选段落在对应 step。"""
     p = _seg_plan(with_obstacle=True)
-    assert len(p.segment_spans) == 6
-    row2 = p.segment_spans[2]
-    assert row2 == (5, 7)
-    assert [s.kind for s in p.steps[row2[0]:row2[1] + 1]] == ['sweep', 'transit', 'sweep']
-    assert seg_range_to_steps(p, 2)[0] == row2[0]   # 从第3行起步落在 sweep 而非半个行/换行
-    assert seg_range_to_steps(p, 3)[0] == 9
+    assert len(p.steps) == 16
+    assert seg_range_to_steps(p, 0)[0] == 1         # 进段不算，第0段=step1
+    assert seg_range_to_steps(p, 3)[0] == 4         # 第N段=step 1+N
+    assert seg_range_to_steps(p, 5, 7) == (6, 8)
 
 
-def test_segment_start_labels_match_spans():
-    """App「段开始」标签：一条作业行一个点，且跳过初始进段取首行起点。"""
+def test_segment_start_labels_one_per_step_midpoint():
+    """App 段标签：每段（sweep/transit）一个、进段不算、坐标取段中点、编号连续。"""
     p = _seg_plan()
     labels = segment_start_labels(p)
-    assert len(labels) == len(p.segment_spans) == 6
-    assert [row[0] for row in labels] == list(range(6))
-    # 第 0 段含 step0 进段（机器人当前位置在区域外），标签必须落在 step1 首行起点。
-    first_row_start = p.steps[1].points[0]
-    assert labels[0][1:] == [round(float(first_row_start[0]), 4),
-                             round(float(first_row_start[1]), 4)]
+    lead = 1                                        # robot_xy 生成的进段
+    assert len(labels) == len(p.steps) - lead == 11
+    assert [row[0] for row in labels] == list(range(11))
+    for seg, step in enumerate(p.steps[lead:]):
+        pts = step.points
+        mid = [(float(pts[0][0]) + float(pts[-1][0])) / 2.0,
+               (float(pts[0][1]) + float(pts[-1][1])) / 2.0]
+        assert labels[seg][1:] == [round(mid[0], 4), round(mid[1], 4)]
+    # 段 1 是换行 transit，也必须有标签（旧口径会漏掉）
+    assert labels[1][1:] != labels[0][1:]
 
 
-def test_segment_start_labels_fallback_without_spans():
-    """旧 Plan 无 segment_spans：按 sweep 步退化编号，仍能让 App 画出标记。"""
+def test_segment_start_labels_fallback_without_step_kind():
+    """旧 Plan 的 step 无 kind 属性：lead=0，全部 step 按中点编号。"""
+    class _Step:
+        def __init__(self, pts):
+            self.points = np.asarray(pts, float)
     class _OldPlan:
-        steps = [
-            Step('transit', np.array([[0., 0.], [1., 0.]]), 0.0),
-            Step('sweep', np.array([[1., 2.], [9., 2.]]), 0.0),
-            Step('sweep', np.array([[9., 4.], [1., 4.]]), math.pi),
-        ]
-    assert segment_start_labels(_OldPlan()) == [[0, 1.0, 2.0], [1, 9.0, 4.0]]
+        steps = [_Step([[0., 0.], [2., 0.]]),
+                 _Step([[1., 2.], [9., 2.]]),
+                 _Step([[9., 4.], [1., 4.]])]
+    assert segment_start_labels(_OldPlan()) == [
+        [0, 1.0, 0.0], [1, 5.0, 2.0], [2, 5.0, 4.0]]
 
 
-def test_seg_range_fallback_without_segment_spans():
-    """旧 CoveragePlanner Plan 无 segment_spans → 段号退化为 step 索引（回滚兼容）。"""
+def test_seg_range_fallback_without_step_kind():
+    """旧 CoveragePlanner step 无 kind → lead=0，段号即 step 索引（回滚兼容）。"""
+    class _Step:
+        points = np.array([[0., 0.], [1., 1.]])
     class _OldPlan:
-        steps = [object()] * 4
+        steps = [_Step()] * 4
     assert seg_range_to_steps(_OldPlan(), 2, -1) == (2, 3)
     assert seg_range_to_steps(_OldPlan(), 1, 2) == (1, 2)
 
@@ -479,3 +486,24 @@ def test_detour_with_frame_edge_obstacle():
     # 所有段不穿障
     for _kind, a, b in _segments(plan):
         assert _line_clear(a, b, mask, (0, 0), RES), f'段穿障: {a}->{b}'
+
+
+def test_selected_segment_start_is_segment_start_point():
+    """需求：选定第 N 段开始 = 把该段起点设为作业起点（seg_from 与段标签同口径）。
+
+    seg_range_to_steps(p, N)[0] 必须正好落在「段 N 那条 step」上；该 step 的起点
+    即 App 要走的起点，cmd_start 据此规划进段。进段（steps[0]）不占段号。
+    """
+    p = _seg_plan()
+    lead = 1                                            # 当前位置→首行 进段
+    labels = segment_start_labels(p)
+    for seg in range(len(labels)):
+        idx, _ = seg_range_to_steps(p, seg)
+        assert idx == lead + seg                        # 段号直映射 step
+        step = p.steps[idx]
+        # 段标签的中点应落在该 step 首末点之间（即标签与起点同属一段）
+        mid = [(float(step.points[0][0]) + float(step.points[-1][0])) / 2.0,
+               (float(step.points[0][1]) + float(step.points[-1][1])) / 2.0]
+        assert labels[seg][1:] == [round(mid[0], 4), round(mid[1], 4)]
+    # 换行 transit（段1）也能被选为起点，不只在 sweep 上
+    assert p.steps[seg_range_to_steps(p, 1)[0]].kind == 'transit'

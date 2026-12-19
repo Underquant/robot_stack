@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -195,6 +196,18 @@ public:
     map_pub_->publish(std::move(map_message));
 
     pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("global_pose", 10);
+    // 手动 /initialpose 的 hint 配准连续失败信号（latched）：App 桥据此立即返回失败、
+    // 提示重新选点，而不是等满 60s 或让同一个错误 hint 反复重试。收到新 initialpose 时
+    // 先发 false 清掉上一轮的失败标志；连续失败达阈值后发 true 并放弃该 hint。
+    hint_failed_pub_ = create_publisher<std_msgs::msg::Bool>("localization/hint_failed",
+      rclcpp::QoS(1).reliable().transient_local());
+    publish_hint_failed_ = [this](bool failed) {
+      std_msgs::msg::Bool m;
+      m.data = failed;
+      hint_failed_pub_->publish(m);
+    };
+    max_hint_failures_ = static_cast<size_t>(
+      declare_parameter("initial_pose.max_failures", 2));
     ready_pub_ = create_publisher<std_msgs::msg::Bool>("localization/ready",
       rclcpp::QoS(1).reliable().transient_local());
     if (declare_parameter("gate_navigation_commands", false)) {
@@ -235,12 +248,16 @@ public:
         tf2::fromMsg(message.pose.pose, hint);
         std::lock_guard<std::mutex> lock(mutex_);
         map_from_base_hint_ = hint;
+        hint_failures_ = 0;              // 新一轮手动定位：清零连续失败计数
+        hint_gave_up_ = false;
+        publish_hint_failed_(false); // 清掉上一轮可能残留的失败标志（latched）
         map_from_odom_.reset();          // 人工给定位姿：放弃当前跟踪，立即重新配准
         dr_map_from_odom_.reset();
         eskf_.invalidate();              // ESKF 同步重置，避免旧 map→odom 污染新定位
         scheduler_.reset();
         last_global_attempt_ = Clock::time_point{};
         set_ready(false);
+        publish_state("INITIALIZING");   // 让 App 立即看到"重新定位中"，而非上一轮的遗留状态
         RCLCPP_INFO(get_logger(), "Received /initialpose x=%.2f y=%.2f yaw=%.2f: "
           "tracking reset, re-registering from hint",
           hint.translation().x(), hint.translation().y(),
@@ -641,6 +658,11 @@ private:
     if (candidate && !previous) {
       map_from_base_hint_.reset();       // 提示只用于本次初始化
       hint_seed_.reset();
+      hint_failures_ = 0;
+      if (hint_gave_up_) {
+        hint_gave_up_ = false;
+        publish_hint_failed_(false); // 已放弃后若又配准成功，清掉失败标志
+      }
       if (dr_map_from_odom_) {
         RCLCPP_INFO(get_logger(), "Re-matched during dead reckoning, back to tracking");
       }
@@ -724,6 +746,23 @@ private:
     } else if (previous) {
       scheduler_.failure(seconds(Clock::now()));
     } else if (!previous && !dr_map_from_odom_) {
+      // 手动 /initialpose 的 hint 初始化失败：累加连续失败次数。达到阈值就清除该 hint
+      // 并 latched 发布 hint_failed=true —— 一方面让 App 桥立即返回"请重新手动匹配"，
+      // 另一方面避免用同一个错误位姿反复重试（原来是 hint 不清、每 3~4s 重试一次共 15 次）。
+      // 无 hint 的 KISS 全局失败不计数（map_from_base_hint_ 为空）。
+      if (map_from_base_hint_ && hint_seed_) {
+        ++hint_failures_;
+        RCLCPP_WARN(get_logger(), "Manual hint alignment failed %zu/%zu",
+          hint_failures_, max_hint_failures_);
+        if (hint_failures_ >= max_hint_failures_ && !hint_gave_up_) {
+          hint_gave_up_ = true;
+          map_from_base_hint_.reset();
+          hint_seed_.reset();
+          publish_hint_failed_(true);
+          RCLCPP_ERROR(get_logger(), "Manual hint alignment failed %zu times: giving up this pose "
+            "hint and asking App to re-select the point", hint_failures_);
+        }
+      }
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000, "Waiting for valid global alignment");
     }
   }
@@ -1216,6 +1255,10 @@ private:
   RobotPath robot_path_;
   rclcpp::CallbackGroup::SharedPtr worker_;
   rclcpp::TimerBase::SharedPtr match_timer_, status_timer_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr hint_failed_pub_;
+  std::function<void(bool)> publish_hint_failed_;
+  size_t hint_failures_ = 0, max_hint_failures_ = 2;
+  bool hint_gave_up_ = false;
   rclcpp::Subscription<Scan>::SharedPtr scan_sub_;
   rclcpp::Subscription<Odometry>::SharedPtr odom_sub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_pub_;

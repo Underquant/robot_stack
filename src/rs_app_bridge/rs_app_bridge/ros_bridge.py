@@ -135,6 +135,10 @@ class AppBridgeNode(Node):
             (String, TOPIC_VARIANT_APPLIED, _LATCHED),
             (String, 'localization/state', _LATCHED),
             (Bool, 'localization/ready', _LATCHED),
+            # 手动 /initialpose 的 hint 连续失败信号（latched）：收到新 initialpose 时
+            # relocalization 发 false 清旧标志，连续失败达阈值发 true。/slam/origin
+            # 用它实现"失败立即返回、提示重新选点"，避免干等 60s。
+            (Bool, 'localization/hint_failed', _LATCHED),
             (LocalizationStatus, 'localization/status', _LATCHED),
             (PoseStamped, 'global_pose', 10),
             # LIO 看门狗用：direct /odom（lio_bridge 由 FAST-LIO 的 /Odometry 转发），

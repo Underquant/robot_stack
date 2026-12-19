@@ -19,7 +19,8 @@ from rs_navigation.coverage.boustrophedon import Plan, Step
 from rs_navigation.coverage.runner import CoverageRunner
 from rs_navigation.planning import (
     ENGINE_FULL, ENGINE_LITE, all_variants, normalize_engine, plan_by_engine,
-    plan_full, plan_variant, seg_range_to_steps, set_active_engine, variant_family,
+    plan_full, plan_variant, seg_range_to_steps, segment_start_labels,
+    set_active_engine, variant_family,
 )
 from rs_navigation.planning.full_core.plan_detour import _line_is_clear
 
@@ -181,6 +182,32 @@ def test_plan_step_compatible_with_runner():
     # 段号映射可用
     i0, i1 = seg_range_to_steps(p, 0)
     assert 0 <= i0 <= i1 < len(p.steps)
+
+
+def test_full_engine_rows_are_separate_segments():
+    """回归（2026-12-19）：full 内核把弓字换行也输出成一条直线，其长度≈行距。
+    旧版只用长度判 sweep/transit，spacing=1.26 时换行段(1.26m) ≥ min_row_m(1.18m)
+    被误判成 sweep，三行并成一段 → App 只画一个段开始标记。修复后用方向夹角识别换行。
+    段口径（2026-12-19 与参考项目对齐）：每段（sweep/transit）单独编号、进段不算，
+    标签取段中点。
+    """
+    region = [(1.54, 1.19), (6.46, 1.19), (6.46, 4.08), (1.54, 4.08)]
+    p = plan_full(region, variant=3, working_width=1.26, overlap=0.0,
+                  edge_sweep=False, robot_xy=(2.0, 1.5))
+    kinds = [s.kind for s in p.steps]
+    # 换行段必须被切成 transit（至少 2 个），不能全是 sweep
+    assert kinds.count('transit') >= 2, f'换行段被误判成 sweep: {kinds}'
+    # App 段标签：sweep/transit 都编号，进段（steps[0] 的 transit）不算，编号连续
+    labels = segment_start_labels(p)
+    lead = 1 if p.steps[0].kind == 'transit' else 0   # robot_xy 生成的进段
+    assert len(labels) == len(p.steps) - lead
+    assert [row[0] for row in labels] == list(range(len(labels)))
+    # 标签坐标 = 对应 step 首末点中点
+    for seg, step in enumerate(p.steps[lead:]):
+        pts = step.points
+        mid = [(float(pts[0][0]) + float(pts[-1][0])) / 2.0,
+               (float(pts[0][1]) + float(pts[-1][1])) / 2.0]
+        assert labels[seg][1:] == [round(mid[0], 4), round(mid[1], 4)]
 
 
 def test_small_region_rejected():

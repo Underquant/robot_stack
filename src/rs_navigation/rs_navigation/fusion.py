@@ -19,7 +19,7 @@ def wrap(a):
 
 
 class PoseFusion:
-    def __init__(self, max_pair_dt=0.1, history=200, global_weight=0.15):
+    def __init__(self, max_pair_dt=0.1, history=200, global_weight=0.4):
         self.max_pair_dt = max_pair_dt
         self.global_weight = global_weight    # 新全局配准覆盖累积 yaw 的权重（0~1，越小越信任 IMU 积分）
         self.imu = deque(maxlen=history)      # (t, yaw_rate)

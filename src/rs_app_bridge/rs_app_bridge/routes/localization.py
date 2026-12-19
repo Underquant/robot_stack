@@ -1,6 +1,7 @@
 """Publish pose hints, request local correction and report scan availability."""
 import asyncio
 import math
+import time
 
 from fastapi import APIRouter
 
@@ -18,15 +19,20 @@ ORIGIN_WAIT_POLL_S = 0.2
 
 
 async def _wait_until_localized(node, timeout_s=ORIGIN_WAIT_TIMEOUT_S,
-                                poll_s=ORIGIN_WAIT_POLL_S) -> tuple[bool, dict]:
-    """发布 /initialpose 后轮询，直到 localization 进入 TRACKING + ready。
+                                poll_s=ORIGIN_WAIT_POLL_S,
+                                started_at: float | None = None) -> tuple[bool, dict]:
+    """发布 /initialpose 后轮询，直到 TRACKING+ready（成功）或 hint 明确失败。
 
-    返回 (是否成功, {state, confidence, source})。只读 bridge 缓存的最新消息，
-    不阻塞 ROS executor；get_latest 仅取缓存、不调 rclpy，可直接在事件循环里调用。
+    返回 (是否成功, {state, confidence, source, reason})。只读 bridge 缓存，不阻塞 ROS executor。
+    hint_failed 是 latched 话题：relocalization 收到新 initialpose 时先发 false、连续失败
+    达阈值才发 true。为避免上一轮残留的 true 误判本轮失败，started_at（发布 initialpose
+    的时刻）之后到达的信号才算数——bridge 缓存时间戳与这里同为 time.monotonic()。
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
-    last = {'state': 'unknown', 'confidence': 0.0, 'source': 'none'}
+    if started_at is None:
+        started_at = time.monotonic()
+    last = {'state': 'unknown', 'confidence': 0.0, 'source': 'none', 'reason': 'timeout'}
     while True:
         status = node.get_latest('localization/status', max_age=2.0)
         state = node.get_latest('localization/state', max_age=2.0)
@@ -38,9 +44,18 @@ async def _wait_until_localized(node, timeout_s=ORIGIN_WAIT_TIMEOUT_S,
             'state': state_name or 'unknown',
             'confidence': float(getattr(s, 'confidence', 0.0) or 0.0),
             'source': getattr(s, 'source', '') or 'none',
+            'reason': 'timeout',
         }
         if state_name == 'TRACKING' and is_ready:
             return True, last
+        # 本轮 hint 配准明确失败：立即返回，不用等满 timeout（成功路径仍等 TRACKING）
+        hint = node.get_latest('localization/hint_failed', max_age=None)
+        if hint:
+            hmsg, age = hint
+            arrived_at = time.monotonic() - age
+            if getattr(hmsg, 'data', False) and arrived_at > started_at:
+                last['reason'] = 'hint_failed'
+                return False, last
         if loop.time() >= deadline:
             return False, last
         await asyncio.sleep(poll_s)
@@ -86,12 +101,15 @@ async def set_origin(data: dict):
     msg.pose.pose.position.x, msg.pose.pose.position.y = x, y
     msg.pose.pose.orientation.z = math.sin(yaw / 2.0)
     msg.pose.pose.orientation.w = math.cos(yaw / 2.0)
+    started_at = time.monotonic()   # 本轮请求的起点：用于区分新一轮 hint 失败与上一轮残留信号
     node.initialpose_pub.publish(msg)
     # 发布 /initialpose 只是「请求」，真正成功要等 relocalization 重新配准进入
     # TRACKING + ready。App 仅凭 HTTP status 判断成功与否，所以未达标必须回 error，
     # 否则会出现「后端还没定位、App 已弹定位成功」的假成功。
+    # 失败有两条快路径：hint 连续失败（relocalization 上报 hint_failed）立即返回；
+    # 否则等满 timeout。成功路径始终是等 TRACKING，不受失败计时影响。
     localized, info = await _wait_until_localized(
-        node, ORIGIN_WAIT_TIMEOUT_S, ORIGIN_WAIT_POLL_S)
+        node, ORIGIN_WAIT_TIMEOUT_S, ORIGIN_WAIT_POLL_S, started_at)
     payload = {
         'localized': localized,
         'map_name': name or ms.selected(),
@@ -102,6 +120,10 @@ async def set_origin(data: dict):
     }
     if localized:
         return ok_result(payload, message='定位成功')
+    payload['reason'] = info['reason']
+    if info['reason'] == 'hint_failed':
+        # 手动选的点配不上：立即告知，让 App 提示用户重新手动匹配（选更准的位置/朝向）
+        return err_result('手动匹配失败：所选位置/朝向与地图对不上，请重新手动匹配', data=payload)
     return err_result(
         f'等待定位超时（{int(ORIGIN_WAIT_TIMEOUT_S)}s），当前状态 {info["state"]}，请重新选点或检查地图',
         data=payload)

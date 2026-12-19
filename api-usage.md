@@ -911,8 +911,14 @@ Content-Type: application/json
 - 超时：180s（后端最长约 60s）
 - **成功判定**：后端发布 `/initialpose` 后会等待 relocalization 真正重新配准进入
   `TRACKING + ready`（轮询 localization/status，最长 60s），达标才回 `status=success`
-  且 `localized=true`；超时未达标回 `status=error` + `localized=false`，App 据此判失败。
-  确保「HTTP 成功」等价于「确实定位成功」，不再有发完位姿就假报成功的窗口。
+  且 `localized=true`。确保「HTTP 成功」等价于「确实定位成功」，不再有发完位姿就假报成功。
+- **失败快返回（关键）**：手动选的点与地图对不上时，relocalization 连续配准失败达阈值
+  （`initial_pose.max_failures`，默认 2 次）就放弃该位姿、停止用同一个错误 hint 反复重试，
+  并发布 `localization/hint_failed=true`。后端一收到**本轮新的**失败信号（用请求起点时刻
+  区分上一轮残留信号）就立即回 `status=error` + `localized=false` + `reason="hint_failed"`，
+  文案提示「请重新手动匹配」，不用干等 60s、也不会重试十几次。成功路径不受影响，仍等满
+  配准直到 TRACKING（选对点约需 4s）。仅当一直没有失败信号也没成功时才走 60s 兜底超时
+  （`reason="timeout"`）。
 - 请求体：
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1236,8 +1242,10 @@ Content-Type: application/json
 缺 `full_path_pts`，导致弹窗误报"当前还没有作业路径，开始后将执行整条路径"，已补齐全部字段
 并统一按 latched（`max_age=None`）读取。WS 状态帧的 `grinder.full_path_pts` 走同一份缓存，
 两通道口径一致。`coverage_node` 规划完成/切方案重规划时会发布 latched `/segment_labels`
-（JSON `[[段号,x,y],...]`，取每条作业行首点；避障拆步仍只算一段），清区时覆盖发布 `[]`；
-bridge 订阅后与 `full_path_pts` 共用同一份缓存，用于 App 画「段开始」标记。
+（JSON `[[段号,x,y],...]`；2026-12-19 与深圳参考项目对齐：**每段（sweep/换行 transit）单独
+编号**、坐标取**段中点**、「当前位置→作业起点」的进段不算段），清区时覆盖发布 `[]`；
+bridge 订阅后与 `full_path_pts` 共用同一份缓存，用于 App 画「段开始」标记，段号与
+`/region/start.seg_from` 同口径（点第 N 段即从该段起点开始）。
 
 **话题缓存 key 口径（2026-12-15 实车日志复核）**：`segment_total`/`segment_progress`/`job_state`
 三个话题常量带前导斜杠（`/segment_total` 等），而本接口与 WS 历来用不带斜杠的 key 读
@@ -1288,13 +1296,13 @@ bridge 订阅后与 `full_path_pts` 共用同一份缓存，用于 App 画「段
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `seg_from` | number | 否 | 起始段（绝对 0-based，**按弓字作业行编号**：第 0 段=第 1 条作业线；避障拆出的子段算同一行） |
+| `seg_from` | number | 否 | 起始段（绝对 0-based，**与 `/region/current.segment_labels` 的段号同口径**：每段=相邻拐点连线，sweep 与换行 transit 都单独编号） |
 | `seg_to` | number | 否 | 结束段，`-1` 表示到末尾 |
 | `timeout` | number | 否 | 超时秒数 |
 
 - 说明：`seg_from` 不为空时才下发段范围，`seg_to` 默认 `-1`
-- 段号口径：一条弓字作业行 = 一段（常规 6 行 = 段 0~5），不随避障拆步漂移；规划时生成的「当前位置→首行」进段归入第 0 段
-- 从非首段起步时，coverage_node 会先规划一条「当前位置→该作业行起点」的进段（对齐参考项目 `segment_planner._plan_approach_to`），走完才开始作业，避免斜插横穿未磨区；`seg_from=0` 或断点续作不加进段
+- 段号口径（2026-12-19 与深圳参考项目对齐）：每段（sweep/transit）单独编号、避开障折步也算独立段；「当前位置→作业起点」的进段不算段。App 点选的段号直接就是 `seg_from`
+- **选定哪段开始 = 把该段设为起点**：`seg_from=N` 时 coverage_node 从段 N 的起点起步，并先规划一条「当前位置→该段起点」的进段（对齐参考项目 `segment_planner._apply_seg_range` + `_plan_approach_to`），走完才开始作业，避免斜插横穿未磨区；`seg_from=0`（首段）或断点续作不加进段
 - 不带 `seg_from` = 从断点继续（不会把起点重置回第 0 段）；`timeout` 当前仅回显 `timeout_applied=false`，未实际生效
 - 执行时序：HTTP 先启磨盘（默认预热 8s，`/working/params` 的 `disc_start_delay` 可改），
   到期才触发 `coverage/start`；响应与 WS 均带 `preheat_pending`/`preheat_remaining_s`，
@@ -1400,11 +1408,12 @@ runner→Nav2 兜底，并通过 `stats.detour_fail_rows` 明确记录，不再�
 `避障掩码: occupied=N cells, 框内障碍=M cells`，框内 M=0 说明选区内确实没有 0 值障碍格
 （画面上小黑点可能是框外障碍或 unknown 着色），此时直线扫过是正确行为。
 
-**段数上报（2026-12-15）**：规划完成后 coverage_node 发 `/segment_total`（Int32, latched）
-= 弓字作业行数，并立即发一次 `/segment_progress` 的 `0/(总段数-1) 已完成0%`。桥接层订阅后
-从 WS `grinder.segment_total` / 顶层 `segment_total` 和 `GET /region/current` 的 `segment_total`
-读出，App「开始作业」弹窗据此显示总段数（此前一直是 `--`）。段号与 `seg_from`/`seg_to`
-同一口径：一条作业行=一段，避障拆步不增加段号；`seg_from`/`seg_to` 缺省 = 执行全部段。
+**段数上报（2026-12-19 口径与深圳参考项目对齐）**：规划完成后 coverage_node 发 `/segment_total`
+（Int32, latched）= 段数（每段=相邻拐点连线，sweep/换行 transit 都算，进段不算），并立即发一次
+`/segment_progress` 的 `0/(总段数-1) 已完成0%`。桥接层订阅后从 WS `grinder.segment_total` /
+顶层 `segment_total` 和 `GET /region/current` 的 `segment_total` 读出，App「开始作业」弹窗据此
+显示总段数。段号与 `/segment_labels`、`seg_from`/`seg_to` 同一口径：避障拆步也算独立段；
+`seg_from`/`seg_to` 缺省 = 执行全部段。
 
 **生效回执**：coverage_node 把实际生效方案发布到 `/coverage/variant_applied`（latched JSON），
 WS 状态帧的 `path_variant` / `grinder.path_variant` / `grinder.full_path_variant` /

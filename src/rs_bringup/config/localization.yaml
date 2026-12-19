@@ -31,6 +31,10 @@ relocalization:
       y: 0.0
       yaw: 0.0
       yaw_search: [0.0, 0.35, -0.35, 0.7, -0.7]   # 在提示 yaw 附近尝试的偏差（rad）
+      # 手动 /initialpose 的 hint 连续配准失败达此次数就放弃该位姿、停止重试，
+      # 并发布 localization/hint_failed=true 让 App 立即提示"请重新手动匹配"。
+      # 2 次约 8~12s；设 1 更快失败但可能误杀边缘位姿。
+      max_failures: 2
     tf_smoothing: 0.3          # 跟踪修正低通系数（0~1，1=不平滑）
     # ---- 失定位后 LIO 递推（2026-12-18：取消时长/距离截止）----
     # 只要 FAST-LIO 里程计还在刷新，DR 就一直持续：/global_pose 继续发布、ready 保持 true，

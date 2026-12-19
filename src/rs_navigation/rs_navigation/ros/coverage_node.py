@@ -790,25 +790,25 @@ class CoverageNode(Node):
             self._resume_pending = False
             self.get_logger().info(f'续作：从断点 step {idx} 继续（范围至 {idx_to if idx_to >= 0 else "末尾"}）')
         # /job_seg_range 的暂存值优先于断点（App 在确定开始对话框里重新指定了区间）。
-        # App 传的是「第 N 条作业行」(0-based)，要经作业行段表映射成 step 索引——
-        # 避障会把一条行拆成 sweep+绕行transit+sweep 三个 step，直接用行号当 step 会
-        # 从换行/半行起步。映射后若起点不在首行，再补一条「当前位置→该行起点」进段，
-        # 避免车斜插上线横穿未磨区（对齐 segment_planner._plan_approach_to）。
+        # 段号绝对 0-based、与 /segment_labels 同口径（对齐 segment_planner）：段号 g
+        # 直接映射到 step = 进段数 + g，避障拆步也算独立段。选定段的起点即 steps[idx]
+        # 的起点；若不是首段，补一条「当前位置→该段起点」进段，避免车斜插上线横穿未磨
+        # 区（对齐 segment_planner._apply_seg_range → _plan_approach_to）。
         if self._pending_seg_range is not None:
             seg_from, seg_to = self._pending_seg_range
             self._pending_seg_range = None
             idx, idx_to = seg_range_to_steps(self.plan, seg_from, seg_to)
-            if idx > 0:
-                first = next((s for s in self.plan.steps[idx:]
-                              if s.kind in ('sweep', 'lateral')), None)
-                if first is not None:
-                    approach = (tuple(float(v) for v in first.points[0]),
-                                float(first.heading))
-            n_seg = len(getattr(self.plan, 'segment_spans', []) or [])
+            if 0 < idx < len(self.plan.steps):
+                chosen = self.plan.steps[idx]
+                pts = getattr(chosen, 'points', None)
+                if pts is not None and len(pts) > 0:
+                    approach = (tuple(float(v) for v in pts[0]),
+                                float(getattr(chosen, 'heading', 0.0)))
+            n_seg = self._segment_count()
             self.get_logger().info(
                 f'段范围生效: 第{seg_from}段 ~ '
                 f'{"末尾" if seg_to < 0 else f"第{seg_to}段"}'
-                f'（共{n_seg}条作业行 → step {idx}~{idx_to if idx_to >= 0 else "末尾"}'
+                f'（共{n_seg}段 → step {idx}~{idx_to if idx_to >= 0 else "末尾"}'
                 f'{"，先进段" if approach else ""}）')
         self.runner = CoverageRunner(self.plan.steps, self._rejoin, self._g('max_retries'), self._g('max_skips'),
                                      idx=idx, idx_to=idx_to, approach=approach)
@@ -1099,17 +1099,20 @@ class CoverageNode(Node):
 
     # ================================================================== segment_planner 对齐：进度/断点
     def _segment_count(self) -> int:
-        """本次规划的总段数（一条弓字作业行 = 一段，避障拆步不增加段号）。
+        """本次规划的总段数：每段（sweep/transit）一段，开头进段不算（0-based 段号末值+1）。
 
-        新 Plan 带 segment_spans；旧 CoveragePlanner 回退路径没有，退化为 step 数，
-        与 seg_range_to_steps 的兼容口径一致。
+        与 segment_start_labels / seg_range_to_steps 完全同口径（2026-12-19 与参考项目
+        segment_planner 对齐）：段号 = step 索引 - 进段数。旧 CoveragePlanner 回退路径
+        没有进出标记，退化为 step 数。
         """
         if self.plan is None:
             return 0
-        spans = getattr(self.plan, 'segment_spans', None)
-        if spans:
-            return len(spans)
-        return int(self.plan.stats.get('segment_count', len(self.plan.steps)))
+        steps = list(getattr(self.plan, 'steps', None) or [])
+        if not steps:
+            return int(self.plan.stats.get('segment_count', 0))
+        # 段0 映射到的 step 索引 = 进段数（见 seg_range_to_steps(plan, 0)）。
+        lead = seg_range_to_steps(self.plan, 0)[0]
+        return max(0, len(steps) - lead)
 
     def _publish_progress(self, force=False, done=False):
         """广播 /segment_progress（对齐 segment_planner 的 "N/M 已完成X%" 格式）。
@@ -1132,14 +1135,17 @@ class CoverageNode(Node):
         self.segment_progress_pub.publish(String(data=f'{cur}/{total} 已完成{pct}%'))
 
     def _step_to_segment(self, step_idx: int) -> int:
-        """runner 的 step 索引 → App 段号（0-based 作业行）。"""
-        spans = getattr(self.plan, 'segment_spans', None) if self.plan is not None else None
-        if not spans:
+        """runner 的 step 索引 → App 段号（step 级，进段不算，0-based）。
+
+        与 seg_range_to_steps 互逆：段号 = step 索引 - 进段数。
+        """
+        if self.plan is None:
+            return 0
+        steps = list(getattr(self.plan, 'steps', None) or [])
+        if not steps:
             return max(0, int(step_idx))
-        for seg, (lo, hi) in enumerate(spans):
-            if lo <= step_idx <= hi:
-                return seg
-        return len(spans) - 1
+        lead = seg_range_to_steps(self.plan, 0)[0]
+        return max(0, min(int(step_idx), len(steps) - 1) - lead)
 
     def _plan_signature_for(self, region):
         """region + 影响 steps 结果的规划参数做个轻量签名，用于断点恢复前校验现场是否还对得上。

@@ -52,7 +52,7 @@ coverage:
       # 两者 App 接口、srv、话题、Plan/Step 完全一致，仅算法内核不同。
       planner_engine: full
       variant: 0                     # 0~23，App 经 /path/set-variant 在线切换
-      edge_sweep: true               # 贴边补扫：默认开启，App 可经 set-variant 的 edge_sweep 关
+      edge_sweep: false               # 贴边补扫：默认开启，App 可经 set-variant 的 edge_sweep 关
       avoid_obstacles: true          # 第二阶段：只改被障碍穿过的作业行
       avoid_dilate: 0.5              # 障碍膨胀半径 = clean_width/2 × 此比例；0=不膨胀
       avoid_unknown_obstacle: false  # false=激光地图 unknown(-1) 视为自由（默认）；
@@ -83,6 +83,9 @@ coverage:
       settle_pose_frames: 5        # 每组窗口帧数（5帧≈0.17s@30Hz）
       settle_pose_cnt: 3           # 连续满足次数
       settle_pose_timeout: 1.0     # 定位抖动时最多等 s 就放行，防止永远不 DONE
+      # 定位质量自检：相邻帧位移中位数超此值(m)即判定位在跳、门控自动退回纯计时。
+      # 干净定位相邻<3cm、跳变定位 4~8cm，0.025 可区分；设 0 关闭自检。
+      settle_pose_jump_tol: 0.025
       w_cmd: 0.1                   # 原地旋转恒定角速度 rad/s（被 App /work_turn_speed 覆盖）
       kp_turn: 1.2                 # 旋转 P 增益。0 = 旧 bang-bang（实车 0.3~0.5s 执行延迟下会极限环"原地摇摆"）
       # 旋转延迟与速度联动：eff_turn_delay = turn_delay × (w_cmd / w_ref_turn)

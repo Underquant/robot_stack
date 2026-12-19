@@ -65,11 +65,26 @@ def _steps_from_core_path(path: Sequence[Sequence[float]],
                           math.atan2(float(ap[-1][1] - ap[0][1]),
                                      float(ap[-1][0] - ap[0][0]))))
 
+    # kind 判定不能只看段长：内核把弓字换行段也输出为一条直线，其长度≈行距，
+    # 与 min_row_m 阈值接近甚至更大（2026-12-19 现场 spacing=1.26 时行距段=1.26m、
+    # min_row_m=1.185m），纯长度判定会把「sweep→换行→sweep」全判成 sweep，
+    # 三段被并成一段 → 段数 1、App 只画一个段开始标记（观感=不显示段）。
+    # 换行段与作业行垂直：用与前一条作业行的方向夹角（≥~45°）识别换行，可靠得多。
+    prev_sweep_dir = None
     for a, b in zip(pts[:-1], pts[1:]):
         d = float(np.linalg.norm(b - a))
         if d < 1e-4:
             continue
-        kind = 'sweep' if d >= min_row_m else 'transit'
+        seg_dir = (b - a) / d
+        is_turn = False
+        if prev_sweep_dir is not None:
+            # |cos|<0.7 ≈ 夹角>45°：与上一条作业行明显不同向 → 换行/横向连接。
+            if abs(float(np.dot(seg_dir, prev_sweep_dir))) < 0.7:
+                is_turn = True
+        # 明显短段（远小于行距）无论方向都算 transit（换行/绕行短接）。
+        kind = 'transit' if (is_turn or d < min_row_m * 0.55) else 'sweep'
+        if kind == 'sweep':
+            prev_sweep_dir = seg_dir
         steps.append(Step(kind, np.vstack([a, b]),
                           math.atan2(float(b[1] - a[1]), float(b[0] - a[0]))))
 

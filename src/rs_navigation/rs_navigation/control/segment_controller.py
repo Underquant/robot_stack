@@ -64,6 +64,10 @@ class MotionParams:
     settle_pose_frames: int = 5        # 每组窗口帧数（参考库 5 帧 ≈ 0.17s @30Hz）
     settle_pose_cnt: int = 3           # 连续满足次数（参考库 3 次）
     settle_pose_timeout: float = 1.0   # 位姿抖动/跳变时最多等这么久就放行（s），防止永远不 DONE
+    # 定位质量自检：相邻帧位移中位数超过此值 → 判定位在跳、不可信，门控直接退回纯计时放行。
+    # 2026-12-12 14:17 bag：定位全程 4~8cm 跳变，8mm 停稳阈值永远达不到，门控卡满超时
+    # 导致段末 v_cmd 反复横跳、轨迹摇摆。设成比干净定位(相邻<3cm)略高的阈值即可区分。
+    settle_pose_jump_tol: float = 0.025  # m，相邻帧位移中位数上限；0 或负 = 关闭自检
 
     # ---- 原地旋转：恒定角速度 + 简单 P(I) 收敛判定 ----
     w_cmd: float = 0.10         # 旋转恒定角速度 rad/s（方向按误差符号自动取反）；被 App /work_turn_speed 覆盖
@@ -184,6 +188,7 @@ class SegmentController:
         self._pose_hist = deque(maxlen=2 * int(self.p.settle_pose_frames))  # 段末停稳判定：最近 N 帧 (x, y)
         self._settle_run = 0        # 连续"位姿几乎不动"的判定次数
         self._settle_t = 0.0        # 本次停稳判定已等待时间 s（兜底超时）
+        self._settle_bad_warned = False  # 定位不可信告警只打一次，避免刷屏
         self._align_hold = self.p.align_min_hold  # 直行：段刚开始视为"已过冷却期"，
                                      # 第一次判定立即按当前 psi 生效；防抖只约束后续的状态切换
         self._last_yaw_err = None   # 原地旋转：上次的角度误差（卡住检测用）
@@ -295,6 +300,25 @@ class SegmentController:
         if len(self._pose_hist) < 2 * n:
             return False
         hist = list(self._pose_hist)
+        # 定位质量自检（方案1）：先看相邻帧位移中位数。定位本身在跳时，8mm 的停稳
+        # 阈值永远达不到，硬等只会卡满 timeout、让段末 v_cmd 反复横跳（2026-12-12
+        # 14:17 那次摇摆的根因）。此时判定"位姿不可信"，直接退回纯计时放行，
+        # 门控自动失效、不再添乱；定位干净时门控照常工作。
+        # 用中位数而非最大值，抗单帧尖峰；告警只打一次，避免每 tick 刷屏。
+        if p.settle_pose_jump_tol > 0:
+            steps = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(hist, hist[1:])]
+            jump = float(np.median(steps)) if steps else 0.0
+            if jump > p.settle_pose_jump_tol:
+                if not self._settle_bad_warned:
+                    log.warning('segment pose gate bypassed: localization jumping '
+                                '(median step=%.4fm > %.4fm), fall back to time-based done',
+                                jump, p.settle_pose_jump_tol)
+                    self._settle_bad_warned = True
+                self._settle_run = 0
+                return True
+            if self._settle_bad_warned:
+                log.info('segment pose gate re-armed: localization stable again (median step=%.4fm)', jump)
+                self._settle_bad_warned = False
         first = np.median(np.asarray(hist[:n]), axis=0)
         second = np.median(np.asarray(hist[n:]), axis=0)
         moved = float(np.linalg.norm(second - first))

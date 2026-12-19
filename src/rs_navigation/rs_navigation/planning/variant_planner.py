@@ -678,66 +678,61 @@ def _segment_spans(steps: Sequence[Step]) -> List[Tuple[int, int]]:
     return spans
 
 
-def segment_start_labels(plan) -> List[List[float]]:
-    """App 段号标签 [[段号,x,y], ...]：每条作业行的**首点**。
+def _approach_step_count(steps: Sequence[Step]) -> int:
+    """开头「机器人当前位置→作业起点」进段占用的 step 数（不参与段编号）。
 
-    与 segment_spans / seg_from 同一口径：避障把一条行拆成 sweep→绕行→sweep 时仍
-    只出一个标签；首个「当前位置→首行」进段 transit 不单独编号，标签落在首行起点。
-    旧 CoveragePlanner 没有 segment_spans 时退化为按 sweep step 编号，保证回滚路径
-    也有标签可画（2026-12-19 App「段开始」不显示根因：接口一直回 []）。
+    对齐参考项目 segment_planner._plan_initial_approach：进段只用于把车带到起点，
+    不并入段表、段进度、段标签。规划约定进段是 steps[0] 的 transit，其后紧跟第一段
+    作业（sweep / >2 点的绕行折线）。换行 transit 不会出现在 steps[0]（前面必有
+    sweep），所以「首步为 transit」即可判为进段。无进段（robot_xy=None）时首步是
+    sweep，返回 0。
+    """
+    if steps and getattr(steps[0], 'kind', None) == 'transit' and len(steps) > 1:
+        return 1
+    return 0
+
+
+def segment_start_labels(plan) -> List[List[float]]:
+    """App 段标签 [[段号,x,y], ...]：每段（sweep / transit）一个，取段**中点**。
+
+    与参考项目 segment_planner._publish_segment_labels、sim_data._gen_segment_labels
+    同口径（2026-12-19 用户要求）：
+      - 段号绝对 0-based，每段 = 相邻拐点连线，sweep 与换行 transit 都单独编号；
+      - 开头「机器人当前位置→作业起点」的进段不编号（进段只用于执行）；
+      - 坐标取段首尾中点（地图坐标, 米），App 用它显示「段开始」标记；
+      - seg_from 与段号同口径：App 点第 N 段即从该段起点开始（见 seg_range_to_steps）。
     """
     steps = list(getattr(plan, 'steps', None) or [])
-    if not steps:
-        return []
-    spans = getattr(plan, 'segment_spans', None) or []
+    lead = _approach_step_count(steps)
     labels: List[List[float]] = []
-
-    def add(seg: int, step) -> None:
+    for seg, step in enumerate(steps[lead:]):
         pts = getattr(step, 'points', None)
         if pts is None or len(pts) == 0:
-            return
-        x, y = pts[0][0], pts[0][1]
-        labels.append([int(seg), round(float(x), 4), round(float(y), 4)])
-
-    if spans:
-        last = len(steps) - 1
-        for seg, (lo, hi) in enumerate(spans):
-            chosen = None
-            # 先找本段第一条真正的作业线；进段/绕行 transit 不算段首。
-            for i in range(max(0, int(lo)), min(int(hi), last) + 1):
-                if steps[i].kind in ('sweep', 'lateral') and len(steps[i].points):
-                    chosen = steps[i]
-                    break
-            if chosen is None:
-                i = max(0, min(int(lo), last))
-                chosen = steps[i]
-            add(seg, chosen)
-    else:
-        seg = 0
-        for step in steps:
-            if step.kind in ('sweep', 'lateral'):
-                add(seg, step)
-                seg += 1
+            continue
+        x = (float(pts[0][0]) + float(pts[-1][0])) / 2.0
+        y = (float(pts[0][1]) + float(pts[-1][1])) / 2.0
+        labels.append([seg, round(x, 4), round(y, 4)])
     return labels
 
 
 def seg_range_to_steps(plan, seg_from: int, seg_to: int = -1) -> Tuple[int, int]:
-    """App 段号（作业行，0-based）→ CoverageRunner 的 step 索引闭区间。
+    """App 段号（绝对 0-based，与 segment_start_labels 同口径）→ step 索引闭区间。
 
-    seg_to < 0 = 到末尾。plan 无 segment_spans（旧 CoveragePlanner）时退化为
-    「段号即 step 索引」，保持回滚路径兼容。
+    段号 g 对应 step = lead + g（lead = 进段占用的 step 数，通常 0/1）。
+    seg_to < 0 = 到末尾。这样 App「选定第 N 段开始」= 从第 N 段的起点起步，cmd_start
+    会据此规划「当前位置→该段起点」的进段（对齐 segment_planner._apply_seg_range）。
+    旧 CoveragePlanner 的 steps 无 kind 属性时 lead=0，退化为「段号即 step 索引」。
     """
-    last = len(plan.steps) - 1
-    spans = getattr(plan, 'segment_spans', None) or []
-    f, t = int(seg_from), int(seg_to)
-    if not spans:
-        i0 = max(0, min(f, last))
-        i1 = last if t < 0 else max(i0, min(t, last))
-        return i0, i1
-    n = len(spans)
-    a = max(0, min(f, n - 1))
-    b = n - 1 if t < 0 else max(a, min(t, n - 1))
-    return spans[a][0], spans[b][1]
+    steps = list(getattr(plan, 'steps', None) or [])
+    if not steps:
+        return 0, 0
+    last = len(steps) - 1
+    lead = _approach_step_count(steps)
+    f = max(0, int(seg_from))
+    i0 = min(lead + f, last)
+    t = int(seg_to)
+    i1 = last if t < 0 else max(i0, min(lead + t, last))
+    return i0, i1
 
 
 def plan_variant(region_points: Sequence[Sequence[float]], variant: int = 0,
