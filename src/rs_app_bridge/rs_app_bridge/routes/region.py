@@ -85,6 +85,18 @@ except ImportError:  # pragma: no cover - 仅在脱离工作区的单测里触�
 router = APIRouter(prefix='/api/v1')
 
 
+async def _broadcast_ws() -> None:
+    """状态变更后立即推一帧 WS，不让 App 等满 0.5s 轮询周期。
+
+    WS 模块可能未加载/客户端为空，失败只忽略：HTTP 主流程不能被推送拖住。
+    """
+    try:
+        from . import ws
+        await ws.broadcast_status()
+    except Exception:  # noqa: BLE001 - 状态推送是增强，不影响接口结果
+        pass
+
+
 @router.post('/region/selected')
 async def set_region(data: dict):
     ready, message = ros_bridge.node.localization_readiness()
@@ -124,9 +136,17 @@ async def set_region(data: dict):
 
 @router.delete('/region/selected')
 async def clear_region():
-    ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/clear_region')
+    node = ros_bridge.node
+    ok, message = await asyncio.to_thread(node.call_trigger, 'coverage/clear_region')
     if ok:
-        ros_bridge.node.clear_selected_region()
+        node.clear_selected_region()
+        # coverage 已经重发空 Path/IDLE/0，但清一次本地缓存可以覆盖服务不可用后的
+        # 竞态（旧 latched 帧先到），保证紧接着读 /region/current 也是干净现场。
+        try:
+            node.clear_job_cache()
+        except Exception:  # noqa: BLE001 - 测试桩/旧 bridge 缺方法时安全降级
+            pass
+        asyncio.create_task(_broadcast_ws())
         return ok_result({}, message=message)
     return err_result(message)
 
@@ -135,7 +155,15 @@ _JOB_STATES = {'idle', 'ready', 'running', 'paused'}
 
 
 def _current_job_state(node):
-    """latched 作业状态；coverage/state 的 PLANNED/DONE 归一化成 ready/idle。"""
+    """latched 作业状态；coverage/state 的 PLANNED/DONE 归一化成 ready/idle。
+
+    预热覆盖：start 已受理但车还没动的那段窗口里，coverage 仍是 PLANNED，
+    App 的暂停按钮只看 job_state，照搬 ready 会让它晚 8s 才出现（2026-12-19
+    现场日志）。这段窗口报 running，与 WS 的 _job_snapshot 同口径。
+    """
+    override = getattr(job_control, 'reported_job_state', lambda: None)()
+    if override is not None:
+        return override
     entry = node.get_latest('job_state', max_age=None)
     raw = (getattr(entry[0], 'data', '') if entry else '') or ''
     raw = str(raw).strip().lower()
@@ -182,14 +210,25 @@ async def current_region():
     except Exception:
         applied = {'variant': 0, 'edge_sweep': False}
     try:
+        segment_labels = node.segment_labels()
+    except Exception:
+        segment_labels = []
+    try:
+        preheat = job_control.preheat_status()
+    except Exception:
+        preheat = {'pending': False, 'delay_s': 0.0, 'remaining_s': 0.0}
+    # 预热窗口对上层报运行态：state/active/job_state 三个字段必须一起改，
+    # 只改 job_state 时若 App 同时看 coverage_state 仍会判成"未开始"。
+    job_override = getattr(job_control, 'reported_job_state', lambda: None)()
+    try:
         from .working import get_working_state
         working = get_working_state()
     except Exception:
         working = {}
 
     return ok_result({
-        'state': state[0].data if state else None,
-        'active': bool(active[0].data) if active else False,
+        'state': 'RUNNING' if job_override else (state[0].data if state else None),
+        'active': True if job_override else (bool(active[0].data) if active else False),
         # job_state: idle/ready/running/paused —— segment_planner 对齐的作业状态，见本文件顶部说明
         'job_state': _current_job_state(node),
         'segment_progress': (getattr(progress[0], 'data', '') if progress else '') or '',
@@ -200,8 +239,12 @@ async def current_region():
         'full_path_variant': int(applied.get('variant', 0) or 0),
         'region_polygon': region_polygon,
         'selected_points_count': len(region_polygon),
-        # coverage_node 目前不发段标签话题（WS 帧里也是 []），如实给空，不假装。
-        'segment_labels': [],
+        # coverage_node 规划/切方案时发 latched /segment_labels，清区时发 []。
+        'segment_labels': segment_labels,
+        # 开始作业默认先转磨盘 8s 再移动：明确回显预热中，避免被误判成"接口卡住"。
+        'preheat': preheat,
+        'preheat_pending': bool(preheat['pending']),
+        'preheat_remaining_s': float(preheat['remaining_s']),
         'path_variant': int(applied.get('variant', 0) or 0),
         'edge_sweep': bool(applied.get('edge_sweep', False)),
         'working_width': working.get('working_width', 0.5),
@@ -256,9 +299,11 @@ async def region_start(data: dict = Body(default={})):
     # 开始作业编排：自动读取设定的磨盘转速/直行速度 → 启磨盘 → 延时 → 移动。
     # 延时后真正触发 coverage/start 由 job_control 负责（见 job_control.py）；
     # 暂停/停止会作废这次挂起的启动并立刻停磨盘。
-    ok, message, applied = await job_control.start_job(node, seg_from=seg_from, seg_to=seg_to)
+    ok, message, applied = await job_control.start_job(
+        node, seg_from=seg_from, seg_to=seg_to, suppress_duplicate=True)
     if ok:
         # 协议回显字段由本层组装，不依赖编排模块，避免两者耦合。
+        asyncio.create_task(_broadcast_ws())
         return ok_result({
             **applied,
             'seg_from': seg_from,
@@ -278,9 +323,18 @@ async def region_stop():
     无论 coverage 当前是否已经在移动，都先立刻停磨盘、作废预热期内挂起的启动，
     再调 coverage/pause——即使是在启磨盘后的 5s 延时窗口里点暂停也不能让车随后动起来。
     """
+    # 预热期（磨盘已转、车未动）coverage 仍是 PLANNED，cmd_pause 会以
+    # 'not running' 拒绝。此时 stop_job 已经作废挂起的移动并停了磨盘，
+    # 用户意图已达成，不能再把这个拒绝当失败回给 App（否则按钮切不回去）。
+    was_preheating = bool(getattr(job_control, 'pending_active', lambda: False)())
     await job_control.stop_job(ros_bridge.node)
+    if was_preheating:
+        asyncio.create_task(_broadcast_ws())
+        return ok_result({'grinder_stopped': True, 'paused_before_start': True},
+                         message='预热已取消，磨盘已停止')
     ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/pause')
     if ok:
+        asyncio.create_task(_broadcast_ws())
         return ok_result({'grinder_stopped': True}, message=message)
     return err_result(message)
 
@@ -296,6 +350,7 @@ async def region_abort():
     result = await clear_region()
     if result.get('status') == 'success':
         result.setdefault('data', {})['grinder_stopped'] = True
+        asyncio.create_task(_broadcast_ws())
     return result
 
 
@@ -352,6 +407,9 @@ async def set_variant(data: dict = Body(default={})):
         return err_result('edge_sweep 必须是 boolean')
     ok, message, applied = ros_bridge.node.set_path_variant(variant, edge_sweep)
     if ok:
+        # 切方案后 App 的「段开始」来自 /region/current + WS；立即推一帧，
+        # 不必等 coverage 回执/0.5s 轮询（回执到达后的帧再覆盖一次也无害）。
+        asyncio.create_task(_broadcast_ws())
         return ok_result(applied, message=message)
     return err_result(message)
 
@@ -363,6 +421,7 @@ async def next_variant():
     next_v = (int(applied['variant']) + 1) % 24
     ok, message, applied = ros_bridge.node.set_path_variant(next_v, applied['edge_sweep'])
     if ok:
+        asyncio.create_task(_broadcast_ws())
         return ok_result(applied, message=message)
     return err_result(message)
 
@@ -403,5 +462,6 @@ async def region_resume():
     /region/start 才真正带着断点的起始段继续跑。"""
     ok, message = await asyncio.to_thread(ros_bridge.node.call_trigger, 'coverage/resume')
     if ok:
+        asyncio.create_task(_broadcast_ws())
         return ok_result({}, message=message)
     return err_result(message)

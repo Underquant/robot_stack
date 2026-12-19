@@ -291,7 +291,7 @@ coverage_args=(--ros-args --params-file "$(share rs_navigation)/config/coverage.
 [[ -z "${args[clean_width]}" ]] || coverage_args+=(-p "plan.clean_width:=${args[clean_width]}")
 start_node rs_navigation coverage_node coverage -r __node:=coverage "${coverage_args[@]}"
 start_node rs_app_bridge app_bridge app_bridge \
-  --host 192.168.1.219 --port "${args[app_bridge_port]:-8000}"
+  --host "${APP_BRIDGE_HOST:-192.168.90.1}" --port "${args[app_bridge_port]:-8000}"
 
 if [[ "${args[start_nav2]}" == true ]]; then
   python3 "$bringup_share/scripts/wait_for_localization.py" --ros-args -p "use_sim_time:=$use_sim_time"

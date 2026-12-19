@@ -3,6 +3,7 @@
 速度链：Nav2 controller → velocity_smoother → collision_monitor → cmd_vel_localized → relocalization 门控(ready) → cmd_vel_gated
         cmd_vel_joy / cmd_vel_gated → twist_mux → cmd_vel_mux → safety_guard → cmd_vel_out → 底盘
 """
+import os
 from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
@@ -80,7 +81,8 @@ def setup(context):
                          *([{'plan.sweep_angle': float(get('sweep_angle'))}] if get('sweep_angle') != 'auto' else []),
                          *([{'plan.clean_width': float(get('clean_width'))}] if get('clean_width') != '' else [])]))
     actions.append(ExecuteProcess(
-        cmd=['ros2', 'run', 'rs_app_bridge', 'app_bridge', '--host', '192.168.1.219', '--port', get('app_bridge_port')],
+        cmd=['ros2', 'run', 'rs_app_bridge', 'app_bridge', '--host',
+          os.environ.get('APP_BRIDGE_HOST', '192.168.90.1'), '--port', get('app_bridge_port')],
         name='app_bridge', output='screen'))
     return actions
 

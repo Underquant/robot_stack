@@ -46,13 +46,21 @@ def _build_lio_recovery():
         ok, _msg, _data = await job_control.start_job(rb.node)
         return ok
 
+    async def restart_lio():
+        """看门狗重启 lio 也走统一命令锁，避免和建图/导航切换并发抢 robot.sh。"""
+        async with system._lock:
+            code, out = await asyncio.to_thread(system._run, ['restart', 'lio'], 240)
+        return code == 0, out
+
     return lio_recovery.LioRecovery({
         'node': rb.node,
         'is_mapping': lambda: mapping.is_mapping(),
+        'is_transitioning': lambda: mapping.is_transitioning(),
+        'command_locked': lambda: system._lock.locked(),
         'job_state': job_state,
         'stop_grinder': lambda: job_control.stop_job(rb.node),
         'pause_coverage': lambda: asyncio.to_thread(rb.node.call_trigger, 'coverage/pause'),
-        'restart_lio': lambda: asyncio.to_thread(system._run, ['restart', 'lio'], 240),
+        'restart_lio': restart_lio,
         'wait_localized': wait_localized,
         'resume_job': resume_job,
         'sleep': asyncio.sleep,
@@ -63,6 +71,8 @@ def _build_lio_recovery():
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    from .routes import mapping
+    mapping.reset_session_state()   # 新进程/新测试应用从干净内存态开始；session 文件仍会恢复 MAPPING
     store()  # 初始化账户库，首次启动自动创建 admin/admin123
     ros_bridge.start()
     recovery = None

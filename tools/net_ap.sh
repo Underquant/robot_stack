@@ -24,8 +24,10 @@
 #   * **热点信道自动跟随上行 STA**：wlan0(AP) 与 wlan1(STA) 是同一颗单射频芯片
 #     （wiphy 0），跨信道时单 radio 只能时分切换 → 客户端关联后迅速丢包/掉线
 #     （2026-10-08 实测：AP ch6 / STA ch7，客户端 ping 20/20 全丢；把 AP 对齐到 ch7
-#     后丢包 3%，DNS/出网/H5 全通）。故**未显式传 --band/--channel 时**，AP 信道
-#     取上行 STA 当前信道（见 follow_sta_channel）；显式指定则以用户为准。
+#     后丢包 3%，DNS/出网/H5 全通）。故 AP 信道**始终跟随**上行 STA 当前信道
+#     （见 follow_sta_channel）；显式 --band/--channel 仅作「无现场 WiFi」时的兜底，
+#     不再是「钉死信道」——现场 禾伦_5G 落在 ch36/ch48，热点若钉 ch44 必跨信道被打断
+#     （连 WiFi 时分不出热点，2026-12 现场踩坑）。
 #     上行未连接时保持现有 AP 配置不动，避免用默认值把已对的信道改回错。
 #     车机平时不跑本脚本，故另装 NM dispatcher（见 write_ap_follow_dispatcher）：
 #     wlan1 每次连上/换网就按它的信道对齐 sb-ap，覆盖开机自启与 App 内切换 WiFi。
@@ -95,12 +97,23 @@ STA_CON_PREFIX="sb-sta-"                # 现场 WiFi 上行连接名前缀（�
 STA_METRIC="50"                         # 现场 WiFi 上行默认路由 metric（< 以太网类默认 100 → 主上行）
 STA_BSS_STATE="/run/sb-ap-sta-bss"      # BSSID 重钉冷却戳目录（tmpfs，重启即清）
 STA_BSS_COOLDOWN="120"                  # 两次重钉的最小间隔（秒；failover timer 每 20s 跑一次，别每次都扫）
+STA_SCAN_FORCE=false                    # 是否主动触发全信道扫描（默认关，见 refresh_sta_scan：单射频扫描会打断热点）
+STA_BGSCAN="simple:120:-70:300"         # STA 背景漫游扫描（长间隔+宽松阈值：单射频下任何扫描都打断热点）
 STA_HEALTH_STATE="/run/sb-ap-sta-health" # DHCP 假在线计数/冷却（tmpfs，重启即清）
 STA_IPV4_REAPPLY_AFTER="3"              # 连续 N 次探测无 IPv4 才先 reapply（默认 3×20s，避开正常续租）
 STA_IPV4_REAPPLY_COOLDOWN="60"           # reapply 自身也限频，避免连续触发 IP 配置重载
 STA_IPV4_RECONNECT_AFTER="6"            # 连续 N 次仍无 IPv4 才断开重连（默认 2min，不在 DHCP 等待期打断）
 STA_IPV4_RECONNECT_COOLDOWN="120"        # 断线重连的最小间隔，避免 DHCP 异常时周期性抖断
 USB_METRIC="700"                        # 4G/USB 上行降级后的 metric（远大于 WiFi/以太网 → 仅兜底）
+# 4G 自动拨号（移远 EC800K 等 RNDIS/ECM 模组）：原版假设 4G 已自拨号、usb0 有 IP，但 EC800K
+# 是 RNDIS 模式必须靠 quectel-CM 拨号，且联通卡 APN 是 3gnet（不是移动 cmnet）。故补一个独立
+# 拨号服务，自动按 IMSI 识别运营商选 APN，拨号后 usb0 出 IP，demote_usb_uplink / failover 照常兜底。
+DIAL_UNIT="sb-quectel-dial.service"     # 4G 拨号常驻服务（本脚本负责安装，与热点/上行解耦）
+DIAL_UNIT_PATH="/etc/systemd/system/$DIAL_UNIT"
+DIAL_SCRIPT="/usr/local/bin/sb-quectel-dial.sh"
+DIAL_QUECTEL_CM="/usr/local/bin/quectel-CM"   # 移远官方拨号工具路径
+DIAL_USB_IFACE="usb0"                   # EC800K 的 RNDIS/ECM 网卡（拔插或换模组时按需改）
+DIAL_DNS="223.5.5.5 119.29.29.29"       # 公共 DNS（4G 拨上号后写入，供车机与热点客户端解析）
 # 出网探测自动切换：静态 metric 解决不了「接口在、却没网」，靠周期探测兜底（见 failover_once）
 FAILOVER_UNIT="sb-uplink-failover.service"
 FAILOVER_TIMER="sb-uplink-failover.timer"
@@ -173,14 +186,17 @@ usage() {
   --sta-psk=<密码>        配合 --sta-ssid 的密码，默认 15589040777
   --iface=wlan0           无线网卡名
   --addr=192.168.90.1/24  热点地址（勿与 eth0/雷达 eth1/4G 网段重叠）
-  --band=a --channel=44   频段与信道。**默认不传 = 自动跟随上行 STA 的信道**
-                          （AP 与 STA 共用单射频，必须同信道，否则客户端连不稳/掉线）；
-                          手动指定务必与上行**同信道/同频段**，如现场固定 5G：--band=a --channel=44
+  --band=a --channel=44   热点频段与信道。**作为「无现场 WiFi 时」的初始兜底信道**。
+                          有现场 WiFi（如禾伦_5G）时，热点会**自动跟随其上行的实际信道**
+                          （AP 与 STA 共用单射频，必须同信道，否则连 WiFi 时分不出热点）。
+                          现场固定 5G 可顺手指定 --band=a --channel=44 兜底，其余情况可省略。
   --failover              立即探测一次并按连通性切换主上行（幂等，systemd timer 也回调它）
   --failover-status       只打印两条上行的连通性探测结果与当前默认路由
   --ap-watchdog-once      立即跑一次 AP 射频挂死巡检（幂等，systemd timer 也回调它）
   --ap-watchdog-recover   不判据、直接强制自愈一次（重载 AIC8800 驱动 + 重建 wlan1 + 拉热点）
   --ap-watchdog-status    只看 AP 看门狗状态（timer、dmesg 挂死签名、连续未激活计数）
+  --install-4g            只安装 4G 自动拨号（EC800K，自动按 IMSI 选 APN，含 DNS 持久化）
+  --4g-status             只看 4G 拨号状态（服务、进程、usb0 IP、默认路由、DNS）
 EOF
 }
 
@@ -206,6 +222,8 @@ while [ $# -gt 0 ]; do
         --ap-watchdog-once|--ap-watchdog) ACTION="ap-watchdog" ;;
         --ap-watchdog-recover)            ACTION="ap-watchdog-recover" ;;
         --ap-watchdog-status)             ACTION="ap-watchdog-status" ;;
+        --install-4g)                      ACTION="install-4g" ;;
+        --4g-status)                       ACTION="4g-status" ;;
         -h|--help)   usage; exit 0 ;;
         *)           log_error "未知参数: $1"; echo; usage; exit 1 ;;
     esac
@@ -223,14 +241,14 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 # ── 设备编号 → SSID ────────────────────────────────────────────
-# 15 位编号（90 前缀）的唯一实现是 sbCommon/commonIot/device_no.py，它会把结果缓存在
+# 15 位编号（90 前缀）的唯一实现是 lkCommon/commonIot/device_no.py，它会把结果缓存在
 # 运行时数据目录的 .device_no 里。本脚本**不重写那套哈希**（两处规则一漂移就会生出
 # 两个编号），只按顺序取已存在的编号：
 #   1) --no= 显式指定
 #   2) 各候选数据目录下的 .device_no 缓存（按 config.yaml 的 dir_data 找，别猜路径；
 #      再补一个 <安装根>/../data —— 老二进制包里缓存实际落在那里，见下面注释）
 #   3) python 里直接问 device_no.py：源码树与二进制包都是
-#      sbCommon/commonIot/device_no.（py|so），同一条子模块路径两种布局都成立 ——
+#      lkCommon/commonIot/device_no.（py|so），同一条子模块路径两种布局都成立 ——
 #      新车首次装完缓存还不存在，全靠这条路径取号
 # 都取不到就报错要人显式指定 —— 宁可让人填，也不要现场猜一个错的 SSID 出去。
 resolve_device_no() {
@@ -265,7 +283,7 @@ resolve_device_no() {
 
     if command -v python3 >/dev/null 2>&1; then
         # 子模块路径在源码树与二进制包里都成立（二进制包是同目录同名的 .so）
-        v="$(cd "$root" && python3 -c 'from sbkit.commonIot.device_no import get_device_no; print(get_device_no())' 2>/dev/null || true)"
+        v="$(cd "$root" && python3 -c 'from lkCommon.commonIot.device_no import get_device_no; print(get_device_no())' 2>/dev/null || true)"
         v="$(printf '%s' "$v" | tr -d ' \t\r\n')"
         if printf '%s' "$v" | grep -qE '^[0-9]{15}$'; then printf '%s' "$v"; return 0; fi
     fi
@@ -435,11 +453,19 @@ active_sta_ssid() {
 # 见头部「STA 钉 BSSID」：优先要热点当前信道上的那个 BSSID（不动 AP、客户端不掉），
 # 找不到再退最强的（调用方会把热点挪到它的信道）。输出 "BSSID CH"，扫不到返回 1。
 # 一个进程内只扫一遍 —— 三套内置凭据要复用同一份结果，别扫三次。
+# **关键（2026-12 现场）**：单射频芯片上扫描=把热点从信道切走，客户端必掉线。故热点
+# **已激活**时不主动扫描（--rescan no，只读 NM 已有缓存）；NM 对 autoconnect 连接自己会
+# 低频后台扫（约 2min），结果进缓存。但热点**未激活**（首次部署/开机初）时扫描是安全的，
+# 必须主动扫一次拿到现场 WiFi（禾伦_5G）的真实信道，否则永远预判不到、热点建在默认 ch44、
+# STA 连禾伦_5G(ch36/48) 跨信道被驱动拒（先有鸡先有蛋死锁）。显式 --force-rescan 恒扫。
 STA_SCAN_CACHE=""
 refresh_sta_scan() {
     ip link show "$STA_IFACE" >/dev/null 2>&1 || return 1
+    local rescan="no"
+    [ "$STA_SCAN_FORCE" = true ] && rescan="yes"
+    if ! dev_is_activated "$IFACE"; then rescan="yes"; fi
     # nmcli terse（--escape no）每行：BSSID:SSID:CHAN:FREQ:SIGNAL
-    STA_SCAN_CACHE="$(nmcli -t --escape no -f BSSID,SSID,CHAN,FREQ,SIGNAL dev wifi list ifname "$STA_IFACE" --rescan yes 2>/dev/null || true)"
+    STA_SCAN_CACHE="$(nmcli -t --escape no -f BSSID,SSID,CHAN,FREQ,SIGNAL dev wifi list ifname "$STA_IFACE" --rescan "$rescan" 2>/dev/null || true)"
     [ -n "$STA_SCAN_CACHE" ]
 }
 
@@ -514,6 +540,20 @@ ensure_sta_profile() {
         fi
         changed=true
     }
+    # bgscan（背景漫游扫描）是纯优化项：老版 NM 的 802-11-wireless 无此属性
+    # （nmcli 报"无效的属性 bgscan"，2026-12 在 rk3588s-ubuntu 实测），设不上
+    # 不影响现场 WiFi 主功能。故尽力而为：设失败仅警告、不中断连接建立。
+    _try_set_bgscan() {
+        local cur
+        cur="$(nmcli -g 802-11-wireless.bgscan con show "$con" 2>/dev/null || true)"
+        [ "$cur" = "$STA_BGSCAN" ] && return 0
+        if nmcli con mod "$con" 802-11-wireless.bgscan "$STA_BGSCAN" >/dev/null 2>&1; then
+            changed=true
+        else
+            log_warning "本机 NM 不支持 bgscan（背景漫游优化），跳过（$con）"
+        fi
+        return 0
+    }
     if ! nmcli -t -f NAME con show | grep -qx -- "$con"; then
         nmcli con add type wifi ifname "$STA_IFACE" con-name "$con" ssid "$ssid" \
             wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$psk" wifi-sec.psk-flags 0 \
@@ -522,6 +562,7 @@ ensure_sta_profile() {
             connection.autoconnect-retries 0 802-11-wireless.powersave 2 \
             ipv4.route-metric "$STA_METRIC" >/dev/null \
             || { log_error "新建现场 WiFi 连接失败：$con"; return 1; }
+        _try_set_bgscan "$con"
         log_success "已内置现场 WiFi：$con（SSID=$ssid 优先级=$prio）"
         STA_PROFILE_CHANGED=true
         return 0
@@ -535,6 +576,7 @@ ensure_sta_profile() {
     _sta_cmp connection.autoconnect-priority "$prio"
     _sta_cmp connection.autoconnect-retries "0"
     _sta_cmp_head 802-11-wireless.powersave "2"
+    _try_set_bgscan "$con"
     _sta_cmp ipv4.route-metric "$STA_METRIC"
     if [ "$changed" = true ]; then
         STA_PROFILE_CHANGED=true
@@ -650,6 +692,184 @@ demote_usb_uplink() {
         fi
     done < <(nmcli -t -f NAME con show 2>/dev/null || true)
     return 0
+}
+
+# ── 4G 自动拨号（移远 EC800K RNDIS 模组，quectel-CM）────────────────
+# 原版假设 4G 已自拨号、usb0 有 IP，但 EC800K 是 RNDIS 模式必须 quectel-CM 拨号；
+# 且联通卡 APN 是 3gnet、移动卡是 cmnet、电信卡是 ctnet，模块预置常配错（cmnet）导致拨不上。
+# 故：读 IMSI 识别运营商 → 选 APN → 跑 quectel-CM 常驻拨号 → 拨通后写公共 DNS。
+# 与热点/上行解耦，只做"让 usb0 有 IP"这一件事，demote_usb_uplink/failover 照常兜底。
+
+# 从 ttyUSB* 里找一个能回 OK 的 AT 口（不依赖 socat，纯 echo + 后台 cat）
+find_at_port() {
+    local p out
+    for p in /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB0; do
+        [ -e "$p" ] || continue
+        fuser -k "$p" 2>/dev/null
+        out="$( ( echo -e "AT\r" > "$p"; sleep 1 ) ; timeout 2 cat "$p" 2>/dev/null || true )"
+        case "$out" in *OK*) echo "$p"; return 0 ;; esac
+    done
+    return 1
+}
+
+# 发一条 AT 命令并读回显（返回模块应答原文）
+at_query() {
+    local cmd="$1" port="$2" wait="${3:-1}" out
+    ( echo -e "$cmd\r" > "$port" ) 
+    out="$( timeout "$wait" cat "$port" 2>/dev/null || true )"
+    printf '%s' "$out"
+}
+
+# 按 IMSI 前 5 位选 APN：46000/02/07=移动→cmnet，46001/06=联通→3gnet，46003/05/11=电信→ctnet
+apn_for_imsi() {
+    case "$1" in
+        46000*|46002*|46007*) echo "cmnet" ;;
+        46001*|46006*)        echo "3gnet" ;;
+        46003*|46005*|46011*) echo "ctnet" ;;
+        *)                     echo "" ;;
+    esac
+}
+
+# 读 IMSI（15 位数字），读不到返回空
+read_imsi() {
+    local port="$1" out
+    out="$( at_query "AT+CIMI" "$port" 2 )"
+    printf '%s' "$out" | grep -oE "[0-9]{15}" | head -1
+}
+
+# 生成拨号脚本（内容内联，写到 DIAL_SCRIPT，零依赖 socat）
+write_dial_script() {
+    mkdir -p "$(dirname "$DIAL_SCRIPT")"
+    cat > "$DIAL_SCRIPT" <<'DIAL_EOF'
+#!/bin/bash
+# sb-quectel-dial.sh — 移远 EC800K 4G 自动拨号（systemd 常驻，见 sb-quectel-dial.service）
+set -u
+QUECTEL_CM="/usr/local/bin/quectel-CM"
+AT_PORTS="/dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB0"
+
+find_at_port() {
+    local p out
+    for p in $AT_PORTS; do
+        [ -e "$p" ] || continue
+        fuser -k "$p" 2>/dev/null
+        out="$( ( echo -e "AT\r" > "$p"; sleep 1 ) ; timeout 2 cat "$p" 2>/dev/null || true )"
+        case "$out" in *OK*) echo "$p"; return 0 ;; esac
+    done
+    return 1
+}
+
+at_query() {
+    local cmd="$1" port="$2" wait="${3:-1}" out
+    ( echo -e "$cmd\r" > "$port" )
+    out="$( timeout "$wait" cat "$port" 2>/dev/null || true )"
+    printf '%s' "$out"
+}
+
+apn_for_imsi() {
+    case "$1" in
+        46000*|46002*|46007*) echo "cmnet" ;;
+        46001*|46006*)        echo "3gnet" ;;
+        46003*|46005*|46011*) echo "ctnet" ;;
+        *)                     echo "" ;;
+    esac
+}
+
+port="$(find_at_port)" || { echo "[dial] 找不到可用 AT 口，稍后重试"; exit 1; }
+imsi="$(at_query "AT+CIMI" "$port" 2 | grep -oE "[0-9]{15}" | head -1)"
+apn="$(apn_for_imsi "$imsi")"
+if [ -n "$apn" ]; then
+    echo "[dial] IMSI=$imsi -> APN=$apn"
+    exec "$QUECTEL_CM" -s "$apn"
+else
+    echo "[dial] 未识别标准 IMSI($imsi)，用模块内已存 profile"
+    exec "$QUECTEL_CM"
+fi
+DIAL_EOF
+    chmod +x "$DIAL_SCRIPT"
+    log_success "已写拨号脚本 $DIAL_SCRIPT"
+}
+
+# 生成 systemd 服务（常驻拨号，挂了自动重拨）
+write_dial_unit() {
+    cat > "$DIAL_UNIT_PATH" <<EOF
+[Unit]
+Description=Quectel EC800K 4G auto-dial (sb)
+After=network.target NetworkManager.service
+
+[Service]
+Type=simple
+ExecStartPre=/bin/sh -c 'until [ -e /dev/ttyUSB1 ] || [ -e /dev/ttyUSB2 ] || [ -e /dev/ttyUSB3 ] || [ -e /dev/ttyUSB0 ]; do sleep 2; done'
+ExecStart=$DIAL_SCRIPT
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    log_success "已写拨号服务 $DIAL_UNIT_PATH"
+}
+
+# 持久化公共 DNS（resolvconf 优先，回退直接写 /etc/resolv.conf），并立即生效
+ensure_dns() {
+    local head="/etc/resolvconf/resolv.conf.d/head" dns_line=""
+    if [ -d "$(dirname "$head")" ]; then
+        # 去掉 head 里旧的 nameserver 行，再追加本脚本的公共 DNS
+        if [ -f "$head" ]; then
+            sed -i '/^nameserver /d' "$head"
+        fi
+        printf 'nameserver 223.5.5.5\nnameserver 119.29.29.29\n' >> "$head"
+        log_success "已写公共 DNS 到 $head（重启不丢）"
+        # 立即刷到运行时 resolv.conf
+        if command -v resolvconf >/dev/null 2>&1; then
+            resolvconf -u >/dev/null 2>&1 || true
+        fi
+    else
+        # 无 resolvconf 时直接写 /etc/resolv.conf（可能被 NM/resolved 覆盖，但至少立即生效）
+        sed -i '/^nameserver /d' /etc/resolv.conf 2>/dev/null || true
+        printf 'nameserver 223.5.5.5\nnameserver 119.29.29.29\n' >> /etc/resolv.conf
+        log_success "已写公共 DNS 到 /etc/resolv.conf"
+    fi
+    # 兜底：无论如何立即生效
+    if ! grep -q '^nameserver 223.5.5.5' /etc/resolv.conf 2>/dev/null; then
+        sed -i '/^nameserver /d' /etc/resolv.conf 2>/dev/null || true
+        printf 'nameserver 223.5.5.5\nnameserver 119.29.29.29\n' >> /etc/resolv.conf
+    fi
+}
+
+# 安装 4G 拨号（独立 action --install-4g，也在 apply 里附带调用）
+install_4g() {
+    log_step "配置 4G 自动拨号（移远 EC800K）"
+    # 先杀残留的 quectel-CM，避免抢串口导致新服务起不来
+    pkill -f 'quectel-CM' 2>/dev/null || true
+    sleep 1
+    write_dial_script
+    write_dial_unit
+    ensure_dns
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl enable "$DIAL_UNIT" >/dev/null 2>&1 || true
+    systemctl restart "$DIAL_UNIT" 2>/dev/null || systemctl start "$DIAL_UNIT" 2>/dev/null || true
+    sleep 5
+    local st ip4
+    st="$(systemctl is-active "$DIAL_UNIT" 2>/dev/null || echo 未运行)"
+    log_info "拨号服务: $st"
+    ip4="$(ip -o -4 addr show dev "$DIAL_USB_IFACE" 2>/dev/null | awk '{print $4}' | head -1)"
+    if [ -n "$ip4" ]; then
+        log_success "4G 已拨号，$DIAL_USB_IFACE = $ip4"
+    else
+        log_warning "$DIAL_USB_IFACE 暂未拿到 IP（可能无信号/卡未识别/APN 待确认，拨号服务会持续重试）"
+        log_warning "  手动排查: sudo journalctl -u $DIAL_UNIT -n 30"
+    fi
+}
+
+# 查看 4G 拨号状态（独立 action --4g-status）
+print_4g_status() {
+    echo "── 4G 拨号状态 ──"
+    echo "拨号服务: $(systemctl is-active "$DIAL_UNIT" 2>/dev/null || echo 未安装)"
+    echo "自启:     $(systemctl is-enabled "$DIAL_UNIT" 2>/dev/null || echo 未安装)"
+    echo "拨号进程: $(pgrep -f quectel-CM >/dev/null 2>&1 && echo '运行中' || echo '未运行')"
+    echo "usb0 IP:  $(ip -o -4 addr show dev "$DIAL_USB_IFACE" 2>/dev/null | awk '{print $4}' | head -1 || echo 无)"
+    echo "默认路由: $(ip route show default 2>/dev/null | head -1 || echo 无)"
+    echo "DNS:      $(grep '^nameserver' /etc/resolv.conf 2>/dev/null | tr '\n' ' ' || echo 无)"
 }
 
 # ── 出网探测自动切换：谁真能上网谁当主上行 ──────────────────────
@@ -848,7 +1068,12 @@ repin_sta_bss_if_stale() {
             [ -n "$last" ] || last=0
             [ "$((now - last))" -lt "$STA_BSS_COOLDOWN" ] && return 0
         fi
-        pick="$(pick_sta_bss "$ssid" 2>/dev/null)" || continue   # 不在范围内 → 换下一套
+        pick="$(pick_sta_bss "$ssid" 2>/dev/null)" || {
+            # 扫不到（现场 WiFi 不在范围）：也写冷却戳，否则每次 20s 巡检都白扫一次
+            # 单射频下每次扫描都打断热点，必须限频。
+            mkdir -p "$STA_BSS_STATE"; echo "$now" > "$stamp"
+            continue
+        }
         bssid="${pick%% *}"; ch="${pick##* }"
         cur="$(nmcli -g 802-11-wireless.bssid con show "$con" 2>/dev/null | tr -d '\\' || true)"
         apch="$(nmcli -g 802-11-wireless.channel con show "$CON_NAME" 2>/dev/null || true)"
@@ -1061,34 +1286,59 @@ print_failover_status() {
 # 对齐 ch7 → 丢包 3%）。故未显式 --band/--channel 时让热点信道跟随上行；上行未连接
 # 则保持当前 AP 配置不动（别用默认值把已对的信道改回去）。
 follow_sta_channel() {
-    if [ "$BAND_EXPLICIT" = true ] || [ "$CHANNEL_EXPLICIT" = true ]; then
-        log_info "已显式指定频段/信道（$BAND / ch$CHANNEL），热点不跟随上行"
-        return 0
-    fi
+    # 单射频硬约束：AP 与 STA 必须同信道，否则客户端搜不到/连不稳。故只要 wlan1 已关联到
+    # 某个信道（无论是否显式传过 --band/--channel），热点都必须跟随它 —— 否则热点带着旧信道，
+    # STA 一连上就跨信道、热点被打断（「连禾伦_5G 时分不出热点」正是这个坑）。
+    # 显式 --band/--channel 仅作为「wlan1 未关联 / 现场无 WiFi」时的初始兜底信道。
     local info freq ch cb cc
     info="$(iw dev "$STA_IFACE" info 2>/dev/null || true)"
     freq="$(printf '%s\n' "$info" | sed -nE 's/.*channel [0-9]+ \(([0-9]+) MHz.*/\1/p' | head -1)"
     ch="$(printf '%s\n' "$info" | sed -nE 's/.*channel ([0-9]+) \(.*/\1/p' | head -1)"
-    if [ -z "$freq" ] || [ -z "$ch" ] || [ "$freq" = "0" ]; then
-        cb="$(nmcli -g 802-11-wireless.band con show "$CON_NAME" 2>/dev/null || true)"
-        cc="$(nmcli -g 802-11-wireless.channel con show "$CON_NAME" 2>/dev/null || true)"
-        [ -n "$cb" ] && BAND="$cb"
-        [ -n "$cc" ] && CHANNEL="$cc"
-        # 上行未连（开机初/刚换现场 WiFi）：按**将要连的那套 BSSID** 定热点信道。
-        # 否则热点停在上一次的旧信道、STA 一上就跨信道（见头部「STA 钉 BSSID」）。
-        local tssid pick
-        if tssid="$(pick_sta_target 2>/dev/null)" && pick="$(pick_sta_bss "$tssid" 2>/dev/null)"; then
-            CHANNEL="${pick##* }"
-            if [ "$CHANNEL" -lt 15 ]; then BAND="bg"; else BAND="a"; fi
-            log_info "上行 $STA_IFACE 未连接 → 热点按将连的 $tssid 取信道 $BAND / ch$CHANNEL"
-            return 0
-        fi
-        log_info "上行 $STA_IFACE 未连接 → 热点保持当前配置 $BAND / ch$CHANNEL"
+    if [ -n "$freq" ] && [ "$freq" != "0" ] && [ -n "$ch" ]; then
+        if [ "$freq" -lt 2500 ]; then BAND="bg"; else BAND="a"; fi
+        CHANNEL="$ch"
+        log_info "热点信道跟随上行 $STA_IFACE：$BAND / ch$CHANNEL（${freq}MHz）"
         return 0
     fi
-    if [ "$freq" -lt 2500 ]; then BAND="bg"; else BAND="a"; fi
-    CHANNEL="$ch"
-    log_info "热点信道跟随上行 $STA_IFACE：$BAND / ch$CHANNEL（${freq}MHz）"
+    # wlan1 未关联：优先按「将连的现场 WiFi（禾伦_5G 等）」预判信道，连上后热点即同信道，
+    # 不必等 dispatcher 事后纠正（避免 STA 上线的瞬间把热点打掉）。
+    local tssid pick
+    if tssid="$(pick_sta_target 2>/dev/null)" && pick="$(pick_sta_bss "$tssid" 2>/dev/null)"; then
+        CHANNEL="${pick##* }"
+        if [ "$CHANNEL" -lt 15 ]; then BAND="bg"; else BAND="a"; fi
+        log_info "上行 $STA_IFACE 未连接 → 热点按将连的 $tssid 取信道 $BAND / ch$CHANNEL"
+        return 0
+    fi
+    # 无现场 WiFi：保持显式指定（或默认 a/44）；但若现连接里已有有效 band/channel（上次已
+    # 对齐过），回填它。channel=0/空是坏值（不发 beacon、搜不到 SSID），绝不回填。
+    cb="$(nmcli -g 802-11-wireless.band con show "$CON_NAME" 2>/dev/null || true)"
+    cc="$(nmcli -g 802-11-wireless.channel con show "$CON_NAME" 2>/dev/null || true)"
+    [ -n "$cb" ] && [ "$cb" != "0" ] && BAND="$cb"
+    case "$cc" in ''|0) ;; *) CHANNEL="$cc" ;; esac
+    log_info "上行 $STA_IFACE 未连接且无现场 WiFi → 热点保持 $BAND / ch$CHANNEL"
+    return 0
+}
+
+# 把已存在的 sb-ap 连接的信道对齐到 follow_sta_channel 刚算出的 BAND/CHANNEL。
+# 必须在 ensure_sta_connection（连禾伦_5G）之前调用：单射频下 STA 关联前热点必须已在其
+# 目标信道，否则跨信道关联被驱动拒（CTRL-EVENT-ASSOC-REJECT 全零 BSSID，先有鸡先有蛋）。
+# 热点未激活时只改配置（后面 apply 主体会激活）；已激活才 down+up 重建。
+prealign_ap_channel() {
+    nmcli -t -f NAME con show 2>/dev/null | grep -qx -- "$CON_NAME" || return 0
+    local cb cc
+    cb="$(nmcli -g 802-11-wireless.band con show "$CON_NAME" 2>/dev/null || true)"
+    cc="$(nmcli -g 802-11-wireless.channel con show "$CON_NAME" 2>/dev/null || true)"
+    [ "$cb" = "$BAND" ] && [ "$cc" = "$CHANNEL" ] && return 0
+    if ! nmcli con mod "$CON_NAME" 802-11-wireless.channel "$CHANNEL" 802-11-wireless.band "$BAND" >/dev/null 2>&1; then
+        log_warning "预对齐热点信道失败（$BAND / ch$CHANNEL），交给后面 apply 主体重试"
+        return 0
+    fi
+    log_info "已把热点 $CON_NAME 信道预对齐到 $BAND / ch$CHANNEL（连 STA 前）"
+    if dev_is_activated "$IFACE"; then
+        restart_ap_after_channel_change
+        sleep 3
+    fi
+    return 0
 }
 
 # ── 上行变化时自动对齐热点信道（NM dispatcher）────────────────
@@ -1282,7 +1532,7 @@ ap_watchdog_once() {
     printf '%s\n' "$now" > "$cool_file"
 
     if [ "$wedged" = true ]; then
-        log_warning "dmesg 出现固件挂死签名 `Failed to start AP`（连续未激活 $streak 次）"
+        log_warning "dmesg 出现固件挂死签名 'Failed to start AP'（连续未激活 $streak 次）"
     fi
     ap_watchdog_recover
 }
@@ -1350,7 +1600,7 @@ print_ap_watchdog_status() {
     log_info "timer: $(systemctl is-active "$AP_WATCHDOG_TIMER" 2>/dev/null || echo 未运行) / $(systemctl is-enabled "$AP_WATCHDOG_TIMER" 2>/dev/null || echo 未启用)"
     log_info "热点 $IFACE 状态: $(nmcli -g GENERAL.STATE dev show "$IFACE" 2>/dev/null | head -1 || echo 未知)"
     if ap_watchdog_probe_kernel_wedged; then
-        log_warning "dmesg 近端存在固件挂死签名 `Failed to start AP`"
+        log_warning "dmesg 近端存在固件挂死签名 'Failed to start AP'"
     else
         log_success "dmesg 无固件挂死签名"
     fi
@@ -1375,17 +1625,22 @@ apply_ap() {
     [ "${#SSID}" -le 32 ] || { log_error "SSID 超过 32 字符: $SSID"; exit 1; }
     [ "${#PSK}" -ge 8 ] && [ "${#PSK}" -le 63 ] || { log_error "密码需 8-63 位: $PSK"; exit 1; }
 
-    # 先备好上行 STA（wlan1）再定热点信道：单射频并发要求 AP 与 STA 同信道
+    # 单射频同信道的正确时序：先定热点信道（热点未激活时主动扫预判禾伦_5G），把已存在的
+    # 热点对齐到该信道，最后再连 STA —— 顺序不能反。否则 STA 连之前热点还停在旧信道（如
+    # 默认 ch44）、禾伦_5G 在 ch36/48，跨信道关联被驱动拒（先有鸡先有蛋死锁）。
     ensure_sta_vif
+    follow_sta_channel
+    prealign_ap_channel
     ensure_sta_connection
     demote_usb_uplink
     # 装好探测器并立刻探一次：静态 metric 解决不了「接口在、却没网」，靠它把主上行拉回真能上网的那条
     write_failover_units
     failover_once
-    follow_sta_channel
     write_ap_follow_dispatcher
     # 装 AP 射频挂死看门狗：单射频 down+up 换信道偶发崩固件，靠它自动复位射频（见 ap_watchdog_once）
     write_ap_watchdog_units
+    # 附带装 4G 自动拨号（独立职责，见 install_4g）：让 EC800K 的 usb0 有 IP，兜底上行才真正可用
+    install_4g
 
     log_step "配置热点"
     log_info "SSID = $SSID   密码 = $PSK   网段 = $AP_ADDR   信道 = $BAND/$CHANNEL"
@@ -1509,5 +1764,7 @@ case "$ACTION" in
     ap-watchdog) ap_watchdog_once ;;
     ap-watchdog-recover) mkdir -p "$WATCHDOG_STATE_DIR"; ap_watchdog_recover ;;
     ap-watchdog-status) print_ap_watchdog_status ;;
+    install-4g) install_4g ;;
+    4g-status) print_4g_status ;;
     apply) apply_ap ;;
 esac

@@ -1,0 +1,8 @@
+{
+  "ros_to_mqtt": [
+    {"ros_topic": "/robot/status", "ros_type": "std_msgs/msg/String", "mqtt_topic": "/sys/900770477761100/rrpc/response/status"}
+  ],
+  "mqtt_to_ros": [
+    {"mqtt_topic": "/sys/+/rrpc/request/+", "ros_topic": "/mqtt/cmd", "ros_type": "std_msgs/msg/String"}
+  ]
+}

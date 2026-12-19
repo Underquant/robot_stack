@@ -129,6 +129,52 @@ def test_tick_ignores_when_mapping(lr):
     assert actions == []
 
 
+def test_tick_ignores_during_mapping_transition(lr):
+    """建图受理瞬间就置 STARTING，看门狗不得在切栈窗口重启 lio。"""
+    node = FakeNode(odom=object(), odom_age=99.0)
+    d, actions = _deps(node)
+    d['is_transitioning'] = lambda: True
+    _run(lr.LioRecovery(d)._tick())
+    assert actions == []
+
+
+def test_tick_ignores_when_command_locked(lr):
+    """进程管理命令持锁期间，看门狗必须让路。"""
+    node = FakeNode(odom=object(), odom_age=99.0)
+    d, actions = _deps(node)
+    d['command_locked'] = lambda: True
+    _run(lr.LioRecovery(d)._tick())
+    assert actions == []
+
+
+def test_app_wiring_restart_lio_converts_returncode(monkeypatch):
+    """真实装配里 robot.sh 返回码 0 必须转成 ok=True（不是 falsy 的 0）。"""
+    from rs_app_bridge import app as app_mod
+    from rs_app_bridge.routes import mapping, system
+    from rs_app_bridge.ros_bridge import ros_bridge
+
+    calls = []
+
+    def fake_run(args, timeout=240, *a, **kw):
+        calls.append((args, timeout))
+        return 0, 'ok'
+
+    monkeypatch.setattr(system, '_run', fake_run)
+    monkeypatch.setattr(ros_bridge, '_node', types.SimpleNamespace(
+        get_latest=lambda *_a, **_kw: None,
+        call_trigger=lambda *_a, **_kw: (True, 'ok')))
+    monkeypatch.setattr(mapping, 'is_mapping', lambda: False)
+    monkeypatch.setattr(mapping, 'is_transitioning', lambda: False)
+
+    async def build_and_restart():
+        deps = app_mod._build_lio_recovery().deps
+        return await deps.restart_lio()
+
+    ok, msg = _run(build_and_restart())
+    assert ok is True and msg == 'ok'
+    assert calls == [(['restart', 'lio'], 240)]
+
+
 def test_tick_ignores_when_odom_fresh(lr):
     node = FakeNode(odom=object(), odom_age=0.1)
     d, actions = _deps(node)

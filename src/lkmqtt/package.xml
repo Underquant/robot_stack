@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>lkmqtt</name>
+  <version>1.0.0</version>
+  <description>机器人端 MQTT 平台收发 + ROS2 桥接节点（对齐 subei-ros-mqtt 协议清单，RRPC 指令通道 + robot/* 上行主题）</description>
+  <maintainer email="linaro@example.com">linaro</maintainer>
+  <license>MIT</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>interface_package</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

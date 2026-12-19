@@ -22,6 +22,8 @@
   - deps 至少提供：
       node                      AppBridgeNode（有 get_latest / publish_initial_pose）
       is_mapping() -> bool      是否处于建图会话（建图时 lio 行为不同，不触发）
+      is_transitioning() -> bool 建图正在切栈（启动/保存/切回导航）：完全避开
+      command_locked() -> bool   system._lock 被进程管理命令占用：避开，防并发重启
       job_state() -> str        当前 /job_state（'running'/'paused'/...）
       stop_grinder()            await，立刻停磨盘（复用 job_control.stop_job）
       pause_coverage() -> (ok,msg) await，停车（复用 coverage/pause 服务）
@@ -72,6 +74,12 @@ class LioRecovery:
     async def _tick(self):
         d = self.deps
         if self._busy:
+            return
+        # 2026-12-19：建图受理瞬间就置 STARTING，这里同步挡住看门狗；
+        # getattr 兜底是为了兼容只注入旧依赖的调用方/测试。
+        if getattr(d, 'is_transitioning', lambda: False)():
+            return
+        if getattr(d, 'command_locked', lambda: False)():
             return
         if d.is_mapping():
             return

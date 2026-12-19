@@ -67,8 +67,8 @@ class DiscSpeedScaleTest(unittest.TestCase):
     def test_rpm_maps_to_percent_of_full_scale(self):
         fn = _NS['rpm_to_vfd_pct']
         self.assertEqual(fn(0), 0)
-        self.assertEqual(fn(1800), 100)
-        self.assertEqual(fn(350), 19)      # 350/1800*100 = 19.4 -> 19
+        self.assertEqual(fn(1500), 100)
+        self.assertEqual(fn(350), 19)      # 350/1500*100 = 19.4 -> 19
         self.assertEqual(fn(1200), 67)     # 66.7 -> 67
         self.assertEqual(fn(900), 50)
 
@@ -87,7 +87,7 @@ class DiscSpeedScaleTest(unittest.TestCase):
         written = []
 
         class _NodeStub:
-            _disc_rpm_full = 1800.0
+            _disc_rpm_full = 1500.0
             _write_reg = lambda self, reg, val: written.append((reg, val))
 
         cb = _NS['GrinderRemote']._disc_speed_cb
@@ -95,7 +95,7 @@ class DiscSpeedScaleTest(unittest.TestCase):
         self.assertEqual(written, [(_NS['REG_DISC_SPD'], 19)])
 
         written.clear()
-        cb(_NodeStub(), types.SimpleNamespace(data=1800))
+        cb(_NodeStub(), types.SimpleNamespace(data=1500))
         self.assertEqual(written, [(_NS['REG_DISC_SPD'], 100)])
 
 

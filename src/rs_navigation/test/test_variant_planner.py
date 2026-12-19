@@ -11,7 +11,7 @@ import numpy as np
 from rs_navigation.planning.variant_planner import (
     _even_positions, _line_clear, adjust_blocked_rows, all_variants,
     detect_blocked_rows, order_region_points, plan_variant, seg_range_to_steps,
-    variant_family, variant_metadata,
+    segment_start_labels, variant_family, variant_metadata,
 )
 from rs_navigation.coverage.boustrophedon import Step
 from rs_navigation.coverage.region_geom import as_oriented_rect
@@ -327,6 +327,29 @@ def test_segment_spans_survive_detour_split():
     assert [s.kind for s in p.steps[row2[0]:row2[1] + 1]] == ['sweep', 'transit', 'sweep']
     assert seg_range_to_steps(p, 2)[0] == row2[0]   # 从第3行起步落在 sweep 而非半个行/换行
     assert seg_range_to_steps(p, 3)[0] == 9
+
+
+def test_segment_start_labels_match_spans():
+    """App「段开始」标签：一条作业行一个点，且跳过初始进段取首行起点。"""
+    p = _seg_plan()
+    labels = segment_start_labels(p)
+    assert len(labels) == len(p.segment_spans) == 6
+    assert [row[0] for row in labels] == list(range(6))
+    # 第 0 段含 step0 进段（机器人当前位置在区域外），标签必须落在 step1 首行起点。
+    first_row_start = p.steps[1].points[0]
+    assert labels[0][1:] == [round(float(first_row_start[0]), 4),
+                             round(float(first_row_start[1]), 4)]
+
+
+def test_segment_start_labels_fallback_without_spans():
+    """旧 Plan 无 segment_spans：按 sweep 步退化编号，仍能让 App 画出标记。"""
+    class _OldPlan:
+        steps = [
+            Step('transit', np.array([[0., 0.], [1., 0.]]), 0.0),
+            Step('sweep', np.array([[1., 2.], [9., 2.]]), 0.0),
+            Step('sweep', np.array([[9., 4.], [1., 4.]]), math.pi),
+        ]
+    assert segment_start_labels(_OldPlan()) == [[0, 1.0, 2.0], [1, 9.0, 4.0]]
 
 
 def test_seg_range_fallback_without_segment_spans():

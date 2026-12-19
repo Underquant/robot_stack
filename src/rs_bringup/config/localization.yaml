@@ -69,7 +69,7 @@ relocalization:
       mahalanobis_gate: 11.344866  # χ²₃(99%)；新息超此值进入 L2/L3 判据
       rate_limit_xy: 0.05        # m/s 输出斜率（5 cm/s）
       rate_limit_yaw: 0.008726646 # rad/s 输出斜率（0.5°/s）
-      confirm_count: 3           # 序列确认：连续 3 次一致才接受真实 7 cm 台阶
+      confirm_count: 3.0         # 序列确认：连续 3 次一致才接受真实 7 cm 台阶（节点按 double 声明，必须写浮点，写整数 3 会触发 Wrong parameter type 崩溃）
       confirm_sigma: 5.0         # 确认容差（×σ_r）
       max_step_distance: 0.15    # m 单帧超过 15 cm 不确认，直接判失配 → DR/全局重定位
       log_stats: false           # true = 每 5 s 打印一次接受/拒绝/确认统计

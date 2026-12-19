@@ -23,8 +23,9 @@ import subprocess
 from fastapi import APIRouter, Body
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from .. import map_erase, map_store as ms
+from .. import job_control, map_erase, map_store as ms
 from ..response import err_result, ok_result
+from ..ros_bridge import ros_bridge
 
 router = APIRouter(prefix='/api/v1')
 
@@ -119,9 +120,18 @@ async def _select(name):
     if not os.path.isfile(ms.files_of(name)['pcd']):
         return _err('该地图没有 pcd 点云，无法用于定位')
     ms.select(name)
-    return ok_result({'selected': name, 'name': name},
-                     '已选择；导航/定位栈启动（/api/v1/system/start）时会使用该地图，'
-                     '已运行的栈需要重启才切换')
+    # 切图 = 换一张作业现场：先同步停磨盘/作废预热、清 bridge 缓存，再让
+    # coverage_node 后台覆盖 latched 的 DONE/进度/路径，避免 App 仍看到旧作业。
+    cleared, clearing = job_control.clear_scene_and_schedule(ros_bridge.node)
+    try:
+        from . import ws
+        asyncio.create_task(ws.broadcast_status())
+    except Exception:  # noqa: BLE001 - 推送失败不影响切图
+        pass
+    return ok_result({'selected': name, 'name': name,
+                      'cleared': cleared, 'clearing': clearing},
+                     '已选择并清除上一张地图的作业现场；导航/定位栈启动'
+                     '（/api/v1/system/start）时会使用该地图，已运行的栈需要重启才切换')
 
 
 @router.get('/slam/map/select')

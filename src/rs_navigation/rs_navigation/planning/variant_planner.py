@@ -678,6 +678,49 @@ def _segment_spans(steps: Sequence[Step]) -> List[Tuple[int, int]]:
     return spans
 
 
+def segment_start_labels(plan) -> List[List[float]]:
+    """App 段号标签 [[段号,x,y], ...]：每条作业行的**首点**。
+
+    与 segment_spans / seg_from 同一口径：避障把一条行拆成 sweep→绕行→sweep 时仍
+    只出一个标签；首个「当前位置→首行」进段 transit 不单独编号，标签落在首行起点。
+    旧 CoveragePlanner 没有 segment_spans 时退化为按 sweep step 编号，保证回滚路径
+    也有标签可画（2026-12-19 App「段开始」不显示根因：接口一直回 []）。
+    """
+    steps = list(getattr(plan, 'steps', None) or [])
+    if not steps:
+        return []
+    spans = getattr(plan, 'segment_spans', None) or []
+    labels: List[List[float]] = []
+
+    def add(seg: int, step) -> None:
+        pts = getattr(step, 'points', None)
+        if pts is None or len(pts) == 0:
+            return
+        x, y = pts[0][0], pts[0][1]
+        labels.append([int(seg), round(float(x), 4), round(float(y), 4)])
+
+    if spans:
+        last = len(steps) - 1
+        for seg, (lo, hi) in enumerate(spans):
+            chosen = None
+            # 先找本段第一条真正的作业线；进段/绕行 transit 不算段首。
+            for i in range(max(0, int(lo)), min(int(hi), last) + 1):
+                if steps[i].kind in ('sweep', 'lateral') and len(steps[i].points):
+                    chosen = steps[i]
+                    break
+            if chosen is None:
+                i = max(0, min(int(lo), last))
+                chosen = steps[i]
+            add(seg, chosen)
+    else:
+        seg = 0
+        for step in steps:
+            if step.kind in ('sweep', 'lateral'):
+                add(seg, step)
+                seg += 1
+    return labels
+
+
 def seg_range_to_steps(plan, seg_from: int, seg_to: int = -1) -> Tuple[int, int]:
     """App 段号（作业行，0-based）→ CoverageRunner 的 step 索引闭区间。
 

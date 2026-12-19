@@ -140,7 +140,7 @@ FEEDBACK_MOTOR_RPM_SIGN = 1.0
 # 一律用 rpm，只有写寄存器这一刻折算成百分比（对齐参考项目 sbkit 的
 # vfd_hw.vfd_speed_to_pct）。此前把 App 的 350 原值写进 0x4012，变频器当成
 # 350% 饱和，现场表现为"声音和显示转速明显不成比例"。
-VFD_RPM_FULL = 1800.0
+VFD_RPM_FULL = 1500.0
 
 
 def rpm_to_vfd_pct(rpm: float, full: float = VFD_RPM_FULL) -> int:
@@ -197,7 +197,7 @@ class GrinderRemote(Node):
         self.declare_parameter('diag_rate', 0.5)          # 展示用诊断量读取频率 Hz（默认 0.5，原约 2Hz）
         self.declare_parameter('fault_rate', 2.0)         # 故障码读取频率 Hz（安全相关，保持 2Hz）
         # 磨盘变频器满刻度 rpm：0x4012 收到的是百分比(100=满刻度)，App 话题仍是 rpm。
-        # 现场若铭牌额定转速不是 1800，只改这个参数即可，不用改代码。
+        # 现场若铭牌额定转速不是 1500，只改这个参数即可，不用改代码。
         self.declare_parameter('disc_rpm_full', VFD_RPM_FULL)
         # 0x4010/0x4011 相邻，用一条 0x10 批量写替代两条 0x06，把每次写 40ms→20ms。
         # 设备不支持时自动回退两条 0x06（见 _write_wheels_batch），故默认开启。

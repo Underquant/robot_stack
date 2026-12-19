@@ -18,7 +18,7 @@
 | **打磨升降（辅助）** | POST | `/aux/control` | `device="grind_lift"`、`on=true/false` | 见 5.6 |
 | **升降控制（实际使用）** | WS | `ws://.../ws` | `action="lift"`、`cmd=0/1/2` | 见 13.2 |
 | **磨盘启停** | POST | `/vfd/cmd` | `cmd="fwd"/"stop"` | 见 5.2 |
-| **磨盘转速** | POST | `/vfd/speed` | `speed=0~1800` | 见 5.1 |
+| **磨盘转速** | POST | `/vfd/speed` | `speed=0~1500` | 见 5.1 |
 | 登录 | POST | `/auth/login` | `username`、`password(MD5)` | 见 3.1 |
 | 退出 | POST | `/auth/logout` | 无 | 见 3.2 |
 | 当前用户 | GET | `/auth/me` | 无 | 见 3.3 |
@@ -546,7 +546,7 @@ Authorization: Bearer <token>
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `speed` | number | 是 | 目标转速，0~1800 RPM |
+| `speed` | number | 是 | 目标转速，0~1500 RPM |
 
 示例：
 
@@ -964,7 +964,14 @@ Content-Type: application/json
 
 - 函数：`startMapping()`
 - 请求体：无
+- 说明：**受理即返回**（2026-12-19 起），后端在后台停旧模块/重启 lio。响应 `data.state`
+  为 `starting`，`data.operation_id` 可用于跟踪；不要以这次响应判断“已开始建图”，
+  轮询 `/slam/status` 直到 `data.state == "mapping"` 再下发遥控/作业。
 - 说明：充电中 / ROS 异常会被后端拒绝（409）
+- 2026-12-19：受理时会同步停磨盘、作废挂起的预热启动，并清除上一轮作业的
+  `DONE/100%/旧路径/段标签/选区`；响应 `data.cleared` 列出已清理的缓存，
+  `data.clearing` 列出后台补发的 `coverage/stop`、`coverage/clear_region`。
+  因此开始建图后 `/region/current` 不应再显示上一轮作业现场。
 
 ### 8.2 POST `/slam/stop?save=` —— 停止建图
 
@@ -993,7 +1000,9 @@ Content-Type: application/json
 
 - 函数：`getSlamStatus()`
 - 参数：无
-- 响应 `data`：`{ available, is_mapping }`
+- 响应 `data`：`{ available, is_mapping, state, operation_id, error, stopped, started, server_online, map_save_path }`
+- `state`：`idle` / `starting` / `mapping` / `saving` / `returning` / `failed`。
+  `starting`、`saving`、`returning` 期间 `is_mapping` 仍为 true，但不要下发作业。
 
 ### 8.5 GET `/slam/map` —— 实时建图栅格
 
@@ -1082,6 +1091,9 @@ Content-Type: application/json
 | `name` | string | 是 | 地图名 |
 
 - 说明：后端记录 `selected_map` 并下发切图指令（定位会重新启动）
+- 2026-12-19：切图同时清除上一轮作业现场（磨盘/预热/状态/进度/路径/段标签/选区），
+  响应 `data.cleared` 与 `data.clearing` 含义同 `/slam/start`；避免 App 仍读到旧图上的
+  `DONE/100%`。WS 的 `select_map` 指令也走同一套清理。
 
 ### 9.5 PUT `/slam/map/rename?old_name=&new_name=` —— 重命名地图
 
@@ -1211,7 +1223,10 @@ Content-Type: application/json
 | `region_stats` | 区域统计（全图模式可能为 null） |
 | `full_path_pts` | 完整路径点 `[[x,y],...]` |
 | `region_polygon` | 选区区多边形 |
-| `segment_labels` | 段号标签 `[[段号,x,y],...]` |
+| `segment_labels` | 段号标签 `[[段号,x,y],...]`，每条作业行首点；规划/切方案时刷新，清区时为 `[]` |
+| `preheat` | 磨盘预热状态 `{pending, delay_s, remaining_s}` |
+| `preheat_pending` / `preheat_remaining_s` | `preheat` 的扁平副本，便于 App 直接绑定字段 |
+| 预热期状态 | `preheat_pending=true` 期间 `state=RUNNING`、`active=true`、`job_state=running`（WS 同口径）。作业已受理、磨盘已转，只是车还没开始走；App 的「暂停」按钮据此立即出现，不必等满 8s。预热结束/暂停后由 coverage 真实状态接管 |
 
 **路径来源与读取时机（2026-12-15 对齐 robotcontroller）**：本接口是「拉」模式——App 在打开
 「开始作业」弹窗 / 恢复 UI 时调 `fetchCurrentRegion()` 读一次，返回的是后端 latched 快照，
@@ -1220,7 +1235,9 @@ Content-Type: application/json
 几分钟再读也能拿到最新路径，App 据此判断「有无作业路径」。此前本接口只回状态/进度 5 个字段、
 缺 `full_path_pts`，导致弹窗误报"当前还没有作业路径，开始后将执行整条路径"，已补齐全部字段
 并统一按 latched（`max_age=None`）读取。WS 状态帧的 `grinder.full_path_pts` 走同一份缓存，
-两通道口径一致。注意 `coverage_node` 不发布段标签话题，`segment_labels` 如实给 `[]`。
+两通道口径一致。`coverage_node` 规划完成/切方案重规划时会发布 latched `/segment_labels`
+（JSON `[[段号,x,y],...]`，取每条作业行首点；避障拆步仍只算一段），清区时覆盖发布 `[]`；
+bridge 订阅后与 `full_path_pts` 共用同一份缓存，用于 App 画「段开始」标记。
 
 **话题缓存 key 口径（2026-12-15 实车日志复核）**：`segment_total`/`segment_progress`/`job_state`
 三个话题常量带前导斜杠（`/segment_total` 等），而本接口与 WS 历来用不带斜杠的 key 读
@@ -1279,12 +1296,20 @@ Content-Type: application/json
 - 段号口径：一条弓字作业行 = 一段（常规 6 行 = 段 0~5），不随避障拆步漂移；规划时生成的「当前位置→首行」进段归入第 0 段
 - 从非首段起步时，coverage_node 会先规划一条「当前位置→该作业行起点」的进段（对齐参考项目 `segment_planner._plan_approach_to`），走完才开始作业，避免斜插横穿未磨区；`seg_from=0` 或断点续作不加进段
 - 不带 `seg_from` = 从断点继续（不会把起点重置回第 0 段）；`timeout` 当前仅回显 `timeout_applied=false`，未实际生效
+- 执行时序：HTTP 先启磨盘（默认预热 8s，`/working/params` 的 `disc_start_delay` 可改），
+  到期才触发 `coverage/start`；响应与 WS 均带 `preheat_pending`/`preheat_remaining_s`，
+  App 不要把这段工艺预热误判成无响应。同一段范围在预热中重复点「开始」不会重置倒计时
+- 状态回显（2026-12-19 修复「点开始要等 8s 才显示暂停」）：预热窗口内 `/region/current`
+  与 WS 的 `job_state` 立即报 `running`（`state=RUNNING`/`active=true`），并立刻推一帧 WS，
+  App 的「暂停」按钮无需等 `coverage/start`。车实际起步时间仍严格按预热延时，不受影响
 
 ### 11.5 POST `/region/stop` —— 暂停作业
 
 - 函数：`pauseJob()`
 - 请求体：无
 - 说明：保留段/进度/选区，可再次开始续走
+- 预热期内调用也返回成功（`grinder_stopped=true`、`paused_before_start=true`）：此时 coverage 还在
+  PLANNED，`coverage/pause` 必然回 `not running`，后端已先作废挂起的移动并停磨盘，不再把该拒绝当失败返回
 
 ### 11.6 POST `/region/abort` —— 结束作业
 

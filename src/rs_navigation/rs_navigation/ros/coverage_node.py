@@ -12,7 +12,8 @@
 命令（std_srvs/Trigger）：/coverage/confirm_region /start /pause /stop /next_start_corner /clear_region
 话题：/coverage/start|pause|stop (Empty)；/coverage/state (String, latched)；/coverage/active (Bool, latched)
 分段协议：/segment_progress (String "N/M 已完成X%", M=末段号)、/segment_total (Int32, latched, 总段数)、
-/job_state (String, latched)、/job_seg_range (String JSON, App 起止段)
+/job_state (String, latched)、/job_seg_range (String JSON, App 起止段)、
+/segment_labels (String JSON [[段号,x,y],...], latched, App「段开始」标记)
 """
 import json
 import math
@@ -37,7 +38,7 @@ from visualization_msgs.msg import MarkerArray
 from ..control import BLOCKED, DONE, LateralParams, MotionParams, SegmentController
 from ..coverage import CheckpointStore, CoveragePlanner, CoverageRunner, Params
 from ..planning import (normalize_engine, order_region_points, plan_by_engine,
-                        seg_range_to_steps, set_active_engine)
+                        seg_range_to_steps, segment_start_labels, set_active_engine)
 from ..fusion import PoseFusion
 from ..geometry import GridView, find_rejoin, simplify_path
 from .region_box import RegionBox
@@ -85,6 +86,9 @@ TOPIC_SEGMENT_PROGRESS = '/segment_progress'
 TOPIC_SEGMENT_TOTAL = '/segment_total'
 TOPIC_JOB_STATE = '/job_state'
 TOPIC_JOB_SEG_RANGE = '/job_seg_range'
+# 段号标签（latched JSON [[段号,x,y],...]）：App 在路径上画「第 N 段开始」标记。
+# 与 segment_total 一样规划完成时发一次，切方案重规划会覆盖，清区发 []。
+TOPIC_SEGMENT_LABELS = '/segment_labels'
 # App 框选的带朝向矩形（4 顶点 JSON）。必须用绝对路径：bridge 发布端也是
 # /selected_region_points，若某一侧被 launch 放进命名空间，相对名会变成两个
 # 不同话题，表现就是 App 报 "subscriber not available"。
@@ -256,6 +260,7 @@ class CoverageNode(Node):
         # 对话框可能在几秒后才打开，非 latched 会错过唯一一帧、永远显示 "--"。
         self.segment_total_pub = self.create_publisher(Int32, TOPIC_SEGMENT_TOTAL, latched)
         self.job_state_pub = self.create_publisher(String, TOPIC_JOB_STATE, latched)
+        self.segment_labels_pub = self.create_publisher(String, TOPIC_SEGMENT_LABELS, latched)
         # 方案生效回执（独立话题，不回发 /path_variant 以免自环）
         self.variant_applied_pub = self.create_publisher(String, TOPIC_VARIANT_APPLIED, latched)
         self.create_subscription(String, TOPIC_JOB_SEG_RANGE, self._on_seg_range, 10)
@@ -271,6 +276,7 @@ class CoverageNode(Node):
 
         self._set_state(IDLE)
         self.path_pub.publish(Path(header=self._header()))
+        self.segment_labels_pub.publish(String(data='[]'))
         self.create_timer(1.0 / g('rate'), self._control_tick)
         self.create_timer(0.5, self._slow_tick)
         self._try_restore_checkpoint()
@@ -342,6 +348,11 @@ class CoverageNode(Node):
             return
         self._job_state_sent = v
         self.job_state_pub.publish(String(data=v))
+
+    def _publish_segment_labels(self):
+        """广播段首坐标（latched JSON），供 /region/current 与 WS 画「段开始」。"""
+        labels = segment_start_labels(self.plan)
+        self.segment_labels_pub.publish(String(data=json.dumps(labels)))
 
     def _pose(self):
         p = self.fusion.pose()
@@ -626,6 +637,7 @@ class CoverageNode(Node):
         n_seg = self._segment_count()
         self.segment_total_pub.publish(Int32(data=int(n_seg)))
         self._publish_progress(force=True)
+        self._publish_segment_labels()   # 切方案重规划后同步刷新段首标记
         # 预览 PNG 默认关：matplotlib 首次 import+渲染约 2.5s，不该算进规划耗时。
         # 需要调试图时 ros2 param set coverage plan.preview_render true。
         preview_dt = 0.0
@@ -841,6 +853,7 @@ class CoverageNode(Node):
         # 清区后同步清零总段数（latched 会覆盖规划时的旧值），否则 App 仍以为有待执行段。
         self.segment_total_pub.publish(Int32(data=0))
         self.segment_progress_pub.publish(String(data='0/0 已完成0%'))
+        self.segment_labels_pub.publish(String(data='[]'))
         self._set_state(IDLE)
         self.ckpt.clear()
         self.get_logger().info('cmd_clear: region and plan cleared')

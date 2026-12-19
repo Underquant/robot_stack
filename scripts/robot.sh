@@ -217,7 +217,7 @@ ros2 run rs_navigation coverage_node --ros-args -r __node:=coverage --params-fil
 EOF
 ;;
     bridge) cat <<EOF
-env WS=$(printf '%q' "$WS") RS_SIMULATION=false RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host $(printf '%q' "${APP_BRIDGE_HOST:-10.38.70.122}") --port ${APP_BRIDGE_PORT:-8000}
+env WS=$(printf '%q' "$WS") RS_SIMULATION=false RS_MAPS_DIR=$(printf '%q' "$RS_MAPS_DIR") RS_ROBOT_SH=$(printf '%q' "$WS/scripts/robot.sh") RS_LOG_ROOT=$(printf '%q' "$LOG_ROOT") ros2 run rs_app_bridge app_bridge --host $(printf '%q' "${APP_BRIDGE_HOST:-192.168.90.1}") --port ${APP_BRIDGE_PORT:-8000}
 EOF
 ;;
     rviz) cat <<EOF
@@ -403,13 +403,30 @@ start_mod() {
   # 第一次"启动建图"常见的"无法连接车机"：start_mod 判定已启动时，bridge
   # 其实还没真正 listen/完成 lifespan，第一个 HTTP 请求打空，重试才连上。
   # 用 /health/live 轮询代替固定 sleep，确认端口真的在接请求再往下走。
+  # 探测地址必须和 uvicorn 实际绑定地址一致：绑定具体 IP 时 127.0.0.1 是连不上的，
+  # 写死某个部署 IP 更是换个现场就必然探测失败还假装“已启动”。
   if [ "$m" = bridge ] && is_running "$m"; then
     bport="${APP_BRIDGE_PORT:-8000}"
+    bhost="${APP_BRIDGE_HEALTH_HOST:-${APP_BRIDGE_HOST:-192.168.90.1}}"
+    case "$bhost" in
+      0.0.0.0|'::'|127.0.0.1|localhost) probe_host=127.0.0.1 ;;
+      *) probe_host="$bhost" ;;
+    esac
+    healthy=0
     for _ in $(seq 1 20); do
       is_running "$m" || break
-      curl -fsS -m 1 "http://10.38.70.122:$bport/health/live" > /dev/null 2>&1 && break
+      if curl -fsS -m 0.5 "http://${probe_host}:${bport}/health/live" > /dev/null 2>&1; then
+        healthy=1
+        break
+      fi
       sleep 0.3
     done
+    if [ "$healthy" -ne 1 ]; then
+      c_err "[bridge] ${probe_host}:${bport}/health/live 在 20 次轮询内未就绪，判定启动失败"
+      tail -n 20 "$log" >&2
+      stop_mod "$m"
+      return 1
+    fi
   fi
   if is_running "$m"; then c_ok "[$m] 已启动  日志: $log"; else c_err "[$m] 启动失败，看日志: $log"; tail -n 20 "$log"; return 1; fi
 }

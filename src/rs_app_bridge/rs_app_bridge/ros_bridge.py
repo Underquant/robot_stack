@@ -64,6 +64,9 @@ TOPIC_SEGMENT_PROGRESS = '/segment_progress'
 # coverage_node 规划完成即发的总段数（latched）——App「开始作业」弹窗的「总段数」字段。
 TOPIC_SEGMENT_TOTAL = '/segment_total'
 TOPIC_JOB_SEG_RANGE = '/job_seg_range'
+# 段号标签（latched JSON [[段号,x,y],...]）：App 在路径上画「第 N 段开始」标记。
+# coverage_node 规划/清区时覆盖发布，bridge 与 /region/current、WS 共用同一份缓存。
+TOPIC_SEGMENT_LABELS = '/segment_labels'
 # 路径方案切换/回执（与 coverage_node 同名常量一致）。
 TOPIC_PATH_VARIANT = '/path_variant'
 TOPIC_EDGE_SWEEP = '/edge_sweep'
@@ -72,6 +75,14 @@ TOPIC_VARIANT_APPLIED = '/coverage/variant_applied'
 # 覆盖 coverage_node 的 plan.clean_width（与速度 /work_speed 同款 latched 话题，
 # 避免 coverage_node 晚启动时收不到、一直用 yaml 默认 1.55）。
 TOPIC_WORKING_WIDTH = '/working_width'
+
+# 建图/切图清历史作业时要失效的桥侧缓存。coverage_node 的这些话题都是 latched，
+# 不清缓存时 /region/current 与 WS 会继续展示上一轮 DONE/100%/旧路径（2026-12-19）。
+_JOB_CACHE_KEYS = (
+    'coverage/state', 'coverage/active', 'coverage/path',
+    TOPIC_SEGMENT_PROGRESS, TOPIC_SEGMENT_TOTAL, TOPIC_JOB_STATE,
+    TOPIC_SEGMENT_LABELS, TOPIC_JOB_SEG_RANGE,
+)
 
 
 def _double_param(name: str, value: float) -> Parameter:
@@ -119,6 +130,7 @@ class AppBridgeNode(Node):
             (String, TOPIC_SEGMENT_PROGRESS, 10),
             (Int32, TOPIC_SEGMENT_TOTAL, _LATCHED),
             (String, TOPIC_JOB_STATE, _LATCHED),
+            (String, TOPIC_SEGMENT_LABELS, _LATCHED),
             # coverage_node 的生效回执（latched JSON）：WS/接口读真实方案值而非硬编码。
             (String, TOPIC_VARIANT_APPLIED, _LATCHED),
             (String, 'localization/state', _LATCHED),
@@ -233,6 +245,46 @@ class AppBridgeNode(Node):
         """App 用的作业路径点 [[x,y], ...]；无规划/已清区时返回 []。"""
         entry = self.get_latest('coverage/path')
         return path_to_points(entry[0], max_points) if entry else []
+
+    def segment_labels(self) -> list:
+        """段号标签 [[段号,x,y], ...]；解析 coverage_node 的 latched JSON。
+
+        任何异常都降级为空数组：接口不能因为一段坏报文 500，App 最多是不画标记。
+        """
+        entry = self.get_latest(TOPIC_SEGMENT_LABELS, max_age=None)
+        if entry is None:
+            return []
+        try:
+            data = json.loads(getattr(entry[0], 'data', '') or '[]')
+            if not isinstance(data, list):
+                return []
+            labels = []
+            for row in data:
+                if not isinstance(row, (list, tuple)) or len(row) < 3:
+                    continue
+                labels.append([int(row[0]), float(row[1]), float(row[2])])
+            return labels
+        except (ValueError, TypeError, IndexError):
+            return []
+
+    def clear_job_cache(self) -> list[str]:
+        """清掉桥侧缓存的上一轮作业现场，返回实际清掉的 key（规范名，不带 /）。
+
+        TRANSIENT_LOCAL 话题在 coverage_node 重发空值前仍可能送到，所以调用方还要
+        通过 coverage/stop + coverage/clear_region 让 ROS 侧也覆盖发布一次。
+        """
+        names = list(dict.fromkeys(k.lstrip('/') for k in _JOB_CACHE_KEYS))
+        cleared = []
+        with self._lock:
+            for name in names:
+                hit = False
+                for key in (name, '/' + name):
+                    if key in self._latest:
+                        self._latest.pop(key, None)
+                        hit = True
+                if hit:
+                    cleared.append(name)
+        return cleared
 
     # ------------------------------------------------------------------ region (App 作业选区，供 WS 回推)
     def set_selected_region(self, points):

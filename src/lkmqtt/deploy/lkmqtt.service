@@ -1,0 +1,28 @@
+[Unit]
+Description=lkmqtt — 机器人端 MQTT 平台收发 + ROS2 桥接节点
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/lkmqtt
+
+# 环境变量（部署时按需修改，或改用 EnvironmentFile）
+#Environment=DEVICE_NO=901234567890123
+#Environment=MQTT_HOST=36.137.168.187
+#Environment=MQTT_PORT=1883
+#Environment=MQTT_USERNAME=ygd_hl_robot
+#Environment=MQTT_PASSWORD=
+
+# 启动：start.sh 内部完成 ROS 环境加载 + 编译 + launch
+ExecStart=/bin/bash /opt/lkmqtt/start.sh --no-build
+
+StandardOutput=journal
+StandardError=journal
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

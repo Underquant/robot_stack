@@ -102,16 +102,17 @@ async def status():
     return ok_result({'running': mods, 'mode': mode, 'selected_map': ms.selected()})
 
 
-async def _change(command, modules, timeout):
+async def _change(command, modules, timeout, cur=None):
     if modules is not None and not _valid_modules(modules):
         return _err('modules 需要非空有效模块列表（不含 bridge）')
     async with _lock:
         from . import mapping
 
-        try:
-            cur = await asyncio.to_thread(running_modules)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            return _err(f'无法读取模块状态: {error}', 503)
+        if cur is None:
+            try:
+                cur = await asyncio.to_thread(running_modules)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                return _err(f'无法读取模块状态: {error}', 503)
         if modules is None:
             modules = [m for m in reversed(cur) if m != 'bridge']
         modules = canon_all(modules)   # lio_map → lio，别把同一个 LIO 当两份启停

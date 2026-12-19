@@ -48,7 +48,7 @@ curl -s -X POST http://127.0.0.1:<端口>/auth/login \
 - 其他常用命令：`user_admin list` / `role <用户名> 1` / `del <用户名>`（不允许删除最后一个管理员）。
 
 
-FastAPI（HTTP + WebSocket）+ rclpy，常驻进程，通过 `robot.sh` 启动时默认监听 `192.168.1.219:8000`。
+FastAPI（HTTP + WebSocket）+ rclpy，常驻进程，通过 `robot.sh` 启动时默认监听 `192.168.90.1:8000`。
 App 只需要连这一个服务：登录 → 看地图 → 一键拉起建图/导航 → 控制作业。
 
 ## 一、从连上到跑起来（操作流程）

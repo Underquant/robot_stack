@@ -55,7 +55,7 @@ _STATE_LOCK = threading.Lock()
 _AUX_STATE = {'grind_lift': False, 'water': False, 'light': False, 'fan': False}
 _VFD_STATE = {'cmd': 'stop', 'target_rpm': 0}
 
-_VFD_RPM_MAX = 1800  # api-usage.md §4.1：App 侧约定的磨盘转速上限
+_VFD_RPM_MAX = 1500  # api-usage.md §4.1：App 侧约定的磨盘转速上限
 
 
 def get_aux_state() -> dict:
@@ -212,7 +212,7 @@ async def vfd_speed(data: dict):
         speed = float(data['speed'])
     except (KeyError, TypeError, ValueError):
         return err_result('需要 speed（RPM，数值）')
-    # 上限按 App 协议约定收紧到 1800（Int16 本身能装到 32767，但那不是协议范围）。
+    # 上限按 App 协议约定收紧到 1500（Int16 本身能装到 32767，但那不是协议范围）。
     if not math.isfinite(speed) or not 0 <= speed <= _VFD_RPM_MAX:
         return err_result(f'磨盘转速需要在 0–{_VFD_RPM_MAX} RPM 之间')
     rpm = int(round(speed))

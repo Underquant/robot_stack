@@ -63,6 +63,9 @@ def jc(monkeypatch):
         publish_disc_switch=lambda on: actions.append(('disc_switch', on)),
         force_work_speed=lambda v, w: (actions.append(('force_speed', v, w)) or (True, 'ok')),
         call_trigger=call_trigger,
+        # 建图/切图清历史现场会调这两个，桩要备齐免得测试误报错
+        clear_job_cache=lambda: actions.append(('clear_cache',)) or ['coverage/path'],
+        clear_selected_region=lambda: actions.append(('clear_sel',)),
     )
     return job_control, actions, vfd, state, sleeps, node
 
@@ -151,6 +154,7 @@ def test_new_start_during_preheat_supersedes_old(jc):
     job_control, actions, vfd, state, sleeps, node = jc
     state['disc_start_delay'] = 5.0
 
+    # 不带 suppress_duplicate（region/start 之外的内部调用）：新一轮作废上一轮。
     async def scenario():
         await job_control.start_job(node)
         await job_control.start_job(node)  # 恢复/重开：作废上一轮
@@ -161,6 +165,29 @@ def test_new_start_during_preheat_supersedes_old(jc):
     # 两次 start 各启一次磨盘，但只有最后一轮触发一次移动
     assert final.count(('trigger', 'coverage/start')) == 1
     assert final.count(('disc_switch', True)) == 2
+
+
+def test_duplicate_start_same_segment_keeps_countdown(jc, monkeypatch):
+    """App 连点「开始」：同一段范围的重复点击不重置 8s 预热倒计时。"""
+    job_control, actions, vfd, state, sleeps, node = jc
+    state['disc_start_delay'] = 8.0
+    now = {'t': 100.0}
+    monkeypatch.setattr(job_control, '_clock', lambda: now['t'])
+
+    async def scenario():
+        await job_control.start_job(node, seg_from=0, seg_to=3, suppress_duplicate=True)
+        now['t'] = 102.0     # 已过 2s，剩余 6s
+        ok, msg, data = await job_control.start_job(
+            node, seg_from=0, seg_to=3, suppress_duplicate=True)
+        await _settle(job_control)
+        return ok, msg, data, list(sleeps)
+
+    ok, msg, data, got_sleeps = _run(scenario())
+    assert ok is True
+    assert '剩余 6s' in msg
+    assert data['remaining_s'] == 6.0
+    assert got_sleeps == [8.0]        # 只 sleep 一次，倒计时没被重置
+    assert actions.count(('disc_switch', True)) == 1   # 磨盘没有重复启停
 
 
 def test_failed_coverage_start_stops_disc(jc):
@@ -184,6 +211,29 @@ def test_failed_coverage_start_stops_disc(jc):
     # 启动失败后磨盘被关掉，VFD 同步为停止
     assert ('disc_switch', False) in final
     assert vfd['cmd'] == 'stop'
+
+
+def test_reported_job_state_covers_preheat_window(jc):
+    """预热期对上层报 running（App 暂停按钮只看 job_state），
+    预热结束/暂停后覆盖立刻消失，由真实 coverage 状态接管。"""
+    job_control, actions, vfd, state, sleeps, node = jc
+    state['disc_start_delay'] = 5.0
+    assert job_control.reported_job_state() is None
+
+    async def scenario():
+        await job_control.start_job(node)
+        during = job_control.reported_job_state()
+        await _settle(job_control)
+        after = job_control.reported_job_state()
+        await job_control.start_job(node)
+        await job_control.stop_job(node)
+        stopped = job_control.reported_job_state()
+        return during, after, stopped
+
+    during, after, stopped = _run(scenario())
+    assert during == 'running'
+    assert after is None
+    assert stopped is None
 
 
 def test_configured_delay_tracks_live_param(jc):

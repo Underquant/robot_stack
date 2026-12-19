@@ -87,8 +87,8 @@ def test_vfd_speed_range_and_target_echo(client):
     assert client._sent['disc_speed'] == [1200]  # 非法值没有下发
     assert client._ws._build_status()['vfd']['target_speed_rpm'] == 1200
 
-    assert client.post('/api/v1/vfd/speed', json={'speed': 1800}).json()['status'] == 'success'
-    assert client._sent['disc_speed'] == [1200, 1800]
+    assert client.post('/api/v1/vfd/speed', json={'speed': 1500}).json()['status'] == 'success'
+    assert client._sent['disc_speed'] == [1200, 1500]
 
 
 def test_vfd_cmd_http_and_ws_echo(client):

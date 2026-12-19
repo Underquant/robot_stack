@@ -1,8 +1,11 @@
 """无 ROS 环境下的集成测试：登录、地图库、进程管理（用假的 robot.sh）。
 ros_bridge 用 monkeypatch 替成空实现，避免需要 rclpy。"""
+import asyncio
 import base64
 import os
 import stat
+import threading
+import time
 import types
 from array import array
 from pathlib import Path
@@ -54,8 +57,17 @@ def client(tmp_path, monkeypatch):
         data=array('b', [-1, 0, 100, 0]),
         info=types.SimpleNamespace(width=2, height=2, resolution=0.05,
                                    origin=types.SimpleNamespace(position=types.SimpleNamespace(x=-2., y=1.))))
+    job_history_calls = []
+
+    def _clear_job_cache():
+        job_history_calls.append('cache')
+        return ['coverage/state', 'coverage/path', 'job_state']
+
     node = types.SimpleNamespace(
         clear_grid=lambda: None,
+        clear_job_cache=_clear_job_cache,
+        clear_selected_region=lambda: job_history_calls.append('region'),
+        job_history_calls=job_history_calls,
         mapping_online=lambda: False,
         live_grid=lambda: (grid, 1.0),
         get_latest=lambda *_args, **_kwargs: None,
@@ -74,6 +86,59 @@ def client(tmp_path, monkeypatch):
     from rs_app_bridge.app import create_app
     with TestClient(create_app()) as c:
         yield c
+
+
+def _wait_mapping(client):
+    """/slam/start 现在是受理即返回，断言副作用前先等后台任务跑到 MAPPING。"""
+    for _ in range(200):
+        data = client.get('/api/v1/slam/status').json()['data']
+        if data['state'] == 'mapping':
+            return data
+        if data['state'] == 'failed':
+            pytest.fail(f"建图启动失败: {data['error']}")
+        time.sleep(0.02)
+    pytest.fail('建图后台任务未在 4s 内进入 mapping 状态')
+
+
+def test_slam_start_acknowledges_before_backend_finishes(client, monkeypatch):
+    """受理即返回：后端被卡住时 HTTP 也不能等到 15s 超时。"""
+    import asyncio
+
+    from rs_app_bridge.routes import mapping
+
+    gate = __import__('threading').Event()
+    original = mapping._op
+
+    async def blocked_op(*args, **kwargs):
+        await asyncio.to_thread(gate.wait, 2.0)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(mapping, '_op', blocked_op)
+    started = time.monotonic()
+    r = client.post('/api/v1/slam/start')
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.5, f'建图受理耗时 {elapsed:.2f}s'
+    assert r.json()['data']['state'] == 'starting'
+    assert r.json()['data']['cleared']              # 上一轮作业现场同步清掉
+    assert r.json()['data']['clearing'] == ['coverage/stop', 'coverage/clear_region']
+    assert client.get('/api/v1/slam/status').json()['data']['state'] == 'starting'
+    gate.set()
+    assert _wait_mapping(client)['is_mapping'] is True
+
+
+def test_robot_sh_health_probe_follows_bind_host():
+    root = Path(__file__).resolve().parents[3]
+    script = root / 'scripts' / 'robot.sh'
+    source = script.read_text(encoding='utf-8')
+    assert '10.38.70.122' not in source            # 不再写死某个现场 IP
+    assert source.count('${APP_BRIDGE_HOST:-192.168.90.1}') == 2  # 绑定与探测默认值一致
+    assert 'APP_BRIDGE_HEALTH_HOST' in source
+    assert 'http://${probe_host}:${bport}/health/live' in source
+    assert '判定启动失败' in source                 # 探测耗尽必须判失败
+    env = (root / 'scripts' / 'robot.env').read_text(encoding='utf-8')
+    assert 'APP_BRIDGE_HOST="${APP_BRIDGE_HOST-192.168.90.1}"' in env
+    main = (root / 'src' / 'rs_app_bridge' / 'rs_app_bridge' / 'main.py').read_text(encoding='utf-8')
+    assert "default='192.168.90.1'" in main
 
 
 def test_login_then_maps_listed(client):
@@ -116,7 +181,11 @@ def test_detail_thumbnail_select_rename_delete(client):
     t = client.get('/api/v1/slam/map/thumbnail', params={'name': 'map_a'})
     assert t.status_code == 200 and t.headers['content-type'] == 'image/png'
     assert client.get('/api/v1/slam/map/thumbnail', params={'name': '../x'}).status_code == 400
-    assert client.get('/api/v1/slam/map/select', params={'name': 'map_a'}).status_code == 200
+    selected = client.get('/api/v1/slam/map/select', params={'name': 'map_a'})
+    assert selected.status_code == 200
+    # 切图必须带清历史作业回显，否则 App 仍显示旧图上的 DONE/100%（2026-12-19）。
+    assert selected.json()['data']['cleared']
+    assert selected.json()['data']['clearing'] == ['coverage/stop', 'coverage/clear_region']
     assert client.get('/api/v1/slam/maps').json()['data']['selected'] == 'map_a'
     assert client.put('/api/v1/slam/map/rename', json={'name': 'map_a', 'new_name': 'factory'}).status_code == 200
     assert client.get('/api/v1/slam/maps').json()['data']['selected'] == 'factory'
@@ -133,7 +202,7 @@ def test_start_navigation_needs_map_and_mapping_session_clears_state(client):
     # 请求建图：停 loc/nav + 重启 lio 清零点云，不再以 409 拒绝（旧逻辑永远只打印"已在运行"）
     r = client.post('/api/v1/system/start', json={'mode': 'mapping'})
     assert r.status_code == 200 and r.json()['data']['is_mapping'] is True
-    assert 'loc' in r.json()['data']['stopped']
+    assert 'loc' in _wait_mapping(client)['stopped']
     assert client.get('/api/v1/system/status').json()['data']['mode'] == 'mapping'
     assert client.get('/api/v1/slam/status').json()['data']['is_mapping'] is True
     assert client.get('/api/v1/mode').json()['data']['mode'] == 'mapping'
@@ -235,6 +304,7 @@ def test_end_mapping_saves_map_then_returns_to_navigation(client, monkeypatch):
     client.get('/api/v1/slam/map/select', params={'name': 'map_a'})
     assert client.post('/api/v1/system/start', json={'modules': ['lio', 'loc', 'nav']}).status_code == 200
     assert client.post('/api/v1/slam/start').json()['data']['is_mapping'] is True
+    _wait_mapping(client)
     assert 'loc' not in state.read_text().split()   # 建图时旧图定位必须停掉
 
     assert client.post('/api/v1/slam/stop?save=true').status_code == 200
@@ -249,6 +319,60 @@ def test_end_mapping_saves_map_then_returns_to_navigation(client, monkeypatch):
     assert client.get('/api/v1/slam/status').json()['data']['is_mapping'] is False
     running = client.get('/api/v1/system/status').json()['data']['running']
     assert {'lio', 'loc', 'nav'} <= set(running)
+
+
+def test_save_status_has_no_false_gap_during_returning(client, monkeypatch):
+    """保存后切回导航期间，/save/status 不能出现 saved=false/map_name='' 空窗。"""
+    import time
+
+    from rs_app_bridge.ros_bridge import ros_bridge
+    from rs_app_bridge.routes import mapping
+
+    maps = Path(os.environ['RS_MAPS_DIR'])
+    node = ros_bridge.node
+    monkeypatch.setattr(node, 'mapping_online', lambda: True)
+
+    def fake_save(_request, _timeout=5.0):
+        name = 'map_no_gap_001'
+        directory = maps / name
+        directory.mkdir(exist_ok=True)
+        (directory / f'{name}.pcd').write_bytes(b'PCD')
+        (directory / f'{name}.yaml').write_text('image: x.pgm\nresolution: 0.05\norigin: [0, 0, 0]\n')
+        return True, str(directory / f'{name}.yaml')
+
+    monkeypatch.setattr(node, 'call_trigger', fake_save)
+
+    entered = threading.Event()
+    release = threading.Event()
+    original = mapping._to_navigation
+
+    async def gated_returning():
+        entered.set()
+        await asyncio.to_thread(release.wait, 3.0)
+        return await original()
+
+    monkeypatch.setattr(mapping, '_to_navigation', gated_returning)
+
+    client.get('/api/v1/slam/map/select', params={'name': 'map_a'})
+    assert client.post('/api/v1/system/start', json={'modules': ['lio', 'loc', 'nav']}).status_code == 200
+    assert client.post('/api/v1/slam/start').json()['data']['is_mapping'] is True
+    _wait_mapping(client)
+    assert client.post('/api/v1/slam/stop?save=true').status_code == 200
+
+    assert entered.wait(3.0), '后台保存没有进入切回导航阶段'
+    mid = client.get('/api/v1/slam/save/status').json()['data']
+    assert mid['saving'] is True, mid
+    assert mid['map_name'] == 'map_no_gap_001', mid
+    assert mid['saved'] is False, mid
+    release.set()
+
+    for _ in range(100):
+        status = client.get('/api/v1/slam/save/status').json()['data']
+        if status['saved'] or status['failed']:
+            break
+        time.sleep(0.1)
+    assert status['saved'] and not status['failed'], status
+    assert status['map_name'] == 'map_no_gap_001', status
 
 
 def test_mapping_switches_modules_by_canonical_lio(client, monkeypatch):
@@ -278,6 +402,7 @@ def test_mapping_switches_modules_by_canonical_lio(client, monkeypatch):
 
     # 导航 → 建图：停 loc/nav + 按规范名 lio 重启清点云
     assert client.post('/api/v1/slam/start').json()['data']['is_mapping'] is True
+    _wait_mapping(client)
     history = cmds.read_text().splitlines()
     assert any(line.startswith('stop ') and {'nav', 'loc'} <= set(line.split()[1:])
                for line in history), history

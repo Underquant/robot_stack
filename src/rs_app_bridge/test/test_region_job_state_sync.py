@@ -37,12 +37,14 @@ def ws_module(monkeypatch):
         'coverage/state': (_msg('RUNNING'), 30.0),
         'segment_progress': (_msg('3/8 已完成37%'), 1.0),
     }
+    values['segment_labels'] = [[0, 0.5, 0.5], [1, 0.5, 2.5]]
     node = types.SimpleNamespace(
         get_latest=_fake_latest(values),
         nav_status=lambda: {},
         mapping_online=lambda: False,
         full_path_points=lambda: [],
         selected_region=lambda: [],
+        segment_labels=lambda: values['segment_labels'],
     )
     monkeypatch.setitem(sys.modules, 'rs_app_bridge.ros_bridge',
                         types.SimpleNamespace(ros_bridge=types.SimpleNamespace(node=node)))
@@ -88,6 +90,16 @@ def test_ws_exposes_segment_total_even_minutes_after_planning(ws_module):
     assert ws._build_status()['segment_total'] == 0
 
 
+def test_ws_exposes_real_segment_labels(ws_module):
+    """切方案后 App 的「段开始」标记走 WS，不能一直是空数组。"""
+    ws, values = ws_module
+    status = ws._build_status()
+    assert status['segment_labels'] == [[0, 0.5, 0.5], [1, 0.5, 2.5]]
+    assert status['grinder']['segment_labels'] == status['segment_labels']
+    values['segment_labels'] = []
+    assert ws._build_status()['grinder']['segment_labels'] == []
+
+
 def test_ws_drops_stale_full_progress_on_new_run(ws_module):
     ws, values = ws_module
     values['job_state'] = (_msg('running'), 0.1)
@@ -95,6 +107,28 @@ def test_ws_drops_stale_full_progress_on_new_run(ws_module):
     assert ws._build_status()['segment_progress'] == ''
     values['segment_progress'] = (_msg('0/8 已完成0%'), 0.05)
     assert ws._build_status()['segment_progress'] == '0/8 已完成0%'
+
+
+def test_ws_reports_running_during_preheat(ws_module, monkeypatch):
+    """点开始后 App 的暂停按钮只看 job_state：8s 预热里必须立即报 running，
+    不能等 coverage/start 触发才切（2026-12-19 现场延迟 8s 的根因）。"""
+    ws, values = ws_module
+    import rs_app_bridge
+    monkeypatch.setattr(rs_app_bridge.job_control, 'reported_job_state',
+                        lambda: 'running', raising=False)
+    monkeypatch.setattr(rs_app_bridge.job_control, 'preheat_status',
+                        lambda: {'pending': True, 'delay_s': 8.0, 'remaining_s': 5.0},
+                        raising=False)
+    values['job_state'] = (_msg('ready'), 1.0)          # coverage 还没起步
+    values['coverage/state'] = (_msg('PLANNED'), 1.0)
+    values['segment_progress'] = (_msg('8/8 已完成100%'), 20.0)  # 上一轮残留
+    status = ws._build_status()
+    assert status['job_state'] == 'running'
+    assert status['grinder']['job_state'] == 'running'
+    assert status['robot_mode'] == 'job'
+    assert status['motion_state'] == 'moving'
+    assert status['segment_progress'] == ''             # 旧 100% 不能带进新一轮
+    assert status['preheat_pending'] is True
 
 
 def test_ws_idle_without_job(ws_module):
@@ -119,6 +153,7 @@ def region_client(monkeypatch):
     values['full_path_pts'] = [[0.0, 0.0], [1.0, 0.0], [1.0, 2.0]]
     values['region_polygon'] = [[0.0, 0.0], [2.0, 0.0], [2.0, 3.0], [0.0, 3.0]]
     values['variant_applied'] = '{"variant": 3, "edge_sweep": true}'
+    values['segment_labels'] = [[0, 0.5, 0.5], [1, 0.5, 2.5]]
 
     node = types.SimpleNamespace(
         localization_readiness=lambda: (True, 'ready'),
@@ -129,6 +164,7 @@ def region_client(monkeypatch):
         get_latest=_fake_latest(values),
         full_path_points=lambda: values['full_path_pts'],
         selected_region=lambda: values['region_polygon'],
+        segment_labels=lambda: values.get('segment_labels', []),
         applied_variant=lambda: {'variant': 3, 'edge_sweep': True},
     )
     monkeypatch.setitem(sys.modules, 'rs_app_bridge.ros_bridge',
@@ -138,7 +174,7 @@ def region_client(monkeypatch):
     # 这里用桩替代，专注验证 region 层职责；编排本身由 test_job_control.py 覆盖。
     jc = types.ModuleType('rs_app_bridge.job_control')
 
-    async def _start_job(_node, seg_from=None, seg_to=-1):
+    async def _start_job(_node, seg_from=None, seg_to=-1, suppress_duplicate=False):
         calls.append(('start_job', seg_from, seg_to))
         return True, '磨盘已启动', {'disc_rpm': 1200, 'work_speed': 0.03, 'delay': 5.0}
 
@@ -148,6 +184,7 @@ def region_client(monkeypatch):
 
     jc.start_job = _start_job
     jc.stop_job = _stop_job
+    jc.preheat_status = lambda: {'pending': True, 'delay_s': 8.0, 'remaining_s': 3.5}
     monkeypatch.setitem(sys.modules, 'rs_app_bridge.job_control', jc)
     # `from .. import job_control` 走的是包属性，可能已被别的测试绑定成真实模块，
     # 必须一并替换包属性，桩才生效。
@@ -208,6 +245,42 @@ def test_region_stop_is_pause_and_abort_clears_region(region_client):
     assert r.json()['data']['grinder_stopped'] is True
 
 
+def test_region_current_reports_running_during_preheat(region_client, monkeypatch):
+    """预热窗口 /region/current 的 state/active/job_state 要一起切运行态，
+    否则 App 若同时看 coverage_state 仍判成"未开始"。"""
+    client, _calls, values = region_client
+    import rs_app_bridge
+    monkeypatch.setattr(rs_app_bridge.job_control, 'reported_job_state',
+                        lambda: 'running', raising=False)
+    values['job_state'] = (_msg('ready'), 1.0)
+    values['coverage/state'] = (_msg('PLANNED'), 1.0)
+    data = client.get('/api/v1/region/current').json()['data']
+    assert data['job_state'] == 'running'
+    assert data['state'] == 'RUNNING'
+    assert data['active'] is True
+    assert data['preheat_pending'] is True
+
+
+def test_region_stop_during_preheat_skips_coverage_pause(region_client, monkeypatch):
+    """预热期 coverage 还是 PLANNED，cmd_pause 会回 'not running'。
+    stop_job 已作废移动并停磨盘，必须当成功返回，否则暂停按钮切不回去。"""
+    client, calls, _values = region_client
+    import rs_app_bridge
+    jc = rs_app_bridge.job_control
+    monkeypatch.setattr(jc, 'pending_active', lambda: True, raising=False)
+
+    async def _stop(_node):
+        calls.append(('stop_job',))
+        monkeypatch.setattr(jc, 'pending_active', lambda: False, raising=False)
+        return True, '磨盘已停止'
+
+    monkeypatch.setattr(jc, 'stop_job', _stop, raising=False)
+    r = client.post('/api/v1/region/stop')
+    assert r.json()['status'] == 'success'
+    assert r.json()['data']['paused_before_start'] is True
+    assert calls == [('stop_job',)]      # 没有 coverage/pause（它在这个状态必然失败）
+
+
 def test_region_current_keeps_running_when_latched_state_is_old(region_client):
     client, _calls, values = region_client
     values['job_state'] = (_msg('running'), 30.0)
@@ -234,5 +307,7 @@ def test_region_current_exposes_full_path_snapshot(region_client):
     assert data['path_variant'] == 3
     assert data['full_path_variant'] == 3
     assert data['edge_sweep'] is True
-    assert data['segment_labels'] == []
+    assert data['segment_labels'] == [[0, 0.5, 0.5], [1, 0.5, 2.5]]
     assert data['segment_total'] == 9
+    assert data['preheat_pending'] is True
+    assert data['preheat_remaining_s'] == 3.5

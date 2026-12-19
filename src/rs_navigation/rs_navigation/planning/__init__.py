@@ -9,8 +9,8 @@ variant 元数据与 App 同源；检测/避障辅助函数供回退路径与单
 """
 from .variant_planner import (  # noqa: F401
     all_variants, detect_blocked_rows, adjust_blocked_rows, order_region_points,
-    plan_variant, seg_range_to_steps, set_active_engine, variant_family,
-    variant_metadata, variant_name,
+    plan_variant, seg_range_to_steps, segment_start_labels, set_active_engine,
+    variant_family, variant_metadata, variant_name,
 )
 from .full_coverage import plan_full  # noqa: F401
 

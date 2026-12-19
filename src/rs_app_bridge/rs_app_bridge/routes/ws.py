@@ -24,7 +24,7 @@ import math
 import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from .. import map_store as ms
+from .. import job_control, map_store as ms
 from ..msg_convert import localization_status_to_dict, pose_stamped_to_dict
 from ..ros_bridge import ros_bridge
 from . import mapping
@@ -68,6 +68,12 @@ def _job_snapshot():
     5 秒就被判成无状态→idle，App 的「结束作业」按钮按 WS 顶层 job_state 判定，
     于是提示"当前没有进行中的作业"。这两个话题必须按 latched 语义读缓存。
     """
+    # 预热窗口覆盖：与 HTTP /region/current 同口径，立即报 running 让 App 切出
+    # 「暂停」按钮；进度给空串，避免上一轮残留的 100% 被当成新一轮已完成。
+    override = getattr(job_control, 'reported_job_state', lambda: None)()
+    if override is not None:
+        return override, ''
+
     node = ros_bridge.node
     try:
         js = node.get_latest('job_state', max_age=None)
@@ -161,6 +167,14 @@ def _build_status() -> dict:
         region_polygon = ros_bridge.node.selected_region()
     except Exception:
         region_polygon = []
+    try:
+        segment_labels = ros_bridge.node.segment_labels()
+    except Exception:
+        segment_labels = []
+    try:
+        preheat = job_control.preheat_status()
+    except Exception:
+        preheat = {'pending': False, 'delay_s': 0.0, 'remaining_s': 0.0}
 
     data = {
         'linear_x': 0.0, 'angular_z': 0.0,
@@ -213,7 +227,12 @@ def _build_status() -> dict:
         'path_variant': _variant,
         'segment_progress': segment_progress,
         'segment_total': segment_total,
+        'segment_labels': segment_labels,
         'job_state': job_state,
+        # 8s 磨盘预热期间明确告诉 App「已受理、还在准备」，避免误判为无响应。
+        'preheat': preheat,
+        'preheat_pending': bool(preheat['pending']),
+        'preheat_remaining_s': float(preheat['remaining_s']),
         'resume_pending': False,
         'localization': {'state': _LOC_STATE.get(loc_state.upper(), 'unknown'),
                          'source': loc.get('source', ''),
@@ -234,8 +253,10 @@ def _build_status() -> dict:
             'job_state': job_state, 'resume_pending': False,
             'ndt_confidence_raw': round(conf, 3), 'ndt_confidence_percent': round(conf, 1),
             'start_navigation_allowed': loc_ok,
-            'full_path_pts': full_path_pts, 'full_path_variant': _variant, 'segment_labels': [],
-            'region_polygon': region_polygon,
+            'full_path_pts': full_path_pts, 'full_path_variant': _variant,
+            'segment_labels': segment_labels, 'region_polygon': region_polygon,
+            'preheat': preheat, 'preheat_pending': bool(preheat['pending']),
+            'preheat_remaining_s': float(preheat['remaining_s']),
             'vfd_status': '', 'head_lift_state': 0, 'grinder_runtime_min': 0.0,
             'grinder_wear_pct': 0.0, 'pressure_level': 0, 'current_pressure': 0.0,
         },
@@ -246,6 +267,17 @@ def _build_status() -> dict:
         'coverage_state': cov,
     }
     return _clean(data)
+
+
+async def broadcast_status() -> None:
+    """状态变更后立刻给所有 WS 客户端推一帧（HTTP 路由 fire-and-forget 调用）。"""
+    if not _clients:
+        return
+    for c in list(_clients):
+        try:
+            await c.push_status(_build_status())
+        except Exception:  # noqa: BLE001 - 单个客户端断开不能影响其它客户端/HTTP
+            pass
 
 
 def _clean(o):
@@ -356,7 +388,12 @@ async def _h_select_map(c: _Conn, m, rid):
     if not ms.exists(name):
         return await c.err('select_map', f'地图 {name} 不存在', rid)
     ms.select(name)
-    await c.ok('select_map', f'已切换到地图: {name}', {'name': name}, rid)
+    # App 也可能走 WS select_map 切图：与 HTTP /slam/map/select 同一套清现场语义，
+    # 否则旧 DONE/100%/旧路径会继续占着 /region/current 与 WS。
+    cleared, clearing = job_control.clear_scene_and_schedule(ros_bridge.node)
+    await c.ok('select_map', f'已切换到地图: {name}',
+               {'name': name, 'cleared': cleared, 'clearing': clearing}, rid)
+    await broadcast_status()
 
 
 _HANDLERS = {'move': _h_move, 'stop': _h_stop, 'lift': _h_lift,
